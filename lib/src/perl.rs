@@ -1,7 +1,7 @@
 // The Perl flavour of the pattern parser: what PCRE accepts, without recursion, conditionals, callouts and verbs.
 use crate::prelude::*;
 use crate::locale::{self as loc, decode};
-use crate::regex::{El, Mat, Node, Parser, Sub, A, R};
+use crate::regex::{El, Mat, Node, Parser, Sub, A, INF, R};
 
 /// (?i), (?s), (?m), (?x); each group restores what it changed.
 #[derive(Clone, Copy)]
@@ -23,22 +23,23 @@ fn invert(els: &[El]) -> Option<Vec<El>> {
     o.push(El::R(at, 0x10FFFF));
     Some(o)
 }
-/// How many characters a part matches, if that's fixed.
-fn width(n: &Node) -> Option<u32> {
+/// The fewest and most characters a part matches, if there is a limit.
+fn width(n: &Node) -> Option<(u32, u32)> {
     Some(match n {
-        Node::Mat(_) => 1,
-        Node::Cat(v) => { let mut t = 0; for n in v { t += width(n)?; } t }
-        Node::Alt(v) => { let w = width(&v[0])?; for n in v { if width(n)? != w { return None; } } w }
+        Node::Mat(_) => (1, 1),
+        Node::Cat(v) => { let mut t = (0, 0); for n in v { let w = width(n)?; t = (t.0 + w.0, t.1 + w.1); } t }
+        Node::Alt(v) => { let mut t = width(&v[0])?; for n in v { let w = width(n)?; t = (t.0.min(w.0), t.1.max(w.1)); } t }
         Node::Group(_, a) | Node::Sub(Sub::Atomic, a) => width(a)?,
-        Node::Rep(a, lo, hi, _) if lo == hi => width(a)? * lo,
+        Node::Rep(a, lo, hi, _) if *hi != INF => { let w = width(a)?; (w.0 * lo, w.1.saturating_mul(*hi)) }
         Node::Rep(..) | Node::Back(_) => return None,
-        _ => 0,
+        _ => (0, 0),
     })
 }
 impl<'a> Parser<'a> {
     pub(crate) fn perl(&mut self) -> R<Node> {
         let n = self.p_alt(&mut Flags { i: self.icase, m: false, s: false, x: false })?;
         if self.i < self.s.len() { return Err("unmatched closing parenthesis"); }
+        if self.far > self.ngroup { return Err("reference to non-existent subpattern"); }
         Ok(n)
     }
     fn p_alt(&mut self, f: &mut Flags) -> R<Node> {
@@ -65,9 +66,11 @@ impl<'a> Parser<'a> {
         Ok(if v.len() == 1 { v.pop().unwrap() } else { Node::Alt(v) })
     }
     fn p_reps(&mut self, mut a: Node) -> R<Node> {
+        let mut again = false;
         while let Some((lo, hi, e)) = self.repeat()? {
-            if matches!(a, Node::Rep(..)) && self.s[self.i] != b'{' { return Err("quantifier does not follow a repeatable item"); }
+            if matches!(a, Node::At(_) | Node::Keep) || again { return Err("quantifier does not follow a repeatable item"); }
             self.i = e;
+            again = true;
             let how = self.peek();
             if matches!(how, Some(b'?' | b'+')) { self.i += 1; }
             a = Node::Rep(Box::new(a), lo, hi, how == Some(b'?'));
@@ -95,10 +98,9 @@ impl<'a> Parser<'a> {
     fn look(&mut self, f: &Flags, behind: bool, neg: bool) -> R<Node> {
         let n = self.body(f)?;
         if !behind { return Ok(Node::Sub(Sub::Ahead(neg), Box::new(n))); }
-        // Each alternative may have its own length.
-        let mut v = vec![];
-        for n in if let Node::Alt(v) = n { v } else { vec![n] } { v.push(Node::Sub(Sub::Behind(neg, width(&n).ok_or("length of lookbehind assertion is not limited")?), Box::new(n))); }
-        Ok(if v.len() == 1 { v.pop().unwrap() } else if neg { Node::Cat(v) } else { Node::Alt(v) })
+        let (lo, hi) = width(&n).ok_or("length of lookbehind assertion is not limited")?;
+        if hi > 255 { return Err("branch too long in variable-length lookbehind assertion"); }
+        Ok(Node::Sub(Sub::Behind(neg, lo, hi), Box::new(n)))
     }
     fn p_atom(&mut self, f: &mut Flags) -> R<Option<Node>> {
         let c = self.s[self.i];
@@ -157,7 +159,7 @@ impl<'a> Parser<'a> {
             b'N' => self.set(true, vec![one(10)]),
             b'X' => self.mat(Mat::Any),
             b'R' => { let (e, _) = escape(b'v').unwrap(); let (r, n, v) = (self.mat(Mat::Ch(13)), self.mat(Mat::Ch(10)), self.set(false, e)); Node::Alt(vec![Node::Cat(vec![r, n]), v]) }
-            b'p' | b'P' => { let (e, neg) = self.property(c == b'P')?; self.set(neg, e) }
+            b'p' | b'P' => { let (e, neg) = self.property(c == b'P', f.i)?; self.set(neg, e) }
             b'k' => { self.i += 1; let n = self.name()?; self.named(n)? }
             b'g' => {
                 let n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { let st = self.i; while matches!(self.peek(), Some(b'0'..=b'9' | b'-')) { self.i += 1; } &self.s[st..self.i] };
@@ -166,12 +168,15 @@ impl<'a> Parser<'a> {
             b'1'..=b'9' => {
                 let st = self.i - 1;
                 while matches!(self.peek(), Some(b'0'..=b'9')) { self.i += 1; }
-                self.back(core::str::from_utf8(&self.s[st..self.i]).unwrap().parse().unwrap_or(i32::MAX))?
+                let n = core::str::from_utf8(&self.s[st..self.i]).unwrap().parse().unwrap_or(i32::MAX);
+                // From 10 up it's octal, unless there are that many groups.
+                if n > 9 && n as usize > (0..self.s.len()).filter(|&k| self.s[k] == b'(' && self.s.get(k + 1) != Some(&b'?') && (k == 0 || self.s[k - 1] != b'\\')).count() { self.i = st; let c = self.digits(3, 8); return Ok(self.lit(c, f)); }
+                self.back(n)?
             }
             _ => { let c = self.p_char(c)?; self.lit(c, f) }
         })
     }
-    fn back(&mut self, n: i32) -> R<Node> { if n < 1 || n > self.s.iter().filter(|&&c| c == b'(').count() as i32 { return Err("reference to non-existent subpattern"); } Ok(Node::Back(n as u32)) }
+    fn back(&mut self, n: i32) -> R<Node> { if n < 1 { return Err("reference to non-existent subpattern"); } self.far = self.far.max(n as u32); Ok(Node::Back(n as u32)) }
     fn digits(&mut self, max: usize, radix: u32) -> u32 {
         let (st, mut n) = (self.i, 0u32);
         while let Some(d) = self.peek().filter(|_| self.i - st < max).and_then(|c| (c as char).to_digit(radix)) { n = n.saturating_mul(radix).saturating_add(d); self.i += 1; }
@@ -190,11 +195,11 @@ impl<'a> Parser<'a> {
         })
     }
     /// \p{...} for the properties that our character tables know.
-    fn property(&mut self, neg: bool) -> R<(Vec<El>, bool)> {
+    fn property(&mut self, neg: bool, icase: bool) -> R<(Vec<El>, bool)> {
         let mut n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { self.i += 1; self.s.get(self.i - 1..self.i).unwrap_or(b"") };
         let mut neg = neg;
         if n.first() == Some(&b'^') { n = &n[1..]; neg = !neg; }
-        let k: &[&[u8]] = match n { b"L" | b"L&" | b"Alphabetic" => &[b"alpha"], b"Lu" => &[b"upper"], b"Ll" => &[b"lower"], b"N" | b"Nd" => &[b"digit"], b"P" => &[b"punct"], b"Z" | b"Zs" | b"Xsp" | b"Xps" => &[b"space"], b"Cc" | b"C" => &[b"cntrl"], b"Xan" => &[b"alnum"], b"Any" => &[], _ => return Err("unknown property after \\P or \\p") };
+        let k: &[&[u8]] = match n { b"L" | b"L&" | b"Alphabetic" => &[b"alpha"], b"Lu" | b"Ll" if icase => &[b"alpha"], b"Lu" => &[b"upper"], b"Ll" => &[b"lower"], b"N" | b"Nd" => &[b"digit"], b"P" => &[b"punct"], b"Z" | b"Zs" | b"Xsp" | b"Xps" => &[b"space"], b"Cc" | b"C" => &[b"cntrl"], b"Xan" => &[b"alnum"], b"Any" => &[], _ => return Err("unknown property after \\P or \\p") };
         if k.is_empty() { return Ok((vec![El::R(0, 0x10FFFF)], neg)); }
         Ok((k.iter().map(|k| El::Class(loc::class(k).unwrap())).collect(), neg))
     }
@@ -213,7 +218,7 @@ impl<'a> Parser<'a> {
                     self.i += n + 2;
                     let mut e = if name == b"word" { escape(b'w').unwrap().0 } else if name == b"ascii" { vec![El::R(0, 127)] } else { vec![El::Class(loc::class(name).ok_or("unknown POSIX class name")?)] };
                     if not { e = invert(&e).ok_or("negated POSIX class is not supported here")?; }
-                    if f.i && matches!(name, b"upper" | b"lower") { e = vec![El::Class(loc::ALPHA)]; }
+                    if f.i && !self.o.utf8 && matches!(name, b"upper" | b"lower") { e = vec![El::Class(loc::ALPHA)]; }
                     els.extend(e);
                     continue;
                 }
@@ -225,7 +230,7 @@ impl<'a> Parser<'a> {
                 let Some(c) = me.peek() else { return Err(END) };
                 me.i += 1;
                 if let Some(e) = escape(c) { return Ok(Err(e)); }
-                if matches!(c, b'p' | b'P') { return me.property(c == b'P').map(Err); }
+                if matches!(c, b'p' | b'P') { return me.property(c == b'P', f.i).map(Err); }
                 if c == b'b' { return Ok(Ok(8)); }
                 if matches!(c, b'1'..=b'7') { me.i -= 1; return me.p_char(b'0').map(Ok); }
                 me.p_char(c).map(Ok)

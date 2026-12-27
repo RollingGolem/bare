@@ -43,6 +43,7 @@ def randoms(n, seed):
         b = '\n'.join(text(14) for _ in range(R.randrange(40))).encode() + (b'\n' if R.random() < .8 else b'')
         if i in (3, 7): k = R.randrange(len(b) + 1); b = b[:k] + (b'\xff' if i == 3 else b'\0') + b[k:]
         put(f'r{i}', b)
+    ANCHORS = ['^', '$', '\\b', '\\B', '\\<', '\\>', '\\`', "\\'"]
     def atom(d, bre, perl):
         r = R.random()
         if r < .5: return pick(A)
@@ -59,7 +60,7 @@ def randoms(n, seed):
         q = pick(['*', '+', '?', '{2}', '{1,2}', '{0,1}', '{2,}'] + ([] if perl else ['{,2}']))
         if bre: q = q if q == '*' else '\\' + q.replace('}', '\\}')
         return q + (pick(['', '', '?', '+']) if perl else '')
-    def alt(d, bre, perl): return ('\\|' if bre else '|').join(''.join(atom(d, bre, perl) + rep(bre, perl) for _ in range(R.randrange(1, 5))) for _ in range(pick([1, 1, 1, 2, 3])))
+    def alt(d, bre, perl): return ('\\|' if bre else '|').join(''.join((x := atom(d, bre, perl)) + (rep(bre, perl) if x not in ANCHORS else '') for _ in range(R.randrange(1, 5))) for _ in range(pick([1, 1, 1, 2, 3])))
     jobs = []
     for _ in range(n):
         k = pick('GGEEEFP'); a = ['-' + k]
@@ -71,16 +72,19 @@ def randoms(n, seed):
         if R.random() < .05: a.append('--color=always')
         f = lambda: text(5).strip('\n') if k == 'F' else alt(2, k == 'G', k == 'P')
         for _ in range(1 if k == 'P' else pick([1, 1, 1, 1, 2, 3, 12 if k == 'F' else 2])): a += ['-e', f()]
-        a += [f'r{R.randrange(12)}' for _ in range(pick([1, 1, 2, 3]))]
+        # Around lines it won't show, GNU grep repeats separators and drops the rest of the context. We don't.
+        a += [f'r{pick([i for i in range(12) if i not in (3, 7) or not any(x[1:2] in tuple("ABC") for x in a)])}' for _ in range(pick([1, 1, 2, 3]))]
         jobs.append((a, b'', pick(['C', 'C.UTF-8', 'en_US.UTF-8']), False))
     return jobs
 
 def calls(path):
     """A corpus of source, logs and prose, from this machine."""
-    R = random.Random(5); src = [f for p in ('/usr/include/**/*.h', '/usr/lib64/python3*/*.py', '/usr/share/doc/**/*', H + '/../../**/*.rs') for f in R.sample(g := sorted(x for x in glob.glob(p, recursive=True) if os.path.isfile(x)), min(40, len(g)))]
+    R = random.Random(5); src = []
+    for p in ('/usr/include/**/*.h', '/usr/lib64/python3*/*.py', '/usr/share/doc/**/*', H + '/../../**/*.rs'):
+        g = sorted(x for x in glob.glob(p, recursive=True) if os.path.isfile(x)); src += R.sample(g, min(40, len(g)))
     big = b''
     for i, f in enumerate(src):
-        b = open(f, 'rb').read(8000); b = b[:b.rfind(b'\n') + 1].replace(b'\0', b''); big += b
+        b = open(f, 'rb').read(8000); b = b[:b.rfind(b'\n') + 1].replace(b'\0', b'').decode(errors='ignore').encode(); big += b
         if i % 3 == 0: put(f'tree/{i % 7}/{i}{os.path.splitext(f)[1]}', b)
     big += b''.join(b'%s-%02d %02d:%02d ERROR error: test %d failed with exit code %d in %d.%d ms (PASS|FAIL) ok warning /home/user/file_%d.py:%d\n' % (b'2026-12', i % 28, i % 24, i % 60, i, i % 3, i, i % 10, i, i) for i in range(400))
     put('big', big); jobs = []

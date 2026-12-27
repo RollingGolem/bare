@@ -82,7 +82,7 @@ impl Searcher {
             // Keep what's left over, and lines that may turn out to be context.
             let mut keep = stops;
             for _ in 0..o.before.unwrap_or(0) { if keep == 0 || self.last != NONE && self.base + keep <= self.last { break; } keep = memrchr(&text[..keep - 1], o.eol).map_or(0, |k| k + 1); }
-            if o.nums { self.count_to(o, text, stops); }
+            if o.nums && self.counted < self.base + keep { self.count_to(o, text, keep); }
             text.copy_within(keep..end, 0);
             self.base += keep;
             from = stops - keep;
@@ -224,6 +224,7 @@ fn paint(out: &mut Vec<u8>, c: &Colors, color: &[u8], s: &[u8]) {
 pub fn put_name(out: &mut Vec<u8>, o: &Opts, name: &[u8]) { if let Some(c) = &o.color { paint(out, c, &c.name, name) } else { out.extend_from_slice(name) } }
 /// The separator after a name whose count follows.
 pub fn put_sep(out: &mut Vec<u8>, o: &Opts) { if o.null { out.push(0); } else if let Some(c) = &o.color { paint(out, c, &c.sep, b":") } else { out.push(b':') } }
-fn valid(s: &[u8], utf8: bool) -> bool { s.is_ascii() || utf8 && core::str::from_utf8(s).is_ok() }
+/// Without UTF-8 every byte is a character.
+fn valid(s: &[u8], utf8: bool) -> bool { !utf8 || s.is_ascii() || core::str::from_utf8(s).is_ok() }
 /// Whether reading won't wait.
 fn ready(fd: i32) -> bool { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; unsafe { sys::poll(&mut p, 1, 0) > 0 } }

@@ -13,9 +13,9 @@ pub(crate) struct Set { pub neg: bool, pub els: Vec<El>, pub ascii: u128 }
 pub(crate) enum Mat { Ch(u32), Any, Set(Box<Set>) }
 #[derive(Clone)]
 pub(crate) enum Node { Empty, Mat(u32), Cat(Vec<Node>), Alt(Vec<Node>), Group(u32, Box<Node>), Rep(Box<Node>, u32, u32, bool), At(A), Back(u32), /** \K */ Keep, Sub(Sub, Box<Node>) }
-/// A part matched on its own: an atomic group, or a look ahead or (this many characters) behind.
+/// A part matched on its own: an atomic group, or a look ahead or (within a range of characters) behind.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Sub { Atomic, Ahead(bool), Behind(bool, u32) }
+pub(crate) enum Sub { Atomic, Ahead(bool), Behind(bool, u32, u32) }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum A { Bol, Eol, Wb, Nwb, Ws, We, /** no word character before */ Wl, /** none after */ Wr }
 #[derive(Clone, Copy)]
@@ -36,11 +36,11 @@ pub enum Syn { Posix, Ere, Bre, Fixed, Perl }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Whole { No, Word, Line }
 
-pub(crate) struct Parser<'a> { pub s: &'a [u8], pub i: usize, pub o: Mode, pub syn: Syn, pub mats: Vec<Mat>, pub ngroup: u32, base: u32, done: u128, pub depth: u32, pub names: Vec<(&'a [u8], u32)>, pub icase: bool, warn: Vec<String> }
+pub(crate) struct Parser<'a> { pub s: &'a [u8], pub i: usize, pub o: Mode, pub syn: Syn, pub mats: Vec<Mat>, pub ngroup: u32, base: u32, done: u128, pub depth: u32, pub names: Vec<(&'a [u8], u32)>, pub icase: bool, /** highest group referred to */ pub far: u32, warn: Vec<String> }
 pub(crate) type R<T> = Result<T, &'static str>;
 const BRACKET: &str = "Unmatched [, [^, [:, [., or [=";
 impl<'a> Parser<'a> {
-    fn new(s: &'a [u8], o: Mode, syn: Syn) -> Self { Parser { s, i: 0, o, syn, mats: vec![], ngroup: 0, base: 0, done: 0, depth: 0, names: vec![], icase: o.icase, warn: vec![] } }
+    fn new(s: &'a [u8], o: Mode, syn: Syn) -> Self { Parser { s, i: 0, o, syn, mats: vec![], ngroup: 0, base: 0, done: 0, depth: 0, names: vec![], icase: o.icase, far: 0, warn: vec![] } }
     pub fn peek(&self) -> Option<u8> { self.s.get(self.i).copied() }
     pub fn at(&self, t: &[u8]) -> bool { self.s[self.i..].starts_with(t) }
     fn up(&self, c: u32) -> u32 { self.o.up(c) }
@@ -120,7 +120,7 @@ impl<'a> Parser<'a> {
                     b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => { self.i += 1; return Ok(Node::At(match c { b'b' => A::Wb, b'B' => A::Nwb, b'<' => A::Ws, b'>' => A::We, b'`' => A::Bol, _ => A::Eol })); }
                     b'w' => cls(b"alnum", false), b'W' => cls(b"alnum", true), b's' => cls(b"space", false), b'S' => cls(b"space", true),
                     _ => {
-                        if self.syn != Syn::Posix && !b"$*-.[\\]^|}".contains(&c) && !(if bre { !start && b"+?{".contains(&c) } else { b"()+?{".contains(&c) }) {
+                        if self.syn != Syn::Posix && !b"$*.[\\]^|}".contains(&c) && !(if bre { !start && b"+?{".contains(&c) } else { b"()+?{".contains(&c) }) {
                             let n = decode(self.s, self.i, self.o.utf8).1;
                             self.warn.push(match c { 0..=31 | 127 => "stray \\ before unprintable character".into(), b' ' => "stray \\ before white space".into(), _ => format!("stray \\ before {}", String::from_utf8_lossy(&self.s[self.i..self.i + n])) });
                         }
@@ -358,6 +358,9 @@ impl Regex {
             match x.whole() { Ok(n) => v.push(n), Err(e) => bad.push((i, e)) }
         }
         if !bad.is_empty() { return Err(bad); }
+        // GNU grep takes several plain words as fixed strings, without a word about stray backslashes.
+        let text = |n: &Node| matches!(n, Node::Mat(k) if matches!(x.mats[*k as usize], Mat::Ch(_)));
+        if v.len() > 1 && v.iter().all(|n| match n { Node::Cat(v) => v.iter().all(text), Node::Empty => true, n => text(n) }) { x.warn.clear(); }
         let plain = |n: &Node| match n { Node::Mat(_) => true, Node::Cat(v) => v.iter().all(|n| matches!(n, Node::Mat(_))), _ => false };
         let mut n = if v.len() == 1 { v.pop().unwrap() } else {
             // Many plain words share beginnings; the rest stay as they are.
@@ -626,10 +629,18 @@ impl Regex {
                         pc = exit;
                     }
                     I::Sub(k, e) => {
-                        let mut at = i;
-                        if let Sub::Behind(_, n) = k { for _ in 0..n { if at == 0 { at = NIL; break; } at -= 1; while self.o.utf8 && at > 0 && s[at] & 0xC0 == 0x80 { at -= 1; } } }
-                        let m = if at == NIL { None } else { self.walk(s, pc + 1, at, if let Sub::Behind(..) = k { Goal::At(i) } else { Goal::First }, caps.clone(), None, budget) };
-                        let neg = matches!(k, Sub::Ahead(true) | Sub::Behind(true, _));
+                        let m = if let Sub::Behind(_, lo, hi) = k {
+                            let (mut at, mut n, mut m) = (i, 0, None);
+                            while m.is_none() && n <= hi {
+                                if n >= lo { m = self.walk(s, pc + 1, at, Goal::At(i), caps.clone(), None, budget); }
+                                if at == 0 { break; }
+                                n += 1;
+                                at -= 1;
+                                while self.o.utf8 && at > 0 && s[at] & 0xC0 == 0x80 { at -= 1; }
+                            }
+                            m
+                        } else { self.walk(s, pc + 1, i, Goal::First, caps.clone(), None, budget) };
+                        let neg = matches!(k, Sub::Ahead(true) | Sub::Behind(true, ..));
                         if m.is_some() == neg { break; }
                         if let Some((e, new)) = m { for c in 0..caps.len() { if caps[c] != new[c] { st.push(J::Cap(c as u32, caps[c])); caps[c] = new[c]; } } if k == Sub::Atomic { i = e; } }
                         pc = e;

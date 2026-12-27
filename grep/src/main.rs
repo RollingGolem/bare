@@ -51,7 +51,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None };
     let mut rules = Rules::default();
     let (mut syn, mut whole, mut keys, mut files): (Option<Syn>, Whole, Option<Vec<u8>>, Vec<&'static [u8]>) = (None, Whole::No, None, vec![]);
-    let (mut recurse, mut follow, mut skip_dirs, mut color, mut digits) = (false, false, false, false, None::<i64>);
+    let (mut recurse, mut follow, mut skip_dirs, mut color, mut around) = (false, false, false, false, None::<usize>);
     let (mut i, mut only_files, posix) = (1, false, rt::getenv(b"POSIXLY_CORRECT").is_some());
     // Where in keys the patterns of each -e or -f start, and the file.
     let mut sources: Vec<(usize, &[u8])> = vec![];
@@ -79,7 +79,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             } else {
                 let c = rest[0];
                 rest = &rest[1..];
-                if c.is_ascii_digit() { digits = Some(digits.filter(|_| run).unwrap_or(0).saturating_mul(10).saturating_add((c - b'0') as i64)); run = true; continue; }
+                if c.is_ascii_digit() { around = Some(around.filter(|_| run).unwrap_or(0).saturating_mul(10).saturating_add((c - b'0') as usize)); run = true; continue; }
                 opt = Short(c);
                 arg = if b"ABCDXdefm".contains(&c) { if rest.is_empty() { if i == args.len() { say(&[b"option requires an argument -- '", &[c], b"'"]); usage() } i += 1; Some(args[i - 1]) } else { Some(core::mem::take(&mut rest)) } }
                     // ugrep's thread count
@@ -90,7 +90,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             match opt {
                 Short(c) => match c {
                     b'E' | b'F' | b'G' | b'P' => { let new = match c { b'E' => Syn::Ere, b'F' => Syn::Fixed, b'P' => Syn::Perl, _ => Syn::Bre }; if syn.map_or(false, |s| s != new) { die(&[b"conflicting matchers specified"]) } syn = Some(new); }
-                    b'A' => o.after = context(), b'B' => o.before = context(), b'C' => { o.before = context(); o.after = o.before; }
+                    b'A' => o.after = context(), b'B' => o.before = context(), b'C' => around = context(),
                     b'e' => keys_add(&mut keys, arg, b""),
                     b'f' => {
                         let mut t = vec![];
@@ -122,14 +122,15 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             }
         }
     }
-    if let Some(n) = digits { let n = Some(n as usize); o.before = o.before.or(n); o.after = o.after.or(n); }
+    o.before = o.before.or(around);
+    o.after = o.after.or(around);
     let keys = match keys { Some(k) => k, None => { if files.is_empty() { usage() } [files.remove(0), b"\n"].concat() } };
     if color { o.color = Some(Colors::new()); }
 
     // Patterns end at newlines, and one given twice counts once.
     let mut pats: Vec<&[u8]> = if keys.is_empty() { vec![] } else { keys[..keys.len() - 1].split(|&c| c == b'\n').collect() };
     if pats.len() > 1 { let mut seen = alloc::collections::BTreeSet::new(); pats.retain(|p| seen.insert(*p)); }
-    if (o.max == 0 || pats.is_empty() && !o.invert) && o.list != List::Without { return 1; }
+    if (o.max == 0 || pats.is_empty() && !o.invert || o.invert && whole == Whole::No && pats == [b""]) && o.list != List::Without { return 1; }
     let mut syn = syn.unwrap_or(Syn::Bre);
     if syn == Syn::Perl && pats.len() > 1 { die(&[b"the -P option only supports a single pattern"]) }
     // No pattern matches nothing, like one that no line can contain.
