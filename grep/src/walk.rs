@@ -6,6 +6,8 @@ use core::{cell::UnsafeCell, ffi::c_void, ptr::null_mut, sync::atomic::{AtomicBo
 
 const CWD: i32 = -100;
 const BATCH: usize = 32;
+/// Files on disk like large writes.
+const FULL: usize = 256 << 10;
 /// An open folder. Its path ends in a slash, or is empty.
 struct Dir { fd: i32, path: Vec<u8>, git: Option<Arc<Git>>, up: Option<Arc<Dir>>, /** Device and inode, if links are followed. */ id: (u64, u64) }
 impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { unsafe { sys::close(self.fd) }; } } }
@@ -25,7 +27,8 @@ impl Out {
         }
         let mut at = 0;
         for (i, t) in notes.drain(..) { self.buf.extend_from_slice(&out[at..i]); at = i; self.flush(); let _ = sys::write_all(2, &t); }
-        if self.buf.len() + out.len() - at > 32 << 10 { self.flush(); write(&out[at..]); } else { self.buf.extend_from_slice(&out[at..]); }
+        if self.buf.is_empty() && out.len() - at >= FULL / 4 { write(&out[at..]); } else { self.buf.extend_from_slice(&out[at..]); }
+        if self.buf.len() >= FULL { self.flush(); }
         out.clear();
     }
     fn flush(&mut self) { write(&self.buf); self.buf.clear(); }
