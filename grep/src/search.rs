@@ -43,7 +43,7 @@ impl Searcher {
     pub fn new(scan: Scan) -> Searcher { Searcher { scan, buf: vec![], out: vec![], group: None, notes: vec![], base: 0, counted: 0, line: 0, last: NONE, pending: 0, left: 0, found: 0, quiet: false, broken: false, wide: 0 } }
 
     /// Reads fd to its end or until the answer is known. `flush` empties `out` when it grows or before waiting for input.
-    pub fn file(&mut self, o: &Opts, name: &[u8], fd: i32, stdin: bool, flush: &mut dyn FnMut(&mut Searcher, bool)) -> Found {
+    pub fn file(&mut self, o: &Opts, name: &[u8], fd: i32, stdin: bool, regular: bool, flush: &mut dyn FnMut(&mut Searcher, bool)) -> Found {
         let mut buf = core::mem::take(&mut self.buf);
         (self.base, self.counted, self.line, self.last, self.pending, self.left, self.found, self.broken, self.wide) = (0, 0, 0, NONE, 0, o.max, 0, false, 0);
         self.quiet = o.stop || o.count;
@@ -52,12 +52,14 @@ impl Searcher {
         if o.tab && (o.nums || o.bytes) { if let Some(s) = sys::do_fstat(fd) { self.wide = s.size.max(1).ilog10() as usize + 1; } }
         let (mut from, mut end, mut first, mut binary) = (0, 0, true, false);
         let mut r = Found::default();
+        // What a read past the end of the last chunk returned.
+        let mut ahead: Option<isize> = None;
         while self.left > 0 || self.pending > 0 {
             let want = if first && end < FIRST { FIRST - end } else if first { CHUNK - end } else { CHUNK };
             if buf.capacity() < end + want + PAD { buf.reserve_exact((end + want + PAD).max(if first { 0 } else { buf.capacity() * 2 }) - buf.len()); }
-            if !self.out.is_empty() { flush(self, o.flush || stdin && !ready(fd)); }
-            let n = unsafe { rt::call(0, fd as usize, buf.as_mut_ptr() as usize + end, want, 0, 0, 0) };
-            if n < 0 { if n == -4 { continue; } r.error = -n as i32; break; }
+            if !self.out.is_empty() { flush(self, o.flush || !regular && !ready(fd)); }
+            let n = ahead.take().unwrap_or_else(|| read(fd, &mut buf, end, want));
+            if n < 0 { r.error = -n as i32; break; }
             let n = n as usize;
             // Bytes up to end + PAD may be uninitialised, but they are readable, and nothing depends on them.
             let text = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), end + n + 1) };
@@ -79,11 +81,20 @@ impl Searcher {
             } else if let Some(k) = memrchr(&text[old..end], o.eol) { old + k + 1 } else { continue };
             self.lines(o, name, &text[..stops], from, stop);
             if n == 0 || stop.map_or(false, |n| self.found > n) { break; }
+            // Most files end here, and then their lines needn't be counted.
+            if regular && n < want {
+                if buf.capacity() < end + CHUNK + PAD { buf.reserve(end + CHUNK + PAD - buf.len()); }
+                let m = read(fd, &mut buf, end, CHUNK);
+                if m == 0 && stops == end { break; }
+                ahead = Some(m);
+            }
+            let more = ahead.map_or(0, |m| m.max(0) as usize);
+            let text = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), end + more) };
             // Keep what's left over, and lines that may turn out to be context.
             let mut keep = stops;
             for _ in 0..o.before.unwrap_or(0) { if keep == 0 || self.last != NONE && self.base + keep <= self.last { break; } keep = memrchr(&text[..keep - 1], o.eol).map_or(0, |k| k + 1); }
             if o.nums && self.counted < self.base + keep { self.count_to(o, text, keep); }
-            text.copy_within(keep..end, 0);
+            text.copy_within(keep.., 0);
             self.base += keep;
             from = stops - keep;
             end -= keep;
@@ -224,6 +235,7 @@ fn paint(out: &mut Vec<u8>, c: &Colors, color: &[u8], s: &[u8]) {
 pub fn put_name(out: &mut Vec<u8>, o: &Opts, name: &[u8]) { if let Some(c) = &o.color { paint(out, c, &c.name, name) } else { out.extend_from_slice(name) } }
 /// The separator after a name whose count follows.
 pub fn put_sep(out: &mut Vec<u8>, o: &Opts) { if o.null { out.push(0); } else if let Some(c) = &o.color { paint(out, c, &c.sep, b":") } else { out.push(b':') } }
+fn read(fd: i32, b: &mut Vec<u8>, at: usize, n: usize) -> isize { loop { let r = unsafe { rt::call(0, fd as usize, b.as_mut_ptr() as usize + at, n, 0, 0, 0) }; if r != -4 { return r; } } }
 /// Without UTF-8 every byte is a character.
 fn valid(s: &[u8], utf8: bool) -> bool { !utf8 || s.is_ascii() || core::str::from_utf8(s).is_ok() }
 /// Whether reading won't wait.

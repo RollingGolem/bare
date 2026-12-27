@@ -138,10 +138,26 @@ pub(crate) fn need(n: &Node, mats: &[Mat], o: Mode) -> Option<Need> {
 /// Eight groups of sequences, each known by up to three neighbouring bytes, by half-bytes: a position is a candidate for
 /// a group if all of its halves occur in the group.
 #[derive(Clone)]
-struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], groups: [Vec<(Seq, usize, bool)>; 8] }
+struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], pair: Option<[Rare; 2]>, groups: [Vec<(Seq, usize, bool)>; 8] }
+/// One byte of a sequence, or one letter in either case (then `fold` is the bit that differs), and where it is.
+#[derive(Clone, Copy)]
+struct Rare { at: usize, byte: u8, fold: u8 }
+/// The two rarest bytes of a sequence.
+fn pair(s: &Seq) -> Option<[Rare; 2]> {
+    let mut v: Vec<(u64, Rare)> = s.iter().enumerate().filter_map(|(at, b)| {
+        let mut m = (0..=255u8).filter(|&c| b.has(c));
+        let (x, y) = (m.next()?, m.next());
+        if m.next().is_some() || y.map_or(false, |y| x ^ y != 32) { return None; }
+        Some((b.weight(), Rare { at, byte: y.unwrap_or(x), fold: if y.is_some() { 32 } else { 0 } }))
+    }).collect();
+    v.sort_by_key(|x| x.0);
+    if v.len() < 2 { None } else { Some([v[0].1, v[1].1]) }
+}
 impl Vectors {
     fn new(n: Need, eol: u8) -> Self {
-        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], groups: Default::default() };
+        // A single sequence is quicker to find by its two rarest bytes.
+        let pair = if n.seqs.len() == 1 { pair(&n.seqs[0].0) } else { None };
+        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], pair, groups: Default::default() };
         let k = n.seqs.len();
         for (i, (mut s, sure)) in n.seqs.into_iter().enumerate() {
             for b in &mut s { b.0[eol as usize / 64] &= !(1 << (eol % 64)); }
@@ -149,13 +165,41 @@ impl Vectors {
             for p in 0..3 {
                 for b in 0..=255u8 { if s.get(off + p).map_or(true, |x| x.has(b)) { v.lo[p][b as usize & 15] |= 1 << g; v.hi[p][b as usize >> 4] |= 1 << g; } }
             }
-            v.groups[g].push((s, off, sure));
+            v.groups[g].push((s, if pair.is_some() { 0 } else { off }, sure));
         }
         v
     }
     /// The first candidate in s[from..to] and its groups.
+    #[inline]
+    unsafe fn next(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> { match &self.pair { Some(p) => Vectors::next_pair(p, s, from, to).map(|i| (i, 1)), None => self.next_any(s, from, to) } }
     #[target_feature(enable = "avx2")]
-    unsafe fn next(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> {
+    unsafe fn next_pair(p: &[Rare; 2], s: *const u8, from: usize, to: usize) -> Option<usize> {
+        let far = p[0].at.max(p[1].at);
+        if from + far >= to { return None; }
+        // Nothing starts after this.
+        let to = to - far;
+        let set = |b: u8| _mm256_set1_epi8(b as i8);
+        let (a, b, fa, fb) = (set(p[0].byte), set(p[1].byte), set(p[0].fold), set(p[1].fold));
+        let look = |i: usize| {
+            let x = _mm256_or_si256(_mm256_loadu_si256(s.add(i + p[0].at) as *const __m256i), fa);
+            let y = _mm256_or_si256(_mm256_loadu_si256(s.add(i + p[1].at) as *const __m256i), fb);
+            _mm256_and_si256(_mm256_cmpeq_epi8(x, a), _mm256_cmpeq_epi8(y, b))
+        };
+        let mut i = from;
+        while i + 64 <= to {
+            let (x, y) = (look(i), look(i + 32));
+            if _mm256_movemask_epi8(_mm256_or_si256(x, y)) != 0 { return Some(i + (_mm256_movemask_epi8(x) as u32 as u64 | (_mm256_movemask_epi8(y) as u32 as u64) << 32).trailing_zeros() as usize); }
+            i += 64;
+        }
+        while i < to {
+            let m = _mm256_movemask_epi8(look(i)) as u32;
+            if m != 0 { let k = i + m.trailing_zeros() as usize; return if k < to { Some(k) } else { None }; }
+            i += 32;
+        }
+        None
+    }
+    #[target_feature(enable = "avx2")]
+    unsafe fn next_any(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> {
         let t = |x: &[u8; 16]| _mm256_broadcastsi128_si256(_mm_loadu_si128(x.as_ptr() as *const __m128i));
         let (l0, l1, l2, h0, h1, h2) = (t(&self.lo[0]), t(&self.lo[1]), t(&self.lo[2]), t(&self.hi[0]), t(&self.hi[1]), t(&self.hi[2]));
         let f = _mm256_set1_epi8(15);

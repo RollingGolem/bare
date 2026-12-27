@@ -10,3 +10,7 @@ test = false
 [[example]]
 name = "answer"
 path = "tests/answer.rs"
+
+[[example]]
+name = "peak"
+path = "tests/peak.rs"

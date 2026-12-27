@@ -73,15 +73,17 @@ impl Walk {
         let fd = if stdin { 0 } else { unsafe { rt::call(257, dir as usize, name.as_ptr() as usize, (0o400 | sys::O_CLOEXEC | if self.rules.devices == Some(false) { 0o4000 } else { 0 }) as usize, 0, 0, 0) as i32 } }; // openat, O_NOCTTY, O_NONBLOCK
         if fd < 0 { return self.fail(w, path, &sys::strerr(-fd)); }
         let close = || if !stdin { unsafe { sys::close(fd) }; };
+        let mut regular = !given && self.rules.devices != Some(true);
         if given {
             if let Some(s) = sys::do_fstat(fd) {
                 let t = s.mode & sys::S_IFMT;
+                regular = t == sys::S_IFREG;
                 if t == sys::S_IFDIR && self.skip_dirs || t != sys::S_IFDIR && !stdin && self.rules.skips(path, true) || self.rules.devices == Some(false) && !matches!(t, sys::S_IFREG | sys::S_IFDIR) { return close(); }
                 let own = stdin && unsafe { sys::fcntl(0, 3, 0) } & 3 != 0;
                 if o.stdout == Some((s.dev, s.ino)) && t == sys::S_IFREG && !o.stop && o.max > 1 && !own { close(); return self.fail(w, path, b"input file is also the output"); }
             }
         }
-        let f = w.file(o, path, fd, stdin, &mut |w, now| if slot.is_null() { self.put(w); if now { unsafe { (*self.out.get()).flush() } } } else if w.out.len() > 1 << 20 { self.early(w, slot) });
+        let f = w.file(o, path, fd, stdin, regular, &mut |w, now| if slot.is_null() { self.put(w); if now { unsafe { (*self.out.get()).flush() } } } else if w.out.len() > 1 << 20 { self.early(w, slot) });
         close();
         if f.error != 0 { self.fail(w, path, &sys::strerr(f.error)); }
         if f.lines > 0 {
@@ -151,7 +153,7 @@ impl Walk {
     /// A task is over: leaves its output, and writes everything that is next in line.
     fn close(&self, w: &mut Searcher, s: *mut Slot) {
         unsafe {
-            if !w.out.is_empty() { (*s).out = core::mem::take(&mut w.out); }
+            if !w.out.is_empty() { (*s).out = w.out[..].into(); w.out.clear(); }
             (*s).group = w.group.take();
             (*s).notes = core::mem::take(&mut w.notes);
             (*s).done.store(true, Release);
