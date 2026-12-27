@@ -175,17 +175,22 @@ pub fn memrchr(h: &[u8], c: u8) -> Option<usize> {
 pub fn count(h: &[u8], c: u8) -> usize {
     unsafe {
         let (v, z) = (_mm_set1_epi8(c as i8), _mm_setzero_si128());
-        let mut n = 0;
-        let mut k = h.chunks_exact(16);
-        loop {
+        let (mut p, end) = (h.as_ptr(), h.as_ptr().add(h.len()));
+        let mut sum = z;
+        while end as usize - p as usize >= 64 {
             // Byte counters hold up to 255 matches.
+            let stop = p.add(((end as usize - p as usize) / 64).min(63) * 64);
             let mut s = z;
-            let mut left = 255;
-            while left > 0 { let Some(x) = k.next() else { break }; s = _mm_sub_epi8(s, _mm_cmpeq_epi8(ld(x.as_ptr()), v)); left -= 1; }
-            let s = _mm_sad_epu8(s, z);
-            n += (_mm_cvtsi128_si64(s) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(s, s))) as usize;
-            if left > 0 { return n + k.remainder().iter().filter(|&&x| x == c).count(); }
+            while p < stop {
+                let eq = |k: usize| _mm_cmpeq_epi8(ld(p.add(k)), v);
+                s = _mm_sub_epi8(s, _mm_add_epi8(_mm_add_epi8(eq(0), eq(16)), _mm_add_epi8(eq(32), eq(48))));
+                p = p.add(64);
+            }
+            sum = _mm_add_epi64(sum, _mm_sad_epu8(s, z));
         }
+        let mut n = (_mm_cvtsi128_si64(sum) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(sum, sum))) as usize;
+        while p < end { n += (*p == c) as usize; p = p.add(1); }
+        n
     }
 }
 /// Substring search: candidates must match the needle's first and last bytes, 16 positions at a time.

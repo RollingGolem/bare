@@ -2,6 +2,7 @@
 // Other language_TERRITORY locales behave like en_US.
 use crate::prelude::*;
 use crate::tables as t;
+use core::{ptr::null_mut, sync::atomic::{AtomicPtr, Ordering::*}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Coll { Code, Iso }
@@ -95,14 +96,13 @@ pub fn is(k: u8, c: u32) -> bool {
 struct Pat { more: Vec<i32>, l2: Vec<u32>, l3: Vec<u32> }
 /// (character, first level-1 weight, level-4 weight, pattern), by character.
 struct Table { pats: Vec<Pat>, e: Vec<(u32, u32, u32, u16)> }
-/// Unpacked the first time a non-ASCII character is collated.
+/// Unpacked the first time a non-ASCII character is collated. If threads race for it, one's work is kept.
 fn table() -> &'static Table {
-    static mut T: Option<Table> = None;
-    unsafe {
-        let t = &mut *core::ptr::addr_of_mut!(T);
-        if t.is_none() { *t = Some(unpack()); }
-        t.as_ref().unwrap()
-    }
+    static T: AtomicPtr<Table> = AtomicPtr::new(null_mut());
+    let t = T.load(Acquire);
+    if !t.is_null() { return unsafe { &*t }; }
+    let new = Box::into_raw(Box::new(unpack()));
+    match T.compare_exchange(null_mut(), new, AcqRel, Acquire) { Ok(_) => unsafe { &*new }, Err(t) => unsafe { drop(Box::from_raw(new)); &*t } }
 }
 fn unpack() -> Table {
     let mut i = t::COLL;
