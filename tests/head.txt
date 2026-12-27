@@ -1,0 +1,54 @@
+head t
+head -n 3 t
+head -3 t
+head -n3 t nonl
+head -n -3 t
+head -n -2 nonl
+head -n -0 nonl
+head -n 0 t
+head -n -100 t
+head -c 5 t
+head -c5 t nonl
+head -c -5 t
+head -c -5000000 t
+head -5c t
+head -2q t nonl
+head -1v t
+head -c 1K num | wc -c
+head -c 1kB num | wc -c
+head -c 2b num | wc -c
+head -n 1k num | wc -l
+head -n 99999999999999999999999 t
+head -n 1x t
+head -n x t
+head -c -x t
+head nofile t
+head dir t
+head -q t t
+head -v t
+head -z zero
+head -zn2 zero | od -c
+cat num | head -n 20000 | tail -1
+cat num | head -n -20000 | cksum
+cat num | head -c -20000 | cksum
+cat nonl | head -n -1
+cat nonl | head -n -2
+cat num | head -n -40000
+(head -n 2; echo --; cat) < t
+(head -c 5; echo --; cat) < t
+(head -n -3; echo --; cat) < t
+(read x; head -n -7; echo --; cat) < t
+head -k t
+head --lines
+head --lines=2 t
+head --byt=3 t
+head --zz t
+head -n 5 /proc/cpuinfo | wc -l
+head - t < nonl
+head -n1 - < t
+head -5x t
+head -n +2 t
+head -n 2 t > /dev/full
+yes | head -n 100000 | cksum
+head -1 long | wc -c
+head empty t

@@ -57,6 +57,14 @@ def case(k, i):
         f = ''.join('%' + ''.join(pick('_-0^#') for _ in range(ri(0, 1))) + pick(['', '', '', str(ri(1, 14))]) + pick([''] * 6 + ['E', 'O']) + pick('aAbBcCdDeFgGhHIjklmMnpPrRsStTuUVwWxXyYzZ%qN') + pick(['', ' ', '|']) for _ in range(ri(1, 6)))
         return pick(['en_US.UTF-8', 'C']), pick(ZONES), f, pick([ri(0, 1 << 31), ri(-(1 << 33), 1 << 34), ri(1 << 31, 1 << 36)])
     if k == 'K':
+        # Two strings that differ little, or their order would rarely be close.
+        a = ''.join(pick('aAbB19_.-+ ~') if rnd.random() < .85 else pick(UNI) for _ in range(ri(1, 7))); b = list(a)
+        for _ in range(ri(1, 3)):
+            q = ri(0, len(b)); r = rnd.random()
+            if r < .4: b.insert(q, pick('aAbB19_.-+ ~é'))
+            elif b and r < .7: del b[q - 1]
+            elif len(b) > 1: q = max(q, 2); b[q - 1], b[q - 2] = b[q - 2], b[q - 1]
+        return ['en_US.UTF-8', a, ''.join(b)]
         b = text(12, 'abcABC012 _-./', .25).encode()
         if rnd.random() < .1: b += bytes([ri(128, 255)]) + b'a'
         return pick(['en_US.UTF-8'] * 5 + ['C.UTF-8', 'C']), b

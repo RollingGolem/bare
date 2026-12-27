@@ -1,0 +1,69 @@
+tail t
+tail -n 3 t
+tail -3 t
+tail -n3 t nonl
+tail -n +3 t
+tail -n +0 t
+tail -n +1 t
+tail -n +100 t
+tail -n 0 t
+tail -n 100 t
+tail -c 5 t
+tail -c +5 t
+tail -c +1 t
+tail -c5 t nonl
+tail -5c t
+tail -n1 nonl
+tail -n2 nonl
+tail -n 1x t
+tail -n x t
+tail nofile t
+tail nofile
+tail dir t
+tail -q t t
+tail -v t
+tail -zn2 zero | od -c
+tail -n 12000 num | cksum
+tail -c 100000 num | cksum
+tail -n +12000 num | cksum
+cat num | tail -n 3
+cat num | tail -n 12000 | cksum
+cat num | tail -c 100000 | cksum
+cat num | tail -n +12000 | cksum
+cat num | tail -c +12000 | cksum
+cat num | tail -n 40000 | cksum
+cat nonl | tail -n 1
+cat nonl | tail -n 2
+cat nonl | tail -n 0
+cat empty | tail
+tail empty
+tail -n1 long | wc -c
+tail -n2 long | wc -c
+(read x; tail -n 100) < t
+(read x; tail -n 2; echo --; cat) < t
+(read x; tail -n +2) < t
+tail - < t
+tail +3 t
+tail -k t
+tail --lines
+tail --lines=2 t
+tail --foll=x t
+tail -n 5 /proc/cpuinfo | wc -l
+tail -n +5 /proc/version
+tail -s x t
+tail --pid=x t
+tail --retry t
+tail -n 1K num | wc -l
+tail -n2 t > /dev/full
+tail -f nofile
+tail -F -
+tail -n1 -f --pid=1x t
+!(sleep .3; echo new >> t; sleep .3; echo more >> t) & timeout 1 tail -n1 -f t
+!(sleep .3; echo new >> t; sleep .3; echo more >> nonl) & timeout 1 tail -n1 -f t nonl
+!(sleep .3; echo short > t) & timeout 1 tail -n1 -f t
+!(sleep .3; mv t t2; sleep .2; echo fresh > t) & timeout 1.2 tail -n1 -F t
+!(sleep .3; echo late > later) & timeout 2.6 tail -n1 -F later
+!(sleep .3; rm t) & timeout 1 tail -n1 --follow=name t
+!sleep .5 & tail -n1 -f --pid=$! -s .1 t
+(echo a; sleep .2; echo b) | tail -f
+!(sleep .2; echo x >> t; sleep .2; echo y >> t; sleep .2; echo z >> t) & timeout 3 tail -n0 -f t | head -n 2

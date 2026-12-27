@@ -1,0 +1,172 @@
+ls
+ls dir
+ls -a dir
+ls -A dir
+ls -l dir
+ls -la dir
+ls -lA --time-style=full-iso dir
+ls -l --time-style=long-iso dir
+ls -l --time-style=iso dir
+ls -l --time-style=+%Y dir
+ls -l --time-style='+%s %N' dir
+ls -l --time-style=locale dir
+ls -l --full-time t
+ls -d dir
+ls -ld dir dir/sub t
+ls -d dir/*
+ls -R dir
+ls -lR dir
+ls -aR dir
+ls -t dir
+ls -tr dir
+ls -lt dir
+ls -S dir
+ls -lSr dir
+ls -X dir
+ls -v dir
+ls -U dir/void
+ls -r dir
+ls -1 dir
+ls -C dir
+ls -C -w 40 dir
+ls -x -w 60 dir
+ls -m dir
+ls -m -w 30 dir
+ls -w 200 -C dir
+ls -C -w 0 dir
+ls -C -T0 dir
+ls -s dir
+ls -sh dir
+ls -sC dir
+ls -lh dir
+ls -l --si dir
+ls -l --block-size=K dir
+ls -l --block-size=1000 dir
+ls -s --block-size=1 dir
+ls -lk dir
+ls -i dir/a.c dir/hard | awk '{print NF}'
+ls -F dir
+ls -p dir
+ls --file-type dir
+ls -lF dir
+ls -lp dir
+ls -CF dir
+ls --indicator-style=slash dir
+ls -n dir
+ls -g dir
+ls -o dir
+ls -lG dir
+ls -l --author dir
+ls -Q dir
+ls -b dir
+ls -N dir
+ls -q dir
+ls -qN dir
+ls --quoting-style=shell dir
+ls --quoting-style=shell-always dir
+ls --quoting-style=shell-escape dir
+ls --quoting-style=shell-escape-always dir
+ls --quoting-style=locale dir
+ls --quoting-style=clocale dir
+ls --quoting-style=escape dir
+ls -l --quoting-style=shell-escape dir
+ls -C --quoting-style=shell-escape dir
+TERM=xterm ls --color=always dir
+TERM=xterm ls -l --color=always dir
+TERM=xterm ls -C --color=always dir
+TERM=xterm ls -CF -w 50 --color=always dir
+TERM=xterm ls -la --color=always dir
+TERM=xterm ls --color=always -d dir t
+LS_COLORS='*.c=31:*.h=32:di=0:ex=33:mh=44:or=41:mi=45:ln=target:tw=1' ls -l --color=always dir
+LS_COLORS='*.C=31:*.c=32:*.tar.gz=33' ls --color=always dir
+LS_COLORS='xx' ls --color=always dir
+ls -L dir
+ls -lL dir
+ls -H dir/tosub
+ls dir/tosub
+ls -l dir/tosub
+ls -ld dir/tosub
+ls -lH dir/tosub
+ls -l dir/tosub/
+ls dir/good dir/bad dir/tosub
+ls -l dir/good dir/bad
+ls -L dir/bad
+ls nofile
+ls nofile t dir
+ls t dir nonl
+ls dir dir/sub
+ls -I '*.c' dir
+ls -I '*.c' -I '*.h' -a dir
+ls --hide='*.c' dir
+ls --hide='*.c' -a dir
+ls -B dir
+ls --group-directories-first dir
+ls --group-directories-first -r dir
+ls -f dir/void
+ls -u -l dir/a.c | awk '{print $1}'
+ls --sort=width dir
+ls --sort=time dir
+ls --sort=none dir/void
+ls --sort=vers dir
+ls --sort=x
+ls --color=x
+ls --time=x
+ls --time-style=x -l
+ls --format=x
+ls --quoting-style=x
+ls -k9
+ls -w x
+ls --zz
+ls --s
+ls --zero dir
+ls -l --zero dir
+ls -Z t | awk '{print NF}'
+ls -lZ dir
+ls -D dir
+ls -DR dir
+ls --hyperlink dir/sub | sed 's#//[^/]*/#//H/#;s#/tmp/[^/]*/#/T/#'
+ls /dev/null /dev/tty /dev/sda -l
+ls -l /dev | head -40
+ls -la /usr/bin | cksum
+ls /usr/bin | cksum
+ls -v /usr/bin | cksum
+ls -X /usr/bin | cksum
+ls -C /usr/bin | cksum
+ls -lt /etc | cksum
+ls -la /etc /usr/share | cksum
+ls -lR /usr/include | cksum
+ls -R /usr/share/doc | cksum
+ls -l /proc/self/fd | wc -l
+LC_ALL=C ls dir
+LC_ALL=C ls -l dir
+LC_ALL=C ls -q dir
+LC_ALL=C ls --quoting-style=shell-escape dir
+TZ=UTC ls -l dir
+TZ=Europe/Berlin ls -l --time-style=full-iso dir
+ls -l empty
+ls empty dir/void
+ls -l dir/void
+ls -1 -l t
+ls -l -1 t
+ls -l -C t
+ls > /dev/full
+QUOTING_STYLE=c ls dir
+BLOCK_SIZE=M ls -l dir
+ls -ls dir
+ls -lis dir | awk '{print NF}'
+ls -c dir | wc -l
+ls dir/sub/deep/../../a.c
+ls ''
+ls -T x
+ls -- -x
+ls odd
+ls -Q odd
+ls -b odd
+ls -q odd
+ls -l odd
+ls -m odd
+ls --quoting-style=shell-escape odd
+ls --quoting-style=shell odd
+ls -l dir t dir/sub
+ls -l dir/tosub t -H
+ls --sort=

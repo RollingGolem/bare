@@ -9,4 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 bare = { path = "../lib" }
+files = { path = "../files" }
 grep = { path = "../grep" }

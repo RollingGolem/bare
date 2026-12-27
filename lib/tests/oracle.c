@@ -36,7 +36,7 @@ int main(void) {
     } else if (op == 'T') {
       setlocale(LC_ALL, f[0]); if (strcmp(f[1], "-")) setenv("TZ", f[1], 1); else unsetenv("TZ");
       tzset(); time_t t = atol(f[3]); struct tm tm; localtime_r(&t, &tm); l = strftime(out, sizeof out, f[2], &tm);
-    } else if (op == 'K') { setlocale(LC_ALL, f[0]); l = strxfrm(out, f[1], sizeof out); }
+    } else if (op == 'K') { setlocale(LC_ALL, f[0]); int c = strcoll(f[1], f[2]); l = sprintf(out, "%d", (c > 0) - (c < 0)); }
     else if (op == 'C') {
       setlocale(LC_ALL, "en_US.UTF-8"); wint_t w = atoi(f[0]); int m = 0;
       int (*is[])(wint_t) = {iswalpha, iswdigit, iswalnum, iswupper, iswlower, iswspace, iswblank, iswpunct, iswprint, iswgraph, iswcntrl, iswxdigit};

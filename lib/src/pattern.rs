@@ -165,6 +165,8 @@ impl Pat {
         let lit = Pat::literal(&toks, o);
         Pat { toks, has_ext: e, o, lit, star }
     }
+    /// Whether it starts with a dot, as it must to match hidden names.
+    pub fn dot(&self) -> bool { lead_dot(&self.toks) }
     fn literal(toks: &[Tok], o: PO) -> Option<B> {
         if o.nocase { return None; }
         let mut b = B::new();

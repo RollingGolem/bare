@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Compares our tools with the originals: output, messages and exit status.
+compare.py TOOL...           the cases in tests/TOOL.txt
+compare.py calls TOOL FILE   real calls that only read, run in the current folder: a JSON list of [argument list, count]
+The originals come from $ORIG, by default ~/.local/share/bare/gnu/usr/bin. SHOW=N prints that many differences."""
+import glob, json, os, re, shlex, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+H = os.path.dirname(os.path.abspath(__file__)); OURS = os.environ.get('OURS', H + '/../bin'); ORIG = os.environ.get('ORIG', os.path.expanduser('~/.local/share/bare/gnu/usr/bin')); SHOW = int(os.environ.get('SHOW', 15))
+def clean(b): return b.replace(b'\xe2\x80\x98', b"'").replace(b'\xe2\x80\x99', b"'")
+def run(d, tool, args, cwd, inp=b'', env={}):
+    """args: a list, or a shell script in which the tool goes by its name."""
+    e = dict(os.environ, PATH=d + ':/usr/bin', LC_ALL='en_US.UTF-8', TZ='America/Chicago', **env)
+    try:
+        if isinstance(args, str): p = subprocess.run(['/usr/bin/bash', '-c', args], input=inp, capture_output=True, timeout=10, cwd=cwd, env=e)
+        else: p = subprocess.run([tool] + args, executable=f'{d}/{tool}', input=inp, capture_output=True, timeout=10, cwd=cwd, env=e)
+    except subprocess.TimeoutExpired: return 'slow', b'', b''
+    return p.returncode, p.stdout, clean(p.stderr)
+def report(bad, total, what):
+    for name, x, y in bad[:SHOW]:
+        print('  ', name)
+        for n, p, q in zip(('status', 'out', 'err', 'files'), x, y):
+            if p != q:
+                k = max(0, next((i for i, (a, b) in enumerate(zip(p, q)) if a != b), min(len(p), len(q))) - 50) if isinstance(p, bytes) and isinstance(q, bytes) else 0
+                print(f'      {n}: orig', repr(p[k:k + 150] if isinstance(p, bytes) else p)); print(f'      {n}: ours', repr(q[k:k + 150] if isinstance(q, bytes) else q))
+    print(f'{what}: {total} compared, {len(bad)} differ')
+    return len(bad)
+def fixture(d):
+    """The same files each time, times included."""
+    os.makedirs(d)
+    def put(n, b, t=1700000000, mode=0o644):
+        p = f'{d}/{n}'; os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode()); os.chmod(p, mode); os.utime(p, ns=(t * 10**9 + 123456789,) * 2)
+    put('t', 'one\ntwo\nthree\nfour\nfive\n\n\nsix  six\tsix\nseven\neight\n'); put('nonl', 'a\nb\nc'); put('empty', ''); put('num', ''.join(f'{i}\n' for i in range(1, 30001)))
+    put('bin', bytes(range(256)) + b'\r\n\r\nx\r'); put('zero', b'a\0b\0c\0d'); put('utf', 'é\nÉcole\nstraße\nΣας\n一二\n'); put('long', 'x' * 200000 + '\ny\n')
+    put('dir/a.c', 'int a;\n', 1600000000); put('dir/b.h', 'int b;\n', 1600000100); put('dir/B.h', '', 1600000050); put('dir/sub/deep/z.c', 'z\n', 1500000000); put('dir/.hid', 'h\n'); put('dir/run.sh', '#!/bin/sh\n', 1650000000, 0o755)
+    put('dir/a b', 'sp\n'); put("dir/it's", 'q\n'); put('odd/new\nline', 'n\n'); put('dir/file10', '1' * 10); put('dir/file9', '1' * 9999); put('dir/file9.tar.gz', '1' * 1234567); put('dir/file9~', ''); put('dir/été', 'x'); put('dir/#x#', 'x'); put('dir/$y', 'x'); put('dir/1_a', ''); put('dir/_1a', ''); put('dir/lib9660.so', ''); put('dir/lib9660++.so', '')
+    os.symlink('a.c', f'{d}/dir/good'); os.symlink('nowhere', f'{d}/dir/bad'); os.symlink('sub', f'{d}/dir/tosub'); os.mkfifo(f'{d}/dir/pipe'); os.mkdir(f'{d}/dir/void'); os.mkdir(f'{d}/dir/sticky'); os.chmod(f'{d}/dir/sticky', 0o1777); os.link(f'{d}/dir/a.c', f'{d}/dir/hard')
+    for r, ds, fs in os.walk(d, topdown=False):
+        for x in ds + fs + ['.']:
+            if os.path.islink(f'{r}/{x}') or x not in fs: os.utime(f'{r}/{x}', ns=(1690000000 * 10**9,) * 2, follow_symlinks=False)
+def state(d):
+    o = []
+    for r, ds, fs in os.walk(d):
+        for x in sorted(ds + fs):
+            p = f'{r}/{x}'; s = os.lstat(p); o.append((os.path.relpath(p, d), oct(s.st_mode), os.readlink(p) if os.path.islink(p) else open(p, 'rb').read() if os.path.isfile(p) else ''))
+    return repr(sorted(o)).encode()
+def cases(tool):
+    """One shell command a line. Lines that start with ! change files, so each side gets its own copy, and what is left is compared too."""
+    W = tempfile.mkdtemp(prefix='tools-'); fixture(W + '/read'); L = [l.rstrip('\n').replace('\\n\\', '\n') for l in open(f'{H}/{tool}.txt') if l.strip() and l[0] != '#']
+    def one(a):
+        i, l = a
+        if l[0] != '!': return [run(d, tool, l, W + '/read') for d in (ORIG, OURS)]
+        r = []
+        for k, d in enumerate((ORIG, OURS)):
+            w = f'{W}/{i}-{k}/w'; os.makedirs(os.path.dirname(w)); fixture(w); r.append(run(d, tool, l[1:], w) + (state(w),)); shutil.rmtree(os.path.dirname(w))
+        return r
+    with ThreadPoolExecutor(8) as x: R = list(x.map(one, enumerate(L)))
+    subprocess.run(['chmod', '-R', 'u+rwx', W]); shutil.rmtree(W)
+    return report([(l, *r) for l, r in zip(L, R) if r[0] != r[1]], len(L), tool)
+def calls(tool, path):
+    J = []
+    for a, _ in json.load(open(path)):
+        a = a[1:]
+        if any('$' in x or '`' in x or x in ('-f', '-F', '--pid') or tool == 'tail' and re.match(r'-\d*[fF]', x) for x in a): continue
+        b = []
+        for x in a: b += sorted(glob.glob(os.path.expanduser(x))) or [x] if re.search(r'[*?[]', x) and x[0] != '-' else [os.path.expanduser(x)]
+        J.append(b)
+    inp = b''.join(b'line %d of input\n' % i for i in range(500))
+    def one(a):
+        # Files may change meanwhile: a difference has to last.
+        for _ in range(3):
+            x, y = run(ORIG, tool, a, None, inp), run(OURS, tool, a, None, inp)
+            if x == y or x[0] == 'slow': return
+        return shlex.join(a)[:200], x, y
+    with ThreadPoolExecutor(8) as x: bad = [r for r in x.map(one, J) if r]
+    return report(bad, len(J), tool + ' calls')
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    sys.exit(calls(a[1], a[2]) if a[0] == 'calls' else sum(cases(t) for t in a) > 0)

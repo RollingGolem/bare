@@ -160,14 +160,16 @@ fn put(o: &mut Vec<u8>, c: u32) {
 }
 /// A Thai or Lao vowel written before its consonant sorts after it.
 fn swaps(a: u32, b: u32) -> bool { (0xE40..=0xE44).contains(&a) && (0xE01..=0xE2E).contains(&b) || (0xEC0..=0xEC4).contains(&a) && (0xE81..=0xEAE).contains(&b) && entry(b).is_some() }
-/// Level 2, where runs of digits, currency signs and marks (everything that sorts before letters) go backwards.
+/// Level 2, where runs of digits, punctuation and marks (everything that sorts before letters) go backwards.
+/// glibc's strcoll loses the last but one of a run when a letter follows, and that is the order everybody knows.
 struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]> }
 impl<'a> Second<'a> {
     fn add(&mut self, first: u32, w: &'a [u32]) {
         if first < 0x51 { self.back.push(w); return; }
-        self.turn();
+        self.next();
         for &x in w { put(&mut self.o, x); }
     }
+    fn next(&mut self) { let n = self.back.len(); if n > 1 { self.back.remove(n - 2); } self.turn(); }
     fn turn(&mut self) { while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } } }
 }
 /// Sort key: comparing keys as bytes orders strings as strcoll does.
@@ -177,7 +179,7 @@ pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) {
     let mut gap = 1;
     let mut i = 0;
     let one = |c: u32, o: &mut Vec<u8>, l2: &mut Second, l3: &mut Vec<u8>| {
-        if c < 128 { let w = t::ASCII[c as usize]; if w.0 != 0 { put(o, w.0 as u32); l2.add(w.0 as u32, &[2]); l3.push(w.1); } return w.2 as u32; }
+        if c < 128 { let w = t::ASCII[c as usize]; if w.0 != 0 { put(o, w.0 as u32); l2.add(w.0 as u32, &[2]); l3.push(w.1); } else { l2.add(0, &[]); } return w.2 as u32; }
         let Some(e) = entry(c) else { return 0 };
         let p = &table().pats[e.3 as usize];
         if e.1 != 0 { put(o, e.1); for m in &p.more { put(o, (e.1 as i32 + m) as u32); } }
@@ -188,7 +190,7 @@ pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) {
     while i < s.len() {
         let (c, n) = if s[i] < 128 { (s[i] as u32, 1) } else { decode(s, i, l.utf8) };
         i += n;
-        if (0x4E00..=0x9FA5).contains(&c) { l2.turn(); put(o, c - 0x4E00 + 0x3A7D); gap += 1; continue; }
+        if (0x4E00..=0x9FA5).contains(&c) { l2.next(); put(o, c - 0x4E00 + 0x3A7D); gap += 1; continue; }
         if (0xE40..0xEC5).contains(&c) && i < s.len() {
             let (d, m) = decode(s, i, l.utf8);
             if swaps(c, d) {

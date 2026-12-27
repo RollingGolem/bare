@@ -34,7 +34,6 @@ They come from [our library](../lib):
 - About 1 in 1,000 adversarial random regexes sets groups differently, nearly all with anchors or empty matches inside repeats. About 1 in 10,000 matches differently; several of those looked at were glibc missing or misplacing a match.
 - Back-references give up after 50 million steps.
 - Some letter plus mark pairs that glibc sorts as one letter (such as U+0418 U+0306) sort as two.
-- glibc's `strcoll` and `strxfrm` disagree about some names where punctuation follows a digit (`1_a`, `_1a`). Sorting follows `strxfrm`; bash follows `strcoll`.
 
 ## Known gaps
 

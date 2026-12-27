@@ -47,7 +47,7 @@ unsafe fn answer(op: u8, f: &[&[u8]]) -> Vec<u8> {
             time::strftime(f[2], &time::local(int(f[3])), loc::cur(2).iso, &mut o);
             o
         }
-        b'K' => { loc::set(1, f[0]); let mut o = vec![]; loc::key(f[1], loc::cur(1), &mut o); o }
+        b'K' => { loc::set(1, f[0]); (loc::compare(f[1], f[2], loc::cur(1)) as i32).to_string().into_bytes() }
         b'C' => { let c = int(f[0]) as u32; let mut m = 0; for k in 0..12 { if loc::is(k, c) { m |= 1 << k; } } format!("{} {} {}", m, loc::upper(c), loc::lower(c)).into_bytes() }
         b'M' => { let g = |x: Option<usize>| x.map_or(-1, |n| n as i64); let c = f[0].cmp(f[1]) as i32; format!("{} {} {}", g(rt::memmem(f[0], f[1])), g(rt::memchr(f[0], f[1].first().copied().unwrap_or(0))), c).into_bytes() }
         b'A' => net::show(f[0]),

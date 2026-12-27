@@ -1,0 +1,43 @@
+cat t
+cat t nonl empty nonl
+cat -n t
+cat -b t nonl t
+cat -s t
+cat -sn t
+cat -E bin
+cat -T t
+cat -v bin
+cat -A bin
+cat -e bin t
+cat -t bin
+cat -A utf
+cat -vT utf
+cat - < t
+cat < t
+cat nofile t
+cat dir
+cat -k
+cat --nu t
+cat --show-x t
+cat nofile dir t >/dev/null
+echo hi | cat -n - t -
+cat -nb t
+cat -n num | tail -3
+cat -E nonl
+printf 'a\r' | cat -E
+printf 'a\r\nb\rc\r\n\r' | cat -E
+printf '\n\n\n\na\n\n\n' | cat -s
+printf '\n\n\n\na\n\n\n' | cat -sb
+cat long | wc -c
+cat -A long | wc -c
+!cat t > out
+!cat t t >> out; cat out >> out; cat out
+!cat < t >> t
+!cat t - < nonl > out
+!cat num num num > big; cksum big
+cat t > /dev/full
+cat /proc/self/cmdline
+cat /proc/version | wc -l
+cat -u t
+cat -- t
+cat t -n
