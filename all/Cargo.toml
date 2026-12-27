@@ -1,0 +1,12 @@
+[package]
+name = "all"
+version = "0.2.0"
+edition = "2021"
+
+[[bin]]
+name = "bare"
+path = "src/main.rs"
+
+[dependencies]
+bare = { path = "../lib" }
+grep = { path = "../grep" }

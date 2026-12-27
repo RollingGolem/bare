@@ -1,0 +1,92 @@
+// What every command line program needs: its name, messages, options the way getopt_long reads them, and output.
+use crate::{prelude::*, rt, sys};
+
+static mut NAME: &[u8] = b"";
+/// The name the program was called by, for messages.
+pub fn name() -> &'static [u8] { unsafe { NAME } }
+pub fn set_name(n: &'static [u8]) { unsafe { NAME = n } }
+pub fn base(p: &[u8]) -> &[u8] { &p[rt::memrchr(p, b'/').map_or(0, |k| k + 1)..] }
+/// The arguments, which last as long as the program.
+pub unsafe fn args(argc: i32, argv: *const *const u8) -> Vec<&'static [u8]> { (0..argc as usize).map(|i| { let p = *argv.add(i); core::slice::from_raw_parts(p, sys::strlen(p)) }).collect() }
+/// "NAME: ..." with a line end.
+pub fn message(m: &[&[u8]]) -> Vec<u8> { [&[name(), b": "], m, &[b"\n"]].concat().concat() }
+pub fn say(m: &[&[u8]]) { let _ = sys::write_all(2, &message(m)); }
+pub fn exit(st: i32) -> ! { unsafe { sys::_exit(st) } }
+pub fn die(st: i32, m: &[&[u8]]) -> ! { say(m); exit(st) }
+/// The user's locale from the environment, for character types, sorting and dates.
+pub fn locale() {
+    let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
+    for (k, n) in [(0, &b"LC_CTYPE"[..]), (1, b"LC_COLLATE"), (2, b"LC_TIME")] { crate::locale::set(k, env(b"LC_ALL").or_else(|| env(n)).or_else(|| env(b"LANG")).unwrap_or(b"C")); }
+}
+/// Quotation marks for messages.
+pub fn quote(s: &[u8]) -> Vec<u8> { if crate::locale::cur(0).utf8 { ["\u{2018}".as_bytes(), s, "\u{2019}".as_bytes()].concat() } else { [b"'", s, b"'"].concat() } }
+
+/// Name, code (a letter's, or anything above 255) and argument: 0 none, 1 needed, 2 only after `=`.
+pub struct Long(pub &'static str, pub u32, pub u8);
+pub struct Options<'a> {
+    args: &'a [&'static [u8]], i: usize, rest: &'static [u8],
+    /** Letters that need an argument, and letters that only take what's attached. */ pub needs: &'a [u8], pub takes: &'a [u8], pub long: &'a [Long],
+    /** Options end at the first operand. */ pub strict: bool, /** The last option was the first in its argument. */ pub fresh: bool, /** Operands so far. */ pub free: Vec<&'static [u8]>, pub usage: fn() -> !,
+}
+impl<'a> Options<'a> {
+    pub fn new(args: &'a [&'static [u8]], needs: &'a [u8], takes: &'a [u8], long: &'a [Long], usage: fn() -> !) -> Self { Options { args, i: 1, rest: &[], needs, takes, long, strict: rt::getenv(b"POSIXLY_CORRECT").is_some(), fresh: false, free: vec![], usage } }
+    fn following(&mut self) -> Option<&'static [u8]> { let a = self.args.get(self.i).copied(); self.i += 1; a }
+    /// The next option and its argument. None at the end, when `free` holds all operands.
+    pub fn next(&mut self) -> Option<(u32, Option<&'static [u8]>)> {
+        while self.rest.is_empty() {
+            let Some(a) = self.following() else { return None };
+            self.fresh = true;
+            if a == b"--" || a.len() < 2 || a[0] != b'-' {
+                if a != b"--" { self.free.push(a); if !self.strict { continue; } }
+                self.free.extend_from_slice(self.args.get(self.i..).unwrap_or(&[]));
+                self.i = self.args.len();
+                return None;
+            }
+            if a[1] == b'-' && !self.long.is_empty() { return Some(self.long(&a[2..])); }
+            self.rest = &a[1..];
+        }
+        let c = self.rest[0];
+        self.fresh &= self.rest.as_ptr() as usize == self.args[self.i - 1].as_ptr() as usize + 1;
+        self.rest = &self.rest[1..];
+        if self.needs.contains(&c) {
+            if !self.rest.is_empty() { return Some((c as u32, Some(core::mem::take(&mut self.rest)))); }
+            let Some(a) = self.following() else { say(&[b"option requires an argument -- '", &[c], b"'"]); (self.usage)() };
+            return Some((c as u32, Some(a)));
+        }
+        if self.takes.contains(&c) { let r = core::mem::take(&mut self.rest); return Some((c as u32, if r.is_empty() { None } else { Some(r) })); }
+        Some((c as u32, None))
+    }
+    fn long(&mut self, a: &'static [u8]) -> (u32, Option<&'static [u8]>) {
+        let (name, val) = match sys::find_byte(a, b'=') { Some(k) => (&a[..k], Some(&a[k + 1..])), None => (a, None) };
+        let mut m: Vec<&Long> = self.long.iter().filter(|l| l.0.as_bytes().starts_with(name)).collect();
+        if let Some(e) = m.iter().find(|l| l.0.as_bytes() == name) { m = vec![*e]; }
+        let Some(l) = m.first() else { say(&[b"unrecognized option '--", name, b"'"]); (self.usage)() };
+        if m.iter().any(|x| x.1 != l.1) { let t: Vec<u8> = m.iter().flat_map(|l| [b" '--", l.0.as_bytes(), b"'"].concat()).collect(); say(&[b"option '--", name, b"' is ambiguous; possibilities:", &t]); (self.usage)() }
+        if l.2 == 0 && val.is_some() { say(&[b"option '--", l.0.as_bytes(), b"' doesn't allow an argument"]); (self.usage)() }
+        if l.2 != 1 || val.is_some() { return (l.1, val); }
+        let Some(v) = self.following() else { say(&[b"option '--", l.0.as_bytes(), b"' requires an argument"]); (self.usage)() };
+        (l.1, Some(v))
+    }
+    /// For a letter that isn't an option.
+    pub fn invalid(&self, c: u32) -> ! { say(&[b"invalid option -- '", &[c as u8], b"'"]); (self.usage)() }
+}
+
+/// Files on disk like large writes.
+const FULL: usize = 128 << 10;
+/// Buffered standard output.
+pub struct Out { pub buf: Vec<u8> }
+impl Out {
+    pub const fn new() -> Out { Out { buf: Vec::new() } }
+    #[inline]
+    pub fn put(&mut self, s: &[u8]) { self.buf.extend_from_slice(s); if self.buf.len() >= FULL { self.flush(); } }
+    pub fn flush(&mut self) { if !self.buf.is_empty() { write(&self.buf); self.buf.clear(); } }
+}
+/// Writes to standard output, or ends the program.
+pub fn write(b: &[u8]) { if let Err(e) = sys::write_all(1, b) { die(if base(name()).ends_with(b"grep") || base(name()) == b"ls" { 2 } else { 1 }, &[b"write error: ", &sys::strerr(e)]) } }
+/// The path that this program was started from, which the kernel leaves behind the environment.
+pub unsafe fn file(mut envp: *const *const u8) -> Option<&'static [u8]> {
+    while !(*envp).is_null() { envp = envp.add(1); }
+    let mut aux = envp.add(1) as *const usize;
+    while *aux != 0 { if *aux == 31 { let p = *aux.add(1) as *const u8; return Some(core::slice::from_raw_parts(p, sys::strlen(p))); } aux = aux.add(2); }
+    None
+}

@@ -3,6 +3,8 @@
 #![allow(clippy::missing_safety_doc, suspicious_runtime_symbol_definitions)]
 #[macro_use]
 extern crate alloc;
+pub mod cli;
+pub mod crew;
 pub mod heap;
 pub mod locale;
 pub mod net;

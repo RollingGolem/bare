@@ -7,7 +7,7 @@ W = tempfile.mkdtemp(prefix='bench-', dir=os.environ.get('XDG_RUNTIME_DIR'))
 # A fresh copy each: how a program was last written to disk changes how fast it starts.
 T = {}
 for n, p in [('ours', H + '/../../bin/grep'), ('gnu', next(p for p in (os.path.expanduser('~/.local/share/bare/gnu/usr/bin/grep'), '/usr/bin/grep') if os.path.exists(p)))] + [a.split('=', 1) for a in sys.argv[2:]]:
-    T[n] = f'{W}/{n}'; shutil.copy(p, T[n])
+    os.mkdir(f'{W}/{n}'); T[n] = f'{W}/{n}/' + os.path.basename(p); shutil.copy(p, T[n])
 random.seed(1); words = 'error warning render shader frame texture buffer vulkan terrain mesh tile Blood fn let struct return while config parse json TODO main'.split(); pick = random.choice
 def line(i): return f"2026-12-{i % 28 + 1:02d} 12:{i % 60:02d} [{pick(['INFO', 'WARN', 'ERROR', 'DEBUG'])}] src/{pick(words)}/{pick(words)}.rs:{i % 997}: " + ' '.join(pick(words) for _ in range(9))
 mid = '\n'.join(line(i) for i in range(20000)) + '\n'

@@ -277,3 +277,26 @@ pub fn cwd() -> Option<Vec<u8>> {
         if getcwd(b.as_mut_ptr(), 4096).is_null() { None } else { Some(from_c(b.as_ptr())) }
     }
 }
+/// A folder's raw entries; on an error, those before it.
+pub fn list(fd: i32) -> Result<Vec<u8>, (Vec<u8>, i32)> {
+    let mut l: Vec<u8> = Vec::with_capacity(32 << 10);
+    loop {
+        if l.capacity() - l.len() < 8 << 10 { l.reserve(l.len()); }
+        let n = unsafe { rt::call(217, fd as usize, l.as_mut_ptr() as usize + l.len(), l.capacity() - l.len(), 0, 0, 0) }; // getdents64
+        if n == 0 { return Ok(l); }
+        if n < 0 { return Err((l, -n as i32)); }
+        unsafe { l.set_len(l.len() + n as usize) };
+    }
+}
+/// Their inodes, types and names, which end in a 0 byte.
+pub fn entries(l: &[u8]) -> impl Iterator<Item = (u64, u8, &[u8])> {
+    let mut i = 0;
+    core::iter::from_fn(move || {
+        if i >= l.len() { return None; }
+        let e = &l[i..];
+        let len = u16::from_le_bytes([e[16], e[17]]) as usize;
+        i += len;
+        let n = &e[19..len];
+        Some((u64::from_le_bytes(e[..8].try_into().unwrap()), e[18], &n[..find_byte(n, 0).unwrap() + 1]))
+    })
+}
