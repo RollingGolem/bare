@@ -1,16 +1,30 @@
 // Threads without a C library: they run until the process exits, and wait on futexes.
 use crate::{heap, rt};
-use core::{cell::UnsafeCell, ffi::c_void, sync::atomic::{AtomicBool, AtomicU32, Ordering::*}};
+use core::{cell::UnsafeCell, ffi::c_void, ptr::addr_of_mut, sync::atomic::{AtomicBool, AtomicU32, Ordering::*}};
 
 const STACK: usize = 1 << 20;
-/// Starts f(arg), which never returns. False if the system refuses. The program must be declared with threads.
-pub fn spawn(f: extern "C" fn(*mut c_void) -> i32, arg: *mut c_void) -> bool {
-    heap::THREADED.store(true, Relaxed);
+/// At the far end of a thread's stack.
+#[repr(C)]
+struct Start { heap: heap::Heap, f: extern "C" fn(*mut c_void), arg: *mut c_void }
+extern "C" fn start(s: *mut c_void) -> i32 {
     unsafe {
+        let s = s as *mut Start;
+        heap::start(addr_of_mut!((*s).heap));
+        ((*s).f)((*s).arg);
+        loop { rt::call(60, 0, 0, 0, 0, 0, 0); } // exit, of this thread only; its stack stays
+    }
+}
+/// Starts f(arg) on a new thread. False if the system refuses. The program must be declared with threads.
+pub fn spawn(f: extern "C" fn(*mut c_void), arg: *mut c_void) -> bool {
+    unsafe {
+        heap::share();
         let p = rt::call(9, 0, STACK, 3, 0x20022, usize::MAX, 0); // mmap, MAP_PRIVATE|ANONYMOUS|STACK
         if p < 0 { return false; }
+        let s = p as *mut Start;
+        addr_of_mut!((*s).f).write(f);
+        addr_of_mut!((*s).arg).write(arg);
         // CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM
-        rt::rt_clone(f, (p as *mut u8).add(STACK) as *mut c_void, 0x50f00, arg) > 0
+        rt::rt_clone(start, (p as *mut u8).add(STACK) as *mut c_void, 0x50f00, s as *mut c_void) > 0
     }
 }
 /// Something that one thread at a time may touch, for a moment.

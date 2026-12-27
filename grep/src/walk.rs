@@ -147,7 +147,7 @@ impl Walk {
     /// Starts another helper.
     #[cold]
     fn hire(&'static self) {
-        extern "C" fn go(w: *mut c_void) -> i32 { let w: &'static Walk = unsafe { &*(w as *const Walk) }; let mut s = unsafe { (*w.seed.get()).as_ref().unwrap().clone() }; w.work(&mut s, false); 0 }
+        extern "C" fn go(w: *mut c_void) { let w: &'static Walk = unsafe { &*(w as *const Walk) }; let mut s = unsafe { (*w.seed.get()).as_ref().unwrap().clone() }; w.work(&mut s, false) }
         if self.threads.fetch_add(1, Relaxed) >= self.cpus || !thread::spawn(go, self as *const Walk as *mut c_void) { self.threads.fetch_sub(1, Relaxed); }
     }
     /// A task is over: leaves its output, and writes everything that is next in line.
