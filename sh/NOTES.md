@@ -1,18 +1,17 @@
 # agentsh notes
 
-Rust, `no_std` + `alloc`, no crates and no C library. `./build.sh` builds, `tests/run.sh [N]` compares every case in `tests/cases.txt` with `report-bash`.
+A bash-compatible shell for agents that reports failures hidden by a command's exit status ([SPEC.md](SPEC.md)). `REF=report-bash tests/run.sh [N]` compares every case in `tests/cases.txt` with a bash 5.3 that has the same reports built in.
 
 ## Design
 
 | File | Role |
 |---|---|
 | `parse.rs`, `ast.rs` | Scannerless recursive descent, one complete command at a time (so aliases and `shopt` take effect on the next line). `$(...)` is parsed eagerly; arithmetic, heredoc bodies and backticks on first use. |
-| `expand.rs`, `pattern.rs` | One `Sink` per word: splitting, quoting ranges, globbing. Patterns are matched by a bit-parallel NFA, or by backtracking when extglob is involved. |
+| `expand.rs` | One `Sink` per word: splitting, quoting ranges, globbing. Patterns are matched by a bit-parallel NFA, or by backtracking when extglob is involved. |
 | `arith.rs` | Compiled once per expression; `$x` operands become holes, with a textual fallback when a value isn't a plain number. |
 | `vars.rs`, `shell.rs` | Names are interned to indexes, variables live in a flat table, `local` saves and restores. Associative arrays iterate in bash's order. |
 | `exec.rs` | Tree walker, redirection plans, processes, traps, reports. |
 | `print.rs` | Canonical source text for `declare -f`, reports and `$BASH_COMMAND`. |
-| `heap.rs` | Single-threaded size-class allocator. |
 
 Where the speed comes from:
 
@@ -26,12 +25,9 @@ Where the speed comes from:
 
 Internal descriptors sit at 300 and above, the report descriptor at 200 and above; it moves if a script claims its number.
 
-## In place of a C library
+## Differences from glibc
 
-`rt.rs` (entry, system calls, memory), `heap.rs` (allocator), `sys.rs` (the C-named interface the shell calls), `regex.rs`, `locale.rs`, `num.rs` (long double printf and strtold), `time.rs`, `net.rs` (passwd, hosts, DNS).
-`tools/gen_tables.py` writes `tables.rs` and `locale.bin` from glibc's answers. `tests/glibc/fuzz.py [KINDS] [N] [SEED]` compares every piece with the system's glibc on random input.
-
-Differences from glibc:
+They come from [our library](../lib):
 
 - Every `ll_CC` locale behaves like en_US (names, dates, sort order), and is accepted even if it isn't installed.
 - Accounts come from `/etc/passwd` only, not from systemd or a directory service. Host names come from `/etc/hosts` and DNS.

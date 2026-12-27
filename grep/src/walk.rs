@@ -48,6 +48,7 @@ pub struct Walk {
     o: Opts, rules: Rules, recurse: bool, follow: bool, skip_dirs: bool, /** Paths don't start with "./". */ dot: bool, cpus: usize,
     out: UnsafeCell<Out>, found: AtomicBool, failed: AtomicBool,
     tasks: Lock<Vec<Task>>, open: AtomicUsize, /** Changes when there are new tasks or none are left. */ news: AtomicU32, asleep: AtomicU32, threads: AtomicUsize,
+    /** Written buffers, for whoever needs one next: memory that has been used before is quicker. */ spare: Lock<Vec<Vec<u8>>>,
     head: AtomicPtr<Slot>, emit: AtomicU32, seed: UnsafeCell<Option<Searcher>>,
 }
 unsafe impl Sync for Walk {}
@@ -56,9 +57,16 @@ impl Walk {
         let sep = o.sep.as_ref().map_or(0, |s| if let Some(c) = &o.color { c.sep_len(s) } else { s.len() } + 1);
         Walk { o, rules, recurse, follow, skip_dirs, dot, cpus, out: UnsafeCell::new(Out { buf: vec![], grouped: false, sep }), found: AtomicBool::new(false), failed: AtomicBool::new(false),
             tasks: Lock::new(vec![]), open: AtomicUsize::new(0), news: AtomicU32::new(0), asleep: AtomicU32::new(0), threads: AtomicUsize::new(1),
-            head: AtomicPtr::new(null_mut()), emit: AtomicU32::new(0), seed: UnsafeCell::new(None) }
+            spare: Lock::new(vec![]), head: AtomicPtr::new(null_mut()), emit: AtomicU32::new(0), seed: UnsafeCell::new(None) }
     }
     pub fn run(&'static self, mut w: Searcher, given: &[&'static [u8]]) -> i32 {
+        // A long list of files is searched like a folder.
+        let given = if given.len() > BATCH && !self.recurse && self.cpus > 1 && !given.contains(&&b"-"[..]) {
+            let here = Arc::new(Dir { fd: CWD, path: vec![], git: None, up: None, id: (0, 0) });
+            let tasks = given.chunks(BATCH).map(|c| Task { work: Work::Files(here.clone(), c.iter().flat_map(|f| [f, &b"\0"[..]].concat()).collect()), slot: null_mut() }).collect();
+            self.spread(&mut w, |_, s| self.queue(tasks, s));
+            &[]
+        } else { given };
         for &f in given {
             if self.recurse && f != b"-" && sys::is_dir(f) {
                 if self.dot || !self.rules.skips_dir(f, true) { self.tree(&mut w, f); }
@@ -160,7 +168,7 @@ impl Walk {
                         for n in names.split_inclusive(|&c| c == 0) {
                             path.truncate(base);
                             path.extend_from_slice(&n[..n.len() - 1]);
-                            self.file(w, dir.fd, n, &path, false, t.slot);
+                            self.file(w, dir.fd, n, &path, dir.fd == CWD, t.slot);
                         }
                     }
                     Work::Part(big, at) => {
@@ -194,7 +202,7 @@ impl Walk {
     fn close(&self, w: &mut Searcher, s: *mut Slot, part: Option<Part>) {
         unsafe {
             (*s).part = part;
-            if !w.out.is_empty() { (*s).out = w.out[..].into(); w.out.clear(); }
+            if !w.out.is_empty() { (*s).out = core::mem::replace(&mut w.out, self.spare.with(|v| v.pop()).unwrap_or_default()); }
             (*s).group = w.group.take();
             (*s).notes = core::mem::take(&mut w.notes);
             (*s).done.store(true, Release);
@@ -216,6 +224,7 @@ impl Walk {
                 self.head.store(s.next.load(Relaxed), Relaxed);
                 if let Some(p) = s.part.take() { self.join(p, &mut s); }
                 out.put(&mut s.out, &mut s.group, &mut s.notes);
+                if s.out.capacity() > 0 { self.spare.with(|v| v.push(core::mem::take(&mut s.out))); }
             }
             match self.emit.compare_exchange(seen, 0, AcqRel, Acquire) { Ok(_) => return, Err(n) => seen = n }
         }

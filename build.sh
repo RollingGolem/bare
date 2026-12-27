@@ -6,5 +6,6 @@ RUSTFLAGS="-A linker_messages -C target-feature=+crt-static -C relocation-model=
 mkdir -p bin
 for t in agentsh grep; do
   # A new file each time, so a running tool keeps its old one.
+  [ -f target/release/$t ] || continue
   cmp -s target/release/$t bin/$t || { cp target/release/$t bin/.$t && mv -f bin/.$t bin/$t; }
 done
