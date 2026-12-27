@@ -1,0 +1,12 @@
+[package]
+name = "bare"
+version = "0.1.0"
+edition = "2021"
+autotests = false
+
+[lib]
+test = false
+
+[[example]]
+name = "answer"
+path = "tests/answer.rs"

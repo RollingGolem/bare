@@ -1,0 +1,39 @@
+//! What our tools are built on: everything a C library would provide, and nothing from outside. x86-64 Linux.
+#![no_std]
+#![allow(clippy::missing_safety_doc, suspicious_runtime_symbol_definitions)]
+#[macro_use]
+extern crate alloc;
+pub mod heap;
+pub mod locale;
+pub mod net;
+pub mod num;
+pub mod pattern;
+pub mod regex;
+pub mod rt;
+pub mod sys;
+mod tables;
+pub mod time;
+
+/// What std's prelude would provide.
+pub mod prelude { pub use alloc::{borrow::ToOwned, boxed::Box, string::{String, ToString}, vec::Vec}; }
+
+/// Declares a program: `program!(main, threads)`, with `unsafe fn main(argc, argv, envp) -> i32` and whether it starts threads.
+#[macro_export]
+macro_rules! program {
+    ($main:path, $threads:literal) => {
+        #[global_allocator]
+        static ALLOC: $crate::heap::Alloc<$threads> = $crate::heap::Alloc;
+        #[no_mangle]
+        unsafe fn bare_main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 { $main(argc, argv, envp) }
+        #[panic_handler]
+        fn panic(i: &core::panic::PanicInfo) -> ! { $crate::panicked(env!("CARGO_PKG_NAME"), i) }
+    };
+}
+#[cold]
+pub fn panicked(name: &str, i: &core::panic::PanicInfo) -> ! {
+    let _ = sys::write_all(2, format!("{}: internal error at {}:{}\n", name, i.location().map_or("?", |l| l.file()), i.location().map_or(0, |l| l.line())).as_bytes());
+    unsafe { sys::_exit(134) }
+}
+// The prebuilt libraries reference the unwinder, but panics abort here.
+macro_rules! no_unwind { ($($n:ident)*) => { $(#[no_mangle] pub extern "C" fn $n() -> usize { 0 })* } }
+no_unwind! { rust_eh_personality _Unwind_Resume }

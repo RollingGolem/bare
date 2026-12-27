@@ -1,0 +1,239 @@
+// Locale behaviour of glibc's C, C.UTF-8 and en_US.UTF-8: character classes, case mapping and collation.
+// Other language_TERRITORY locales behave like en_US.
+use crate::prelude::*;
+use crate::tables as t;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Coll { Code, Iso }
+#[derive(Clone, Copy, PartialEq)]
+pub struct Loc { pub utf8: bool, pub iso: bool }
+/// Current locale per category: ctype, collate, time.
+pub static mut CUR: [Loc; 3] = [Loc { utf8: false, iso: false }; 3];
+pub fn cur(k: usize) -> Loc { unsafe { CUR[k] } }
+
+fn parse(n: &[u8]) -> Option<Loc> {
+    if n == b"C" || n == b"POSIX" { return Some(Loc { utf8: false, iso: false }); }
+    let base = &n[..n.iter().position(|&c| c == b'@').unwrap_or(n.len())];
+    let (lang, set) = match base.iter().position(|&c| c == b'.') { Some(k) => (&base[..k], &base[k + 1..]), None => (base, &b""[..]) };
+    let low: Vec<u8> = set.iter().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let utf8 = low == b"utf8";
+    if lang == b"C" { return if utf8 { Some(Loc { utf8, iso: false }) } else { None }; }
+    let k = lang.iter().position(|&c| c == b'_')?;
+    if !(2..=3).contains(&k) || lang.len() != k + 3 || !lang[..k].iter().all(|c| c.is_ascii_lowercase()) || !lang[k + 1..].iter().all(|c| c.is_ascii_uppercase()) { return None; }
+    if !utf8 && !set.is_empty() && !low.starts_with(b"iso8859") { return None; }
+    Some(Loc { utf8, iso: true })
+}
+/// Selects a locale for 0 ctype, 1 collate or 2 time. False, changing nothing, if there is no such locale.
+pub fn set(k: usize, n: &[u8]) -> bool { match parse(n) { Some(l) => { unsafe { CUR[k] = l }; true } None => false } }
+
+/// Decodes one character; undecodable bytes map to a private value so they match only themselves.
+pub fn decode(s: &[u8], i: usize, utf8: bool) -> (u32, usize) {
+    let c = s[i];
+    if c < 0x80 || !utf8 { return (c as u32, 1); }
+    let n = match c { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => return (0xDC00 + c as u32, 1) };
+    if i + n > s.len() { return (0xDC00 + c as u32, 1); }
+    match core::str::from_utf8(&s[i..i + n]) { Ok(t) => (t.chars().next().unwrap() as u32, n), _ => (0xDC00 + c as u32, 1) }
+}
+pub fn push_utf8(o: &mut Vec<u8>, c: u32) {
+    match char::from_u32(c) { Some(c) => { let mut b = [0; 4]; o.extend_from_slice(c.encode_utf8(&mut b).as_bytes()); } None => o.push(b'?') }
+}
+
+static BLOB: &[u8] = include_bytes!("locale.bin");
+fn varint(i: &mut usize) -> u32 { let (mut n, mut s) = (0, 0); loop { let b = BLOB[*i]; *i += 1; n |= ((b & 127) as u32) << s; if b < 128 { return n; } s += 7; } }
+fn unzig(n: u32) -> i32 { (n >> 1) as i32 ^ -((n & 1) as i32) }
+/// A set of characters as the points where membership flips, with every 64th point indexed.
+pub struct Edges { pub n: usize, pub idx: &'static [(u32, usize)] }
+impl Edges {
+    fn has(&self, c: u32) -> bool {
+        let k = self.idx.partition_point(|e| e.0 <= c);
+        if k == 0 { return false; }
+        let mut i = self.idx[k - 1].1;
+        let mut at = self.idx[k - 1].0;
+        let mut m = (k - 1) * 64;
+        varint(&mut i);
+        loop {
+            m += 1;
+            if m >= self.n || m % 64 == 0 { break; }
+            at += varint(&mut i);
+            if at > c { break; }
+        }
+        m % 2 == 1
+    }
+}
+fn case(tab: &[(u32, u16, u8, i32)], c: u32) -> u32 {
+    let k = tab.partition_point(|e| e.0 <= c);
+    // Runs with a stride can interleave with single entries, so look back a little.
+    for e in tab[..k].iter().rev().take(4) {
+        let d = c - e.0;
+        if d % e.2 as u32 == 0 && d / (e.2 as u32) < e.1 as u32 { return (c as i32 + e.3) as u32; }
+    }
+    c
+}
+pub fn upper(c: u32) -> u32 { if c < 128 { (c as u8).to_ascii_uppercase() as u32 } else { case(t::TO_UPPER, c) } }
+pub fn lower(c: u32) -> u32 { if c < 128 { (c as u8).to_ascii_lowercase() as u32 } else { case(t::TO_LOWER, c) } }
+
+const NAMES: [&[u8]; 12] = [b"alpha", b"digit", b"alnum", b"upper", b"lower", b"space", b"blank", b"punct", b"print", b"graph", b"cntrl", b"xdigit"];
+pub const ALPHA: u8 = 0;
+pub const ALNUM: u8 = 2;
+pub const UPPER: u8 = 3;
+pub const LOWER: u8 = 4;
+pub fn class(n: &[u8]) -> Option<u8> { NAMES.iter().position(|x| *x == n).map(|k| k as u8) }
+pub fn is(k: u8, c: u32) -> bool {
+    if c < 128 {
+        let b = c as u8;
+        return match k {
+            0 => b.is_ascii_alphabetic(), 1 => b.is_ascii_digit(), 2 => b.is_ascii_alphanumeric(), 3 => b.is_ascii_uppercase(), 4 => b.is_ascii_lowercase(),
+            5 => b.is_ascii_whitespace() || b == 11, 6 => b == b' ' || b == b'\t', 7 => b.is_ascii_punctuation(), 8 => (32..127).contains(&b), 9 => (33..127).contains(&b),
+            10 => b.is_ascii_control(), _ => b.is_ascii_hexdigit(),
+        };
+    }
+    match k { 0 | 2 => &t::ALPHA, 3 => &t::UPPER, 4 => &t::LOWER, 5 => &t::SPACE, 6 => &t::BLANK, 7 => &t::PUNCT, 8 => &t::PRINT, 9 => &t::GRAPH, 10 => &t::CNTRL, _ => return false }.has(c)
+}
+
+// ---- collation ----
+struct Pat { more: Vec<i32>, l2: Vec<u32>, l3: Vec<u32> }
+/// (character, first level-1 weight, level-4 weight, pattern), by character.
+struct Table { pats: Vec<Pat>, e: Vec<(u32, u32, u32, u16)> }
+/// Unpacked the first time a non-ASCII character is collated.
+fn table() -> &'static Table {
+    static mut T: Option<Table> = None;
+    unsafe {
+        let t = &mut *core::ptr::addr_of_mut!(T);
+        if t.is_none() { *t = Some(unpack()); }
+        t.as_ref().unwrap()
+    }
+}
+fn unpack() -> Table {
+    let mut i = t::COLL;
+    let n = varint(&mut i);
+    let mut pats = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let (a, b, c) = (BLOB[i], BLOB[i + 1], BLOB[i + 2]);
+        i += 3;
+        pats.push(Pat { more: (0..a).map(|_| unzig(varint(&mut i))).collect(), l2: (0..b).map(|_| varint(&mut i)).collect(), l3: (0..c).map(|_| varint(&mut i)).collect() });
+    }
+    let n = varint(&mut i) as usize;
+    let mut e = Vec::with_capacity(n);
+    let (mut c, mut w1, mut w4) = (0i32, 0i32, 0u32);
+    while e.len() < n {
+        let b = BLOB[i];
+        i += 1;
+        let dc = if b & 1 != 0 { 1 } else { unzig(varint(&mut i)) };
+        let d1 = match b >> 1 & 3 { 2 => unzig(varint(&mut i)), x => x as i32 };
+        let p = match b >> 3 & 7 { 7 => varint(&mut i), x => x as u32 };
+        let d4 = if b & 64 != 0 { varint(&mut i) } else { 1 };
+        let run = if b & 128 != 0 { varint(&mut i) } else { 1 };
+        for _ in 0..run {
+            c += dc;
+            w4 += d4;
+            w1 += d1;
+            e.push((c as u32, if pats[p as usize].l2.is_empty() { 0 } else { w1 as u32 }, w4, p as u16));
+        }
+    }
+    e.sort_unstable();
+    Table { pats, e }
+}
+fn entry(c: u32) -> Option<&'static (u32, u32, u32, u16)> { let t = table(); t.e.binary_search_by_key(&c, |e| e.0).ok().map(|k| &t.e[k]) }
+/// Position in the order that regex ranges use; None if the locale doesn't place the character.
+pub fn rank(c: u32, o: Coll) -> Option<u32> {
+    if o == Coll::Code { return Some(c); }
+    if c < 128 { return Some(t::ASCII[c as usize].2 as u32); }
+    if (0x4E00..=0x9FA5).contains(&c) { return Some(c + (1 << 20)); }
+    entry(c).map(|e| e.2)
+}
+pub fn same_primary(a: u32, b: u32, o: Coll) -> bool {
+    if a == b { return true; }
+    if o == Coll::Code { return false; }
+    let w = |c: u32| -> Vec<u32> {
+        if c < 128 { let w = t::ASCII[c as usize].0 as u32; return if w == 0 { vec![] } else { vec![w] }; }
+        match entry(c) { Some(e) if e.1 != 0 => { let mut v = vec![e.1]; v.extend(table().pats[e.3 as usize].more.iter().map(|m| (e.1 as i32 + m) as u32)); v } _ => vec![] }
+    };
+    let x = w(a);
+    !x.is_empty() && x == w(b)
+}
+/// Order-preserving variable-length encoding (UTF-8's, extended to any value used here).
+fn put(o: &mut Vec<u8>, c: u32) {
+    if c < 0x80 { o.push(c as u8); } else if c < 0x800 { o.extend([0xC0 | (c >> 6) as u8, 0x80 | (c & 63) as u8]); }
+    else if c < 0x10000 { o.extend([0xE0 | (c >> 12) as u8, 0x80 | (c >> 6 & 63) as u8, 0x80 | (c & 63) as u8]); }
+    else { o.extend([0xF0 | (c >> 18) as u8, 0x80 | (c >> 12 & 63) as u8, 0x80 | (c >> 6 & 63) as u8, 0x80 | (c & 63) as u8]); }
+}
+/// A Thai or Lao vowel written before its consonant sorts after it.
+fn swaps(a: u32, b: u32) -> bool { (0xE40..=0xE44).contains(&a) && (0xE01..=0xE2E).contains(&b) || (0xEC0..=0xEC4).contains(&a) && (0xE81..=0xEAE).contains(&b) && entry(b).is_some() }
+/// Level 2, where runs of digits, currency signs and marks (everything that sorts before letters) go backwards.
+struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]> }
+impl<'a> Second<'a> {
+    fn add(&mut self, first: u32, w: &'a [u32]) {
+        if first < 0x51 { self.back.push(w); return; }
+        self.turn();
+        for &x in w { put(&mut self.o, x); }
+    }
+    fn turn(&mut self) { while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } } }
+}
+/// Sort key: comparing keys as bytes orders strings as strcoll does.
+pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) {
+    if !l.iso { o.extend_from_slice(s); return; }
+    let (mut l2, mut l3, mut l4) = (Second { o: vec![], back: vec![] }, vec![], vec![]);
+    let mut gap = 1;
+    let mut i = 0;
+    let one = |c: u32, o: &mut Vec<u8>, l2: &mut Second, l3: &mut Vec<u8>| {
+        if c < 128 { let w = t::ASCII[c as usize]; if w.0 != 0 { put(o, w.0 as u32); l2.add(w.0 as u32, &[2]); l3.push(w.1); } return w.2 as u32; }
+        let Some(e) = entry(c) else { return 0 };
+        let p = &table().pats[e.3 as usize];
+        if e.1 != 0 { put(o, e.1); for m in &p.more { put(o, (e.1 as i32 + m) as u32); } }
+        l2.add(e.1, &p.l2);
+        for &x in &p.l3 { put(l3, x); }
+        e.2
+    };
+    while i < s.len() {
+        let (c, n) = if s[i] < 128 { (s[i] as u32, 1) } else { decode(s, i, l.utf8) };
+        i += n;
+        if (0x4E00..=0x9FA5).contains(&c) { l2.turn(); put(o, c - 0x4E00 + 0x3A7D); gap += 1; continue; }
+        if (0xE40..0xEC5).contains(&c) && i < s.len() {
+            let (d, m) = decode(s, i, l.utf8);
+            if swaps(c, d) {
+                i += m;
+                let a = one(d, o, &mut l2, &mut l3);
+                let b = one(c, o, &mut l2, &mut l3);
+                put(&mut l4, gap); put(&mut l4, a); put(&mut l4, b);
+                gap = 1;
+                continue;
+            }
+        }
+        let w = one(c, o, &mut l2, &mut l3);
+        if w == 0 { for _ in 0..n { put(&mut l4, gap); l4.push(3); gap = 1; } continue; }
+        put(&mut l4, gap);
+        put(&mut l4, w);
+        gap = 1;
+    }
+    if s.is_empty() { return; }
+    o.push(1);
+    l2.turn();
+    o.append(&mut l2.o);
+    o.push(1);
+    o.append(&mut l3);
+    if !l4.is_empty() { o.push(1); o.append(&mut l4); }
+}
+/// First-level weights of ASCII characters, ranked to fit a byte. 0 is ignored.
+static RANK: [u8; 128] = {
+    let mut r = [0; 128];
+    let mut i = 0;
+    while i < 128 {
+        let mut j = 0;
+        // Counting characters rather than distinct weights leaves gaps, which don't matter.
+        while j < 128 { if t::ASCII[i].0 != 0 && t::ASCII[j].0 <= t::ASCII[i].0 { r[i] += 1; } j += 1; }
+        i += 1;
+    }
+    r
+};
+/// The first 16 first-level weights of an ASCII string: where these differ, they order as the whole keys do.
+pub fn head(s: &[u8]) -> u128 {
+    let (mut h, mut n) = (0u128, 0);
+    for &c in s { let w = RANK[c as usize]; if w != 0 { h = h << 8 | w as u128; n += 1; if n == 16 { return h; } } }
+    if n == 0 { 0 } else { h << (128 - n * 8) }
+}
+pub fn compare(a: &[u8], b: &[u8], l: Loc) -> core::cmp::Ordering {
+    let (mut x, mut y) = (vec![], vec![]);
+    key(a, l, &mut x);
+    key(b, l, &mut y);
+    x.cmp(&y)
+}
