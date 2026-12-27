@@ -3,7 +3,7 @@
 #![no_main]
 #[macro_use]
 extern crate alloc;
-use bare::{locale as loc, net, num, prelude::*, regex, rt, sys, time};
+use bare::{date, locale as loc, net, num, prelude::*, regex, rt, sys, time};
 bare::program!(main, false);
 unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     let mut b = vec![];
@@ -51,6 +51,10 @@ unsafe fn answer(op: u8, f: &[&[u8]]) -> Vec<u8> {
         b'C' => { let c = int(f[0]) as u32; let mut m = 0; for k in 0..12 { if loc::is(k, c) { m |= 1 << k; } } format!("{} {} {}", m, loc::upper(c), loc::lower(c)).into_bytes() }
         b'M' => { let g = |x: Option<usize>| x.map_or(-1, |n| n as i64); let c = f[0].cmp(f[1]) as i32; format!("{} {} {}", g(rt::memmem(f[0], f[1])), g(rt::memchr(f[0], f[1].first().copied().unwrap_or(0))), c).into_bytes() }
         b'A' => net::show(f[0]),
+        b'D' => {
+            time::set_tz(Some(f[0].to_vec()));
+            date::read(f[1], sys::now(0)).map_or(vec![], |t| format!("{}.{:09}", t.sec, t.nsec).into_bytes())
+        }
         _ => vec![],
     }
 }

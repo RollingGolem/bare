@@ -7,7 +7,7 @@ pub mod head;
 pub mod ls;
 pub mod tail;
 
-use bare::{cli, prelude::*, rt, sys};
+use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 
 /// For a mistake in the options.
 fn usage(st: i32) -> ! { let _ = sys::write_all(2, &[b"Try '", cli::name(), b" --help' for more information.\n"].concat()); cli::exit(st) }
@@ -17,9 +17,9 @@ fn about() -> i32 { let _ = sys::write_all(1, &[cli::base(cli::name()), concat!(
 fn open(f: &[u8]) -> Result<i32, i32> { if f == b"-" { return Ok(0); } let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) }; if fd < 0 { Err(sys::errno()) } else { Ok(fd) } }
 fn close(fd: i32) { if fd > 0 { unsafe { sys::close(fd) }; } }
 /// A name in messages: quoted for a shell, as needed.
-fn named(f: &[u8]) -> Vec<u8> { let mut o = vec![]; ls::quote(f, ls::Style::ShellEscapeAlways, &mut o); o }
+fn named(f: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(f, Style::ShellEscapeAlways, &mut o); o }
 /// The same before a colon: only quoted if it needs to be.
-fn prefix(f: &[u8]) -> Vec<u8> { let mut o = vec![]; ls::quote(f, if f.contains(&b':') { ls::Style::ShellEscapeAlways } else { ls::Style::ShellEscape }, &mut o); o }
+fn prefix(f: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(f, if f.contains(&b':') { Style::ShellEscapeAlways } else { Style::ShellEscape }, &mut o); o }
 /// read, again if interrupted; negative is an error.
 fn read(fd: i32, b: *mut u8, n: usize) -> isize { loop { let r = unsafe { rt::call(0, fd as usize, b as usize, n, 0, 0, 0) }; if r != -4 { return r; } } }
 /// NUM with an optional multiplier: b, kB, K, KiB, MB, M and so on. What is too big counts as the most there is.

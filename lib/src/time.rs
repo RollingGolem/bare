@@ -11,6 +11,7 @@ static mut TZ: Option<Option<Vec<u8>>> = None;
 static mut ZONE: Option<(Option<Vec<u8>>, Zone)> = None;
 /// Overrides the environment's TZ.
 pub fn set_tz(v: Option<Vec<u8>>) { unsafe { TZ = Some(v); } }
+pub fn clear_tz() { unsafe { TZ = None; } }
 
 fn days(y: i64, m: i64, d: i64) -> i64 { // days since 1970 of a proleptic Gregorian date, m from 1
     let y = if m <= 2 { y - 1 } else { y };
@@ -20,7 +21,7 @@ fn days(y: i64, m: i64, d: i64) -> i64 { // days since 1970 of a proleptic Grego
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 fn leap(y: i64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
-fn civil(z: i64) -> (i64, i64, i64) {
+pub(crate) fn civil(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -56,7 +57,7 @@ impl Cur<'_> {
         let st = self.i;
         while self.i < self.s.len() && (self.peek().is_ascii_alphabetic() || q && (self.peek().is_ascii_digit() || matches!(self.peek(), b'+' | b'-'))) { self.i += 1; }
         let n = self.s[st..self.i].to_vec();
-        if n.len() < 3 || q && !self.eat(b'>') { None } else { Some(n) }
+        if n.len() < 3 || q && !self.eat(b'>') { None } else { Some([n, vec![0]].concat()) }
     }
     fn time(&mut self, max: i64) -> Option<i64> {
         let neg = self.peek() == b'-';
@@ -76,7 +77,7 @@ impl Cur<'_> {
 }
 fn posix(s: &[u8]) -> Rule {
     let mut c = Cur { s, i: 0 };
-    let Some(n) = c.name() else { return Rule { std: (0, vec![]), dst: None } };
+    let Some(n) = c.name() else { return Rule { std: (0, vec![0]), dst: None } };
     let Some(off) = c.time(24) else { return Rule { std: (0, n), dst: None } };
     let std = (-off, n);
     let Some(d) = c.name() else { return Rule { std, dst: None } };
@@ -99,7 +100,7 @@ fn tzif(b: &[u8]) -> Option<Zone> {
     if idx.iter().any(|&k| k as usize >= types) { return None; }
     let ty = p + times * (w + 1);
     let names = &b[ty + types * 6..][..chars];
-    let types = (0..types).map(|k| { let x = &b[ty + k * 6..]; let n = names.get(x[5] as usize..).unwrap_or(b""); (i32::from_be_bytes(x[..4].try_into().unwrap()) as i64, x[4] != 0, n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())].to_vec()) }).collect();
+    let types = (0..types).map(|k| { let x = &b[ty + k * 6..]; let n = names.get(x[5] as usize..).unwrap_or(b""); (i32::from_be_bytes(x[..4].try_into().unwrap()) as i64, x[4] != 0, [&n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())], b"\0"].concat()) }).collect();
     let foot = if w == 8 && b.get(end) == Some(&b'\n') { let f = &b[end + 1..]; &f[..f.iter().position(|&c| c == b'\n').unwrap_or(0)] } else { &[] };
     Some(Zone { at, idx, types, rule: if foot.is_empty() { None } else { Some(posix(foot)) } })
 }
@@ -109,7 +110,7 @@ fn zone() -> &'static Zone {
         let z = &mut *core::ptr::addr_of_mut!(ZONE);
         if z.as_ref().map_or(true, |x| x.0 != want) {
             let plain = |r: Rule| Zone { at: vec![], idx: vec![], types: vec![], rule: Some(r) };
-            let utc = || plain(Rule { std: (0, b"UTC".to_vec()), dst: None });
+            let utc = || plain(Rule { std: (0, b"UTC\0".to_vec()), dst: None });
             let n = match &want {
                 None => read_file(b"/etc/localtime").ok().and_then(|b| tzif(&b)).unwrap_or_else(utc),
                 Some(s) => {
@@ -125,7 +126,7 @@ fn zone() -> &'static Zone {
         &z.as_ref().unwrap().1
     }
 }
-/// Offset, daylight flag and name in effect at t.
+/// Offset, daylight flag and name, ended by a 0 byte, in effect at t.
 fn look(z: &Zone, t: i64) -> (i64, bool, &[u8]) {
     let k = z.at.partition_point(|&a| a <= t);
     if k == z.at.len() { if let Some(r) = &z.rule {
@@ -140,14 +141,32 @@ fn look(z: &Zone, t: i64) -> (i64, bool, &[u8]) {
     let x = &z.types[i];
     (x.0, x.1, &x.2)
 }
+/// Seconds since 1970 of a date and seconds into it, by UTC's clock. Months and days may be beyond their range.
+pub fn utc(y: i64, m: i64, d: i64, s: i64) -> i64 { days(y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1, 1).saturating_add(d - 1).saturating_mul(86400).saturating_add(s) }
+/// By the local clock; of two such times the first, and a skipped one is as if the clock hadn't changed yet.
+pub fn epoch(y: i64, m: i64, d: i64, s: i64) -> i64 {
+    let t = utc(y, m, d, s);
+    let z = zone();
+    let off = |t: i64| look(z, t).0;
+    let (a, b) = (off(t - 86400), off(t + 86400));
+    if off(t - a) == a { t - a } else if off(t - b) == b { t - b } else { t - a }
+}
+/// The time at which the local clock would show what it does at t, if daylight saving time were on or off.
+pub fn epoch_by(t: i64, dst: bool) -> i64 {
+    let z = zone();
+    let now = look(z, t);
+    if now.1 == dst { return t; }
+    (1..14).flat_map(|k| [k, -k]).map(|k| look(z, t + k * 28 * 86400)).find(|x| x.1 == dst).map_or(t, |x| t + now.0 - x.0)
+}
+pub fn weekday(y: i64, m: i64, d: i64) -> i64 { (utc(y, m, d, 0).div_euclid(86400) + 4).rem_euclid(7) }
+/// Days in a month.
+pub fn month(y: i64, m: i64) -> i64 { (utc(y, m + 1, 1, 0) - utc(y, m, 1, 0)) / 86400 }
 pub fn local(t: i64) -> Tm {
-    static mut NAME: Vec<u8> = Vec::new();
     let (off, dst, name) = look(zone(), t);
     let l = t.saturating_add(off);
     let (d, s) = (l.div_euclid(86400), l.rem_euclid(86400));
     let (y, m, dd) = civil(d);
-    let zone = unsafe { let n = &mut *core::ptr::addr_of_mut!(NAME); n.clear(); n.extend_from_slice(name); n.push(0); n.as_ptr() as usize };
-    Tm { sec: (s % 60) as i32, min: (s / 60 % 60) as i32, hour: (s / 3600) as i32, mday: dd as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (d + 4).rem_euclid(7) as i32, yday: (d - days(y, 1, 1)) as i32, isdst: dst as i32, _p: 0, gmtoff: off, zone }
+    Tm { sec: (s % 60) as i32, min: (s / 60 % 60) as i32, hour: (s / 3600) as i32, mday: dd as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (d + 4).rem_euclid(7) as i32, yday: (d - days(y, 1, 1)) as i32, isdst: dst as i32, _p: 0, gmtoff: off, zone: name.as_ptr() as usize }
 }
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -208,7 +227,7 @@ pub fn strftime(f: &[u8], t: &Tm, us: bool, o: &mut Vec<u8>) {
             b'u' => num((t.wday as i64 + 6) % 7 + 1, 1, b'0', o), b'w' => num(t.wday as i64, 1, b'0', o),
             b'U' => num((t.yday - t.wday + 7) as i64 / 7, 2, b'0', o), b'W' => num((t.yday - (t.wday + 6) % 7 + 7) as i64 / 7, 2, b'0', o),
             b'V' => num(iso(t).1, 2, b'0', o), b'G' => num(iso(t).0, 0, b'0', o), b'g' => num(iso(t).0.rem_euclid(100), 2, b'0', o),
-            b's' => num(days(year, t.mon as i64 + 1, t.mday as i64) * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec as i64 - t.gmtoff, 0, b'_', o),
+            b's' => text((days(year, t.mon as i64 + 1, t.mday as i64) * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec as i64 - t.gmtoff).to_string().as_bytes(), o),
             b'z' => { text(if t.gmtoff < 0 { b"-" } else { b"+" }, o); let a = t.gmtoff.abs() / 60; num(a / 60 * 100 + a % 60, 4, b'0', o); }
             _ => raw(o),
         }

@@ -1,0 +1,136 @@
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs 
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n2 echo X
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L2 echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -l
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -l2
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I{} echo '[{}]' '{}{}'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -i echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -ix echo axbx
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -Ix echo axbx
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -0
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -0 -n1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\n' -n1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d ' ' echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 20
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 10
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 5
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -x -s 12 -n 4
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -E j
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -Eg
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -e
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -ej
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -e j
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --eof=j
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -t -n3
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n9 echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d xx
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\x41'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\101'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\q'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\n'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\x'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\x4z'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d '\777'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -d ''
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n 0
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n -3
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L 0
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -P x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -P -1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -P 1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 0
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 99999999
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -q
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --foo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --max
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --max-args=2
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --max-args
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -a nope
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I{} -n2 echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n2 -I{} echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1 -I{} echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L2 -n3 echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n3 -L2 echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I{} -L2 echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -L2 -I{} echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --max-lines -n2
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -0 -E a
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I '' echo a
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I{} echo x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -I{} {} x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --replace echo {}
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --replace=Z echo Z
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --null
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --delimiter=' ' -n1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -r
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --verbose -n4
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -- echo -n x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs echo -n
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n 1 -x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs cat
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1 sh -c 'exit 3'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1 sh -c 'echo $0; exit 255'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1 sh -c 'kill $$'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n1 sh -c 'exit 126'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs nosuch
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs dir/a.c
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs dir
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs dir/run.sh
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -t echo 'x y' "z'q" ''
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -t -I{} echo '{} é'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -p echo
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --process-slot-var=S -n1 sh -c 'echo $S'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --process-slot-var=A=B
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs sh -c 'cat; echo $#' x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -a num -n5000 sh -c 'echo $#'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -a /dev/null echo x
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs --show-limits -r true 2>&1 | grep -v Your | grep -v 'could\|this system'
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -n2 -s 14
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 9 -n1
+printf 'a b  "c d" '\''e f'\'' g\\ h\ni j \\\nk\n\n  l\n' | xargs -s 7 -n1
+printf 'a "b' | xargs
+printf "a 'b\nc'" | xargs
+printf 'a\\' | xargs
+printf '' | xargs echo hi
+printf '  \n ' | xargs echo hi
+printf '' | xargs -r echo hi
+printf ' ' | xargs -r echo hi
+printf 'a\0b' | xargs
+printf 'a\0b c\0d' | xargs -n1
+printf 'a\0\0b\0' | xargs -0 -n1 echo '|'
+printf 'a,b,,c' | xargs -d, -n1 echo '|'
+printf 'a,b,,c,' | xargs -d, -n1 echo '|'
+printf '\n\n' | xargs -d '\n' -n1 echo '|'
+printf 'a b \n c d\n e' | xargs -L1
+printf 'a b \n\n c d\n e' | xargs -L1
+printf '%0200000d' 1 | xargs echo | wc -c
+printf 'a %0200000d b' 1 | xargs echo
+printf 'a b\n' | xargs -I{} -s 12 echo {}{}{}
+seq 100000 | xargs | md5sum
+seq 100000 | xargs echo aaa | wc
+seq 30000 | xargs -n 7 | md5sum
+seq 300 | xargs -P4 -n1 | sort | md5sum
+seq 300 | xargs -P0 -n5 echo | sort | md5sum
+seq 100 | xargs -I{} echo '{}-{}' | md5sum
+seq 3 | xargs -n1 -P2 sh -c 'exit $0'
+find . -print0 | xargs -0 ls -d | md5sum
+find dir -name '*.c' -print0 | xargs -0 grep -c int
+cat num | xargs -n 1000 sh -c 'echo $1 $#' -
+printf 'x\ny\n' | xargs -I{} sh -c 'echo {}; cat'
+xargs -a t -n2 cat < num | head -3
+printf 'a\n\n\nb\n' | xargs -L2 echo
+printf 'q q\n' | xargs -E q
+printf 'a\nq\nb\n' | xargs -E q -I{} echo {}
+printf 'a  b\n' | xargs -I{} echo '[{}]'
+printf '"a  b" c\n' | xargs -I{} echo '[{}]'
+printf "it's" | xargs
+(echo a; sleep .3; echo b) | xargs -n1 echo
+xargs -a t -o cat
+yes | head -100000 | xargs -s 2000 echo | md5sum

@@ -5,12 +5,16 @@
 extern crate alloc;
 pub mod cli;
 pub mod crew;
+pub mod date;
 pub mod heap;
+pub mod ids;
 pub mod locale;
 pub mod net;
 pub mod num;
 pub mod pattern;
 mod perl;
+pub mod proc;
+pub mod quote;
 pub mod regex;
 pub mod rt;
 pub mod scan;

@@ -1,13 +1,13 @@
 // Which files not to look at: --include, --exclude and the like, and .gitignore files.
 use alloc::sync::Arc;
-use bare::{locale, pattern::{Pat, PO}, prelude::*, rt::memrchr};
+use bare::{pattern::Pat, prelude::*, rt::memrchr};
 
 #[derive(Default)]
 pub struct Rules { /** In order, with whether each includes. */ globs: Vec<(Pat, bool)>, pub dirs: Vec<Pat>, /** -D */ pub devices: Option<bool>, pub git: bool }
 /// Whether a glob matches the whole name or, for one from the command line, its end after some slash.
 fn hits(p: &Pat, name: &[u8], ends: bool) -> bool { p.matches(name) || ends && name.iter().enumerate().any(|(i, &c)| c == b'/' && name.get(i + 1).map_or(false, |&c| c != b'/') && p.matches(&name[i + 1..])) }
 impl Rules {
-    pub fn pat(g: &[u8]) -> Pat { Pat::new(g, PO { utf8: locale::cur(0).utf8, ..Default::default() }) }
+    pub fn pat(g: &[u8]) -> Pat { Pat::name(g, false) }
     pub fn add(&mut self, g: &[u8], include: bool) { self.globs.push((Rules::pat(g), include)); }
     /// The last glob that matches decides. If none does, a file is left out only if the first one includes.
     pub fn skips(&self, name: &[u8], given: bool) -> bool { self.globs.iter().rev().find(|g| hits(&g.0, name, given)).map_or(self.globs.first().map_or(false, |g| g.1), |g| !g.1) }

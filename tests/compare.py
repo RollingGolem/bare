@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Compares our tools with the originals: output, messages and exit status.
 compare.py TOOL...           the cases in tests/TOOL.txt
+compare.py random TOOL [N] [SEED]   random calls on the same files
 compare.py calls TOOL FILE   real calls that only read, run in the current folder: a JSON list of [argument list, count]
 The originals come from $ORIG, by default ~/.local/share/bare/gnu/usr/bin. SHOW=N prints that many differences."""
-import glob, json, os, re, shlex, shutil, subprocess, sys, tempfile
+import glob, json, os, random, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.abspath(__file__)); OURS = os.environ.get('OURS', H + '/../bin'); ORIG = os.environ.get('ORIG', os.path.expanduser('~/.local/share/bare/gnu/usr/bin')); SHOW = int(os.environ.get('SHOW', 15))
 def clean(b): return b.replace(b'\xe2\x80\x98', b"'").replace(b'\xe2\x80\x99', b"'")
@@ -36,7 +37,7 @@ def fixture(d):
     os.symlink('a.c', f'{d}/dir/good'); os.symlink('nowhere', f'{d}/dir/bad'); os.symlink('sub', f'{d}/dir/tosub'); os.mkfifo(f'{d}/dir/pipe'); os.mkdir(f'{d}/dir/void'); os.mkdir(f'{d}/dir/sticky'); os.chmod(f'{d}/dir/sticky', 0o1777); os.link(f'{d}/dir/a.c', f'{d}/dir/hard')
     for r, ds, fs in os.walk(d, topdown=False):
         for x in ds + fs + ['.']:
-            if os.path.islink(f'{r}/{x}') or x not in fs: os.utime(f'{r}/{x}', ns=(1690000000 * 10**9,) * 2, follow_symlinks=False)
+            if os.path.islink(f'{r}/{x}') or x not in fs or x == 'pipe': os.utime(f'{r}/{x}', ns=(1690000000 * 10**9,) * 2, follow_symlinks=False)
 def state(d):
     o = []
     for r, ds, fs in os.walk(d):
@@ -56,11 +57,34 @@ def cases(tool):
     with ThreadPoolExecutor(8) as x: R = list(x.map(one, enumerate(L)))
     subprocess.run(['chmod', '-R', 'u+rwx', W]); shutil.rmtree(W)
     return report([(l, *r) for l, r in zip(L, R) if r[0] != r[1]], len(L), tool)
+def expression(r, d=0):
+    names = ['*.c', 'a*', '*', '?.h', '[a-f]*', '*9*', 'sub', '.*', 'B.H', '*é*', '*/sub/*', './dir/*', 'dir*', '*[0-9]', '\\#*', '']
+    n = lambda *v: r.choice(['', '+', '-']) + str(r.choice(v))
+    tests = [lambda: [r.choice(['-name', '-iname', '-path', '-ipath', '-lname']), r.choice(names)], lambda: ['-type', r.choice(['f', 'd', 'l', 'p', 'f,l', 'd,p'])], lambda: ['-xtype', r.choice('fdl')], lambda: ['-size', n(0, 1, 2, 8, 100) + r.choice(['', 'c', 'k', 'w', 'b', 'M'])],
+             lambda: ['-empty'], lambda: ['-links', n(1, 2)], lambda: ['-perm', r.choice(['644', '-644', '/111', '-u+x', '/g+w,o+t', '755', 'a=r'])], lambda: ['-newer', r.choice(['dir/a.c', 'dir/b.h', 't'])], lambda: ['-newermt', r.choice(['2020-09-13 07:26:40', '2023-01-01', '2 years ago', 'yesterday'])],
+             lambda: ['-mtime', n(0, 1, 500, 1000.5, 2000)], lambda: ['-regex', r.choice(['.*\\.[ch]', '.*/\\(a\\|sub\\).*', '.*[0-9]+', './dir'])], lambda: ['-iregex', '.*B.*'], lambda: ['-samefile', 'dir/hard'], lambda: ['-true'], lambda: ['-false'], lambda: ['-executable'], lambda: ['-user', os.environ['USER']]]
+    acts = [lambda: ['-print'], lambda: ['-print0'], lambda: ['-prune'], lambda: ['-printf', r.choice(['%p %s\\n', '%f|%h|%y%Y\\n', '%P %d %m %M\\n', '%T+ %l\\n', '%-9f|%5s|%.3p\\n'])], lambda: ['-exec', 'echo', '{}', r.choice(['+', ';'])], lambda: ['-execdir', 'echo', '{}', r.choice(['+', ';'])], lambda: ['-exec', 'test', '-d', '{}', ';'], lambda: ['-quit'] if r.random() < .3 else ['-print'], lambda: ['-ls']]
+    x = r.random()
+    if d > 3 or x < .45: return r.choice(tests)()
+    if x < .6: return r.choice(acts)()
+    if x < .68: return [r.choice(['!', '-not'])] + expression(r, d + 4)
+    if x < .78: return ['('] + expression(r, d + 1) + [')']
+    return expression(r, d + 1) + r.choice([[], ['-a'], ['-o'], ['-o'], [',']]) + expression(r, d + 1)
+def words(r): return ''.join(r.choice(['a', 'bc', ' ', ' ', '\n', '\n', '\t', "'x y'", '"q\'z"', '\\ ', '\\n', 'long' * 9, '\\\n', "'", '\0' if r.random() < .2 else 'e', '  \n']) for _ in range(r.randint(0, 25)))
+def make(tool, r):
+    if tool == 'find': return r.choice([[], ['-L'], ['-H'], [], []]) + r.choice([['.'], ['dir', 'odd'], ['dir/'], ['.'], ['dir/tosub', 't']]) + r.choice([[], [], ['-depth'], ['-maxdepth', '2'], ['-mindepth', '1'], ['-depth', '-mindepth', '2'], ['-xdev']]) + expression(r), b''
+    n = str(r.randint(1, 5)); o = sum((r.choice([['-n', n], ['-L', n], ['-I{}'], ['-i'], ['-0'], ['-d', r.choice(['\\n', 'a', ' '])], ['-r'], ['-x'], ['-t'], ['-E', 'bc'], ['-s', str(r.randint(8, 90))], ['-e', '-r'], ['-P1']]) for _ in range(r.randint(0, 3))), [])
+    return o + r.choice([[], ['echo'], ['echo', '[{}]', 'x{}{}'], ['printf', '<%s>'], ['sh', '-c', 'echo $#; exit $#', '-']]), words(r).encode()
+def fuzz(tool, n=1000, seed=1):
+    r = random.Random(int(seed)); W = tempfile.mkdtemp(prefix='tools-'); fixture(W + '/read'); J = [make(tool, r) for _ in range(int(n))]
+    with ThreadPoolExecutor(10) as x: R = list(x.map(lambda j: [run(d, tool, j[0], W + '/read', j[1]) for d in (ORIG, OURS)], J))
+    shutil.rmtree(W)
+    return report(sorted([(shlex.join(j[0]) + (f'  < {j[1]!r}' if j[1] else ''), *r) for j, r in zip(J, R) if r[0] != r[1]], key=lambda b: len(b[0])), len(J), tool + ' random')
 def calls(tool, path):
     J = []
     for a, _ in json.load(open(path)):
         a = a[1:]
-        if any('$' in x or '`' in x or x in ('-f', '-F', '--pid') or tool == 'tail' and re.match(r'-\d*[fF]', x) for x in a): continue
+        if any('$' in x or '`' in x or x in ('-f', '-F', '--pid') or tool == 'tail' and re.match(r'-\d*[fF]', x) or tool == 'find' and re.match(r'-(exec|ok|delete|fprint|fls|newermt|mmin|quit)', x) for x in a) or tool == 'find' and '-maxdepth' not in a and any(x in ('/', os.path.expanduser('~'), '~') for x in a): continue
         b = []
         for x in a: b += sorted(glob.glob(os.path.expanduser(x))) or [x] if re.search(r'[*?[]', x) and x[0] != '-' else [os.path.expanduser(x)]
         J.append(b)
@@ -75,4 +99,4 @@ def calls(tool, path):
     return report(bad, len(J), tool + ' calls')
 if __name__ == '__main__':
     a = sys.argv[1:]
-    sys.exit(calls(a[1], a[2]) if a[0] == 'calls' else sum(cases(t) for t in a) > 0)
+    sys.exit(calls(a[1], a[2]) if a[0] == 'calls' else fuzz(*a[1:]) if a[0] == 'random' else sum(cases(t) for t in a) > 0)

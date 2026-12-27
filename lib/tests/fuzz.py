@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compares our C-library replacements with this machine's glibc on random input.
-Usage: fuzz.py [kinds, default RNTKCMA] [cases per kind, default 20000] [seed]"""
+Usage: fuzz.py [kinds, default RNTKCMAD] [cases per kind, default 20000] [seed]"""
 import os, random, struct, subprocess, sys, tempfile
 H = os.path.dirname(os.path.abspath(__file__)); R = os.path.dirname(os.path.dirname(H)); T = os.path.join(R, 'target')
-kinds = sys.argv[1] if len(sys.argv) > 1 else 'RNTKCMA'; N = int(sys.argv[2]) if len(sys.argv) > 2 else 20000; rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+kinds = sys.argv[1] if len(sys.argv) > 1 else 'RNTKCMAD'; N = int(sys.argv[2]) if len(sys.argv) > 2 else 20000; rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
 if not os.environ.get('NOBUILD'):
     os.makedirs(T, exist_ok=True)
     subprocess.run(['gcc', '-O1', '-w', H + '/oracle.c', '-o', T + '/oracle'], check=True)
@@ -65,15 +65,37 @@ def case(k, i):
             elif b and r < .7: del b[q - 1]
             elif len(b) > 1: q = max(q, 2); b[q - 1], b[q - 2] = b[q - 2], b[q - 1]
         return ['en_US.UTF-8', a, ''.join(b)]
-        b = text(12, 'abcABC012 _-./', .25).encode()
-        if rnd.random() < .1: b += bytes([ri(128, 255)]) + b'a'
-        return pick(['en_US.UTF-8'] * 5 + ['C.UTF-8', 'C']), b
     if k == 'C': return (i if N > 100000 else ri(1, 0x10ffff),)
     if k == 'M':
         h = bytes(pick(b'aaab') for _ in range(pick([ri(0, 40), ri(0, 600)]))); a = ri(0, len(h))
         return h, pick([h[a:a + ri(0, 40)], bytes(pick(b'aab') for _ in range(ri(0, 20))), h, h + b'a'])
     if k == 'A': return (pick([lambda: '.'.join(str(pick([ri(0, 300), ri(0, 9), '0x1f', '017', ''])) for _ in range(ri(1, 5))), lambda: ':'.join(pick(['', '', '%x' % ri(0, 70000), '1.2.3.4']) for _ in range(ri(2, 9))), lambda: '::' + '%x' % ri(0, 65535)])(),)
+def day():
+    y, m, d = pick([ri(1970, 2037), ri(1, 9999), ri(0, 99), 2026]), ri(1, 12), pick([ri(1, 28), ri(1, 28), ri(1, 31)]); M = pick('Jan Feb March apr May june Jul aug. Sept OCT November dec'.split())
+    return pick([f'{y}-{m:02}-{d:02}'] * 4 + [f'{y}/{m}/{d}', f'{m}/{d}/{y}', f'{m}/{d}', f'{d} {M} {y}', f'{d}-{M}-{y}', f'{M} {d}, {y}', f'{M} {d}', f'{d} {M}', f'{y:04}{m:02}{d:02}', f'{M}-{d}-{y}', f'{M} {d} {y}'])
+def clock(): h, m = ri(0, 23), ri(0, 59); s = f'{ri(0, 59):02}'; return pick([f'{h:02}:{m:02}'] * 3 + [f'{h}:{m:02}:{s}', f'{h}:{m:02}:{s}.{ri(0, 99999)}', f'{ri(0, 13)}{pick(["", " "])}{pick(["am", "PM", "p.m."])}', f'{h % 12 + 1}:{m:02} pm', f'{h:02}{m:02}', f'{h}'])
+def zone(): return pick(['UTC', 'Z', 'GMT', 'EST', 'cest', 'CDT', 'CST', '+0530', '-07', '+01:30', 'UTC+3', 'GMT-0400', 'A', 'y', 'EST DST', 'JST'])
+def span(): u = pick('year month fortnight week day hour minute min sec second'.split()); return pick([f'{ri(0, 40)} {u}s ago', f'{pick("+-")}{ri(0, 40)} {u}s', f'{ri(1, 9)}{u}', f'next {u}', f'last {u}', f'{pick(["third", "first", "this", "twelfth"])} {u}', 'yesterday', 'tomorrow', 'today', 'now', f'{u} ago', f'-{ri(0, 9)}.{ri(0, 99)} seconds'])
+def when():
+    if rnd.random() < .05: return '@' + pick(['', '-']) + str(ri(0, 1 << 34)) + pick(['', '.%d' % ri(0, 10**10)])
+    v = [f() for f, p in ((day, .6), (clock, .6), (zone, .25), (span, .3), (span, .1), (lambda: pick(['mon', 'Tuesday', 'next fri', 'last sunday', 'third wed', 'sat,', '2 thu']), .12), (lambda: pick(['T', 'foo', '(note)', '7', '2024', ',', '-']), .05)) if rnd.random() < p]
+    if rnd.random() < .25: rnd.shuffle(v)
+    return pick(['', ' ']) .join(v) if rnd.random() < .06 else 'T'.join(v[:2]) if rnd.random() < .1 else ' '.join(v)
+def dates():
+    bad = []; n = 0
+    for z in ['UTC', 'America/Chicago', 'Europe/London', 'Asia/Kolkata', 'Australia/Lord_Howe']:
+        w = [when() for _ in range(N // 5)]; n += len(w); w = [x for x in w if x.strip()]
+        r = subprocess.run(['stdbuf', '-oL', 'date', '-f', '-', '+%s.%N'], input='\n'.join(w).encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={'PATH': '/usr/bin', 'TZ': z, 'LC_ALL': 'C'}).stdout.decode().splitlines()
+        o = subprocess.run([T + '/release/examples/answer'], input=b''.join(q('D', z, x) for x in w), stdout=subprocess.PIPE).stdout; v = []; i = 0
+        while i < len(o): l, = struct.unpack_from('<I', o, i); v.append(o[i + 4:i + 4 + l].decode()); i += 4 + l
+        for x, a, b in zip(w, r, v, strict=True):
+            a = '' if a.startswith('date:') else a
+            if a != b and not (a and b and abs(float(a) - float(b)) < 3): bad.append((x, z, a, b))
+    print(f'D: {n} cases, {len(bad)} differ')
+    for b in sorted(bad, key=lambda b: len(b[0]))[:int(os.environ.get('SHOW', 12))]: print('  ', b)
+    return len(bad)
 bad = 0
+if 'D' in kinds: bad += dates(); kinds = kinds.replace('D', '')
 for k in kinds:
     cs = [case(k, i) for i in range(1, N + 1)]
     cs = [c for c in cs if not any('\0' in x if isinstance(x, str) else b'\0' in x if isinstance(x, bytes) else 0 for x in c)]

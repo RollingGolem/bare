@@ -300,3 +300,20 @@ pub fn entries(l: &[u8]) -> impl Iterator<Item = (u64, u8, &[u8])> {
         Some((u64::from_le_bytes(e[..8].try_into().unwrap()), e[18], &n[..find_byte(n, 0).unwrap() + 1]))
     })
 }
+/// drwxr-xr-x
+pub fn perms(m: u32, known: bool, o: &mut Vec<u8>) {
+    o.push(match m & S_IFMT { S_IFREG => b'-', S_IFDIR => b'd', 0o120000 => b'l', S_IFIFO => b'p', 0o140000 => b's', 0o020000 => b'c', 0o060000 => b'b', _ => b'?' });
+    if !known { o.extend(b"?????????"); return; }
+    for (k, s, x) in [(6, 0o4000, b's'), (3, 0o2000, b's'), (0, 0o1000, b't')] {
+        let b = m >> k & 7;
+        o.push(if b & 4 != 0 { b'r' } else { b'-' });
+        o.push(if b & 2 != 0 { b'w' } else { b'-' });
+        o.push(match (b & 1 != 0, m & s != 0) { (true, true) => x, (false, true) => x.to_ascii_uppercase(), (true, false) => b'x', _ => b'-' });
+    }
+}
+/// What is at a path from an open folder, or the error.
+pub fn stat_at(dir: i32, p0: &[u8], follow: bool) -> Result<Stat, i32> {
+    let mut s = unsafe { core::mem::zeroed::<Stat>() };
+    let r = unsafe { rt::call(262, dir as usize, p0.as_ptr() as usize, &mut s as *mut _ as usize, if follow { 0 } else { 0x100 }, 0, 0) }; // newfstatat, AT_SYMLINK_NOFOLLOW
+    if r < 0 { Err(-r as i32) } else { Ok(s) }
+}

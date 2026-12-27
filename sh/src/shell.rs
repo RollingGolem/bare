@@ -401,7 +401,7 @@ impl Shell {
         }
         real
     }
-    pub fn po(&self, ext: bool) -> PO { PO { ext: ext || self.so[so::extglob], nocase: false, utf8: self.utf8 } }
+    pub fn po(&self, ext: bool) -> PO { PO { ext: ext || self.so[so::extglob], nocase: false, utf8: self.utf8, iso: false } }
 
     /// Recomputes a dynamic variable before it is read.
     pub fn refresh(&mut self, v: Sym) {

@@ -1,0 +1,64 @@
+// Starts programs.
+use crate::{prelude::*, rt, sys};
+use core::{ffi::c_void, ptr::null};
+
+struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, input: i32, error: i32 }
+/// Runs in our memory until the program starts, while we wait.
+extern "C" fn child(s: *mut c_void) -> i32 {
+    let s = unsafe { &mut *(s as *mut Start) };
+    unsafe {
+        if s.dir >= 0 { rt::call(81, s.dir as usize, 0, 0, 0, 0, 0); } // fchdir
+        if s.input > 0 { sys::dup2(s.input, 0); }
+        let mut why = 2;
+        for p in s.paths {
+            let e = -rt::call(59, p.as_ptr() as usize, s.argv.as_ptr() as usize, s.envp as usize, 0, 0, 0) as i32; // execve
+            if e == sys::ENOEXEC {
+                // A script without #! is the shell's.
+                let mut a = Vec::with_capacity(s.argv.len() + 1);
+                a.push(b"/bin/sh\0".as_ptr());
+                a.push(p.as_ptr());
+                a.extend_from_slice(&s.argv[1..]);
+                rt::call(59, a[0] as usize, a.as_ptr() as usize, s.envp as usize, 0, 0, 0);
+            }
+            if !matches!(e, 2 | 20) { why = e; if e != 13 { break; } } // ENOENT, ENOTDIR, EACCES
+        }
+        s.error = why;
+        sys::_exit(127)
+    }
+}
+/// Starts a program, looked for in PATH, in the folder `dir` and with standard input from `input` unless they are negative. Its process, or the error.
+/// `argv` are C strings and a null.
+pub fn start(argv: &[*const u8], envp: *const *const u8, dir: i32, input: i32) -> Result<i32, i32> {
+    let name = unsafe { sys::from_c(argv[0]) };
+    let paths: Vec<Vec<u8>> = if name.contains(&b'/') { vec![sys::cstr(&name)] } else if name.is_empty() { vec![] } else { rt::getenv(b"PATH").unwrap_or(b"/usr/local/bin:/bin:/usr/bin").split(|c| *c == b':').map(|d| [d, if d.is_empty() { b"" } else { b"/" }, &name, b"\0"].concat()).collect() };
+    let mut s = Start { paths: &paths, argv, envp, dir, input, error: 0 };
+    let mut stack: Vec<u128> = Vec::with_capacity(4096 + argv.len() / 8);
+    let top = unsafe { stack.as_mut_ptr().add(stack.capacity()) };
+    let pid = unsafe { sys::clone(child, top as *mut c_void, 0x4100 | sys::SIGCHLD, &mut s as *mut _ as *mut c_void) }; // CLONE_VM, CLONE_VFORK
+    if pid < 0 { return Err(sys::errno()); }
+    let error = unsafe { core::ptr::read_volatile(&s.error) };
+    if error != 0 { wait(pid); return Err(error); }
+    Ok(pid)
+}
+/// Waits for a process, or for any with -1: which, and its status as the system gives it.
+pub fn wait(pid: i32) -> (i32, i32) { let mut st = 0; loop { let r = unsafe { sys::waitpid(pid, &mut st, 0) }; if r >= 0 || sys::errno() != sys::EINTR { return (r, st); } } }
+
+/// Command lines made of a fixed start and as many more arguments as fit.
+pub struct Batch { /** Each ends in a 0 byte. */ pub fixed: Vec<Vec<u8>>, more: Vec<u8>, pub count: usize, size: usize, pub limit: usize }
+impl Batch {
+    /// The longest that GNU's tools make them.
+    pub const LIMIT: usize = 128 << 10;
+    pub fn new(fixed: Vec<Vec<u8>>, limit: usize) -> Batch { Batch { size: fixed.iter().map(|a| a.len()).sum(), fixed, more: vec![], count: 0, limit } }
+    pub fn fits(&self, n: usize) -> bool { self.size + n + 1 <= self.limit }
+    pub fn add(&mut self, parts: &[&[u8]]) { let n = self.more.len(); for p in parts { self.more.extend_from_slice(p); } self.more.push(0); self.count += 1; self.size += self.more.len() - n; }
+    /// Everything as C strings, and a null.
+    pub fn argv(&self) -> Vec<*const u8> {
+        let mut v = Vec::with_capacity(self.fixed.len() + self.count + 1);
+        v.extend(self.fixed.iter().map(|a| a.as_ptr()));
+        let mut i = 0;
+        while i < self.more.len() { v.push(self.more[i..].as_ptr()); i += sys::find_byte(&self.more[i..], 0).unwrap() + 1; }
+        v.push(null());
+        v
+    }
+    pub fn clear(&mut self) { self.size -= self.more.len(); self.more.clear(); self.count = 0; }
+}

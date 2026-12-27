@@ -6,7 +6,7 @@ use bare::cli;
 bare::program!(main, true);
 
 type Main = fn(&[&'static [u8]]) -> i32;
-static TOOLS: &[(&str, Main)] = &[("cat", files::cat::main), ("egrep", grep::main), ("fgrep", grep::main), ("grep", grep::main), ("head", files::head::main), ("ls", files::ls::main), ("sed", sed::main), ("tail", files::tail::main)];
+static TOOLS: &[(&str, Main)] = &[("cat", files::cat::main), ("egrep", grep::main), ("fgrep", grep::main), ("find", find::main), ("grep", grep::main), ("head", files::head::main), ("ls", files::ls::main), ("sed", sed::main), ("tail", files::tail::main), ("xargs", find::xargs::main)];
 fn tool(n: &[u8]) -> Option<Main> { TOOLS.iter().find(|t| t.0.as_bytes() == cli::base(n)).map(|t| t.1) }
 unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
     let mut args = cli::args(argc, argv);

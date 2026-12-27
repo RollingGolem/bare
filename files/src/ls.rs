@@ -1,5 +1,5 @@
 use crate::*;
-use bare::{cli::{Long, Options, Out}, locale as loc, thread, time};
+use bare::{cli::{Long, Options, Out}, ids::Names, locale as loc, quote::{printable, quote, Style}, thread, time};
 use core::cmp::Ordering;
 
 const HELP: &[u8] = b"Usage: ls [OPTION]... [FILE]...
@@ -44,8 +44,6 @@ const fn l(c: u8) -> u32 { c as u32 }
 const LONG: &[Long] = &[Long("all", l(b'a'), 0), Long("almost-all", l(b'A'), 0), Long("author", 300, 0), Long("escape", l(b'b'), 0), Long("block-size", 301, 1), Long("ignore-backups", l(b'B'), 0), Long("color", 302, 2), Long("directory", l(b'd'), 0), Long("dired", l(b'D'), 0), Long("file-type", 303, 0), Long("classify", l(b'F'), 2), Long("format", 304, 1), Long("full-time", 305, 0), Long("group-directories-first", 306, 0), Long("no-group", l(b'G'), 0), Long("human-readable", l(b'h'), 0), Long("dereference-command-line", l(b'H'), 0), Long("dereference-command-line-symlink-to-dir", 308, 0), Long("hide", 309, 1), Long("hyperlink", 310, 2), Long("indicator-style", 311, 1), Long("inode", l(b'i'), 0), Long("ignore", l(b'I'), 1), Long("kibibytes", l(b'k'), 0), Long("dereference", l(b'L'), 0), Long("numeric-uid-gid", l(b'n'), 0), Long("literal", l(b'N'), 0), Long("hide-control-chars", l(b'q'), 0), Long("size", l(b's'), 0), Long("si", 307, 0), Long("show-control-chars", 312, 0), Long("quote-name", l(b'Q'), 0), Long("quoting-style", 313, 1), Long("reverse", l(b'r'), 0), Long("recursive", l(b'R'), 0), Long("sort", 314, 1), Long("time", 315, 1), Long("time-style", 316, 1), Long("tabsize", l(b'T'), 1), Long("width", l(b'w'), 1), Long("context", l(b'Z'), 0), Long("zero", 317, 0), Long("help", 256, 0), Long("version", 257, 0)];
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Style { Literal, Shell, ShellAlways, ShellEscape, ShellEscapeAlways, C, Escape, Locale, Clocale }
-#[derive(Clone, Copy, PartialEq)]
 enum Format { Long, One, Down, Across, Commas }
 #[derive(Clone, Copy, PartialEq)]
 enum Sort { Name, None, Size, Time, Version, Ext, Width }
@@ -75,27 +73,6 @@ struct More { link: Option<Vec<u8>>, link_error: i32, context: Vec<u8> }
 /// The part of stat that matters, with the one time that is asked for.
 #[derive(Clone, Copy, Default)]
 struct Info { mode: u32, uid: u32, gid: u32, ns: i32, nlink: u64, rdev: u64, size: i64, blocks: i64, time: i64 }
-struct Names { users: Vec<(u32, Vec<u8>)>, groups: Vec<(u32, Vec<u8>)>, text: Option<Vec<u8>> }
-impl Names {
-    fn user(&mut self, id: u32, numeric: bool) -> &[u8] {
-        let k = self.users.iter().position(|u| u.0 == id).unwrap_or_else(|| {
-            let p = if numeric { core::ptr::null() } else { unsafe { sys::getpwuid(id) } };
-            self.users.push((id, if p.is_null() { id.to_string().into_bytes() } else { unsafe { sys::from_c((*p).name) } }));
-            self.users.len() - 1
-        });
-        &self.users[k].1
-    }
-    fn group(&mut self, id: u32, numeric: bool) -> &[u8] {
-        let k = self.groups.iter().position(|u| u.0 == id).unwrap_or_else(|| {
-            let t = self.text.get_or_insert_with(|| sys::read_file(b"/etc/group").unwrap_or_default());
-            let want = id.to_string();
-            let n = if numeric { None } else { t.split(|c| *c == b'\n').find_map(|l| { let mut f = l.split(|c| *c == b':'); let n = f.next()?; (f.nth(1)? == want.as_bytes()).then(|| n.to_vec()) }) };
-            self.groups.push((id, n.unwrap_or(want.into_bytes())));
-            self.groups.len() - 1
-        });
-        &self.groups[k].1
-    }
-}
 struct Ls { o: Opts, out: Out, status: i32, names: Names, now: i64, /** Colour has been used. */ painted: bool, /** Where names are in the output, for Emacs. */ marks: Vec<usize>, dirs: Vec<usize>, sent: usize, seen: Vec<(u64, u64)>, here: Vec<u8> }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
@@ -103,7 +80,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let tty = unsafe { sys::isatty(1) } == 1;
     let mut o = Opts { all: 0, dir: false, recurse: false, deref: 9, format: if tty { Format::Down } else { Format::One }, owner: true, group: true, author: false, numeric: false, inode: false, blocks: false, context: false, mark: 0, hyper: false, size: Unit::Block(1, ""), room: Unit::Block(1024, ""),
         time: 0, fresh: vec![], old: vec![], style: if tty { Style::ShellEscape } else { Style::Literal }, control: !tty, width: usize::MAX, tab: 8, sort: Sort::Name, reverse: false, first: false, zero: false, dired: false, ignore: vec![], hide: vec![], colors: None };
-    let pat = |g: &[u8]| bare::pattern::Pat::new(g, bare::pattern::PO { utf8: loc::cur(0).utf8, ..Default::default() });
+    let pat = |g: &[u8]| bare::pattern::Pat::name(g, false);
     let (mut style, mut sort, mut color, mut time_set, mut explicit, mut one, mut width, mut kib) = (None::<Vec<u8>>, None, false, false, false, false, None, false);
     for v in [&b"LS_BLOCK_SIZE"[..], b"BLOCK_SIZE", b"BLOCKSIZE"] { if let Some(u) = env(v).and_then(unit) { o.room = u; if v != b"BLOCKSIZE" { o.size = u; } break; } }
     if let Some(w) = env(b"QUOTING_STYLE") { if let Some(s) = STYLES.iter().find(|s| s.0.as_bytes() == w) { o.style = s.1; explicit = true; } }
@@ -174,7 +151,9 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if color { o.colors = Colors::new(env(b"LS_COLORS")); if o.colors.is_some() { o.tab = 0; } }
     let now = sys::now(0).sec;
     let files = core::mem::take(&mut p.free);
-    let mut s = Ls { o, out: Out::new(), status: 0, names: Names { users: vec![], groups: vec![], text: None }, now, painted: false, marks: vec![], dirs: vec![], sent: 0, seen: vec![], here: vec![] };
+    let mut names = Names::default();
+    names.numeric = o.numeric;
+    let mut s = Ls { o, out: Out::new(), status: 0, names, now, painted: false, marks: vec![], dirs: vec![], sent: 0, seen: vec![], here: vec![] };
     s.run(if files.is_empty() { vec![b"."] } else { files });
     s.finish()
 }
@@ -466,8 +445,8 @@ impl Ls {
         let links = max(&mut |e| if e.known { digits(e.st.nlink) } else { 1 });
         let names = &mut self.names;
         let wide = |t: &[u8]| width(t);
-        let owner = max(&mut |e| if e.known { wide(names.user(e.st.uid, numeric)) } else { 1 });
-        let group = max(&mut |e| if e.known { width(names.group(e.st.gid, numeric)) } else { 1 });
+        let owner = max(&mut |e| if e.known { wide(names.user(e.st.uid)) } else { 1 });
+        let group = max(&mut |e| if e.known { width(names.group(e.st.gid)) } else { 1 });
         let context = max(&mut |e| e.context().len());
         let dev = |e: &Entry| e.known && matches!(e.kind, 0o020000 | 0o060000);
         let (major, minor) = (|r: u64| (r >> 8 & 0xfff) | (r >> 32 & !0xfff), |r: u64| r & 0xff | r >> 12 & !0xff);
@@ -484,14 +463,14 @@ impl Ls {
             if self.o.dired { line.extend(b"  "); }
             if self.o.inode { right(&mut line, if e.ino == 0 { b"?".to_vec() } else { e.ino.to_string().into_bytes() }, ino); line.push(b' '); }
             if self.o.blocks { right(&mut line, blocks[i].clone(), room); line.push(b' '); }
-            perms(e, &mut line);
+            sys::perms(e.kind | e.st.mode & 0o7777, e.known, &mut line);
             if marked { line.push(if e.acl == 0 { b' ' } else { e.acl }); }
             line.push(b' ');
             right(&mut line, q(e.known, e.st.nlink.to_string().into_bytes()), links);
             line.push(b' ');
             for (on, w, k) in [(self.o.owner, owner, 0), (self.o.group, group, 1), (self.o.author, owner, 0)] {
                 if !on { continue; }
-                let t = if !e.known { b"?" } else if k == 0 { self.names.user(e.st.uid, numeric) } else { self.names.group(e.st.gid, numeric) };
+                let t = if !e.known { b"?" } else if k == 0 { self.names.user(e.st.uid) } else { self.names.group(e.st.gid) };
                 if numeric { right(&mut line, t.to_vec(), w); } else { line.extend_from_slice(t); line.resize(line.len() + w - width(t), b' '); }
                 line.push(b' ');
             }
@@ -545,17 +524,6 @@ fn stamp(f: &[u8], t: i64, ns: i64, o: &mut Vec<u8>) {
     let f = if sys::find(f, b"%N").is_some() { let mut i = 0; while i < f.len() { if f[i] == b'%' && i + 1 < f.len() { if f[i + 1] == b'N' { g.extend(format!("{:09}", ns).bytes()); } else { g.extend(&f[i..i + 2]); } i += 2; } else { g.push(f[i]); i += 1; } } &g } else { f };
     time::strftime(f, &time::local(t), loc::cur(2).iso, o);
 }
-fn perms(e: &Entry, o: &mut Vec<u8>) {
-    let m = e.st.mode;
-    o.push(match e.kind { sys::S_IFREG => b'-', sys::S_IFDIR => b'd', 0o120000 => b'l', sys::S_IFIFO => b'p', 0o140000 => b's', 0o020000 => b'c', 0o060000 => b'b', _ => b'?' });
-    if !e.known { o.extend(b"?????????"); return; }
-    for (k, s, x) in [(6, 0o4000, b's'), (3, 0o2000, b's'), (0, 0o1000, b't')] {
-        let b = m >> k & 7;
-        o.push(if b & 4 != 0 { b'r' } else { b'-' });
-        o.push(if b & 2 != 0 { b'w' } else { b'-' });
-        o.push(match (b & 1 != 0, m & s != 0) { (true, true) => x, (false, true) => x.to_ascii_uppercase(), (true, false) => b'x', _ => b'-' });
-    }
-}
 /// Columns a text takes on a terminal; none if it has control characters.
 fn width(s: &[u8]) -> usize {
     if !loc::cur(0).utf8 { return s.iter().filter(|c| (32..127).contains(*c)).count(); }
@@ -576,53 +544,6 @@ fn quote_for(o: &Opts, s: &[u8], out: &mut Vec<u8>) {
     quote(s, o.style, out);
     // Control characters would disturb a terminal.
     if !o.control { let t = out.split_off(from); let u = loc::cur(0).utf8; let mut i = 0; while i < t.len() { let (c, n) = loc::decode(&t, i, u); if printable(c) { out.extend(&t[i..i + n]); } else { out.push(b'?'); } i += n; } }
-}
-fn printable(c: u32) -> bool { if c < 128 { (32..127).contains(&c) } else { loc::cur(0).utf8 && !(0xDC80..0xDD00).contains(&c) && loc::is(8, c) } }
-pub fn quote(s: &[u8], style: Style, o: &mut Vec<u8>) {
-    use Style::*;
-    let utf8 = loc::cur(0).utf8;
-    let name = |c: u8| match c { 7 => b'a', 8 => b'b', 9 => b't', 10 => b'n', 11 => b'v', 12 => b'f', 13 => b'r', _ => 0 };
-    match style {
-        Literal => o.extend_from_slice(s),
-        Shell | ShellAlways | ShellEscape | ShellEscapeAlways => {
-            let esc = matches!(style, ShellEscape | ShellEscapeAlways);
-            let special = |i: usize, c: u8| match c { b'#' | b'~' => i == 0, b'{' | b'}' => s.len() == 1, b' ' | b'!' | b'"' | b'$' | b'&' | b'(' | b')' | b'*' | b';' | b'<' | b'=' | b'>' | b'?' | b'[' | b'^' | b'`' | b'|' | b'\\' | b'\'' => c != b'=' || true, 9..=13 | 0..=8 | 14..=31 | 127 => true, _ => false };
-            let mut odd = false;
-            let mut need = s.is_empty() || matches!(style, ShellAlways | ShellEscapeAlways);
-            let mut i = 0;
-            while i < s.len() { let (c, n) = loc::decode(s, i, utf8); if c < 128 { need |= special(i, c as u8) && (esc || c as u8 >= 32 || (9..=13).contains(&c)); } if !printable(c) { odd = true; if esc { need = true; } } i += n; }
-            if !need { o.extend_from_slice(s); return; }
-            // Double quotes are nicer around an apostrophe, if nothing else needs care.
-            if s.contains(&b'\'') && !(odd && esc) && s.iter().all(|c| c.is_ascii_alphanumeric() || b" '#~%+,-./:@]_".contains(c)) { o.push(b'"'); o.extend_from_slice(s); o.push(b'"'); return; }
-            o.push(b'\'');
-            let (mut i, mut open) = (0, false);
-            while i < s.len() {
-                let (c, n) = loc::decode(s, i, utf8);
-                if esc && !printable(c) {
-                    if !open { o.extend(b"'$'"); open = true; }
-                    for &b in &s[i..i + n] { let k = name(b); if k != 0 { o.extend([b'\\', k]); } else { o.extend(format!("\\{:03o}", b).bytes()); } }
-                } else {
-                    if open { o.extend(b"''"); open = false; }
-                    if c == b'\'' as u32 { o.extend(b"'\\''"); } else { o.extend_from_slice(&s[i..i + n]); }
-                }
-                i += n;
-            }
-            o.push(b'\'');
-        }
-        C | Escape | Locale | Clocale => {
-            let (a, b): (&[u8], &[u8]) = match style { C => (b"\"", b"\""), Escape => (b"", b""), Locale | Clocale if utf8 => ("\u{2018}".as_bytes(), "\u{2019}".as_bytes()), Clocale => (b"\"", b"\""), _ => (b"'", b"'") };
-            o.extend_from_slice(a);
-            let mut i = 0;
-            while i < s.len() {
-                let (c, n) = loc::decode(s, i, utf8);
-                if c == b'\\' as u32 || style == Escape && c == 32 || !b.is_empty() && s[i..].starts_with(b) { o.push(b'\\'); o.extend_from_slice(&s[i..i + n]); }
-                else if printable(c) { o.extend_from_slice(&s[i..i + n]); }
-                else { for &b in &s[i..i + n] { let k = name(b); if k != 0 { o.extend([b'\\', k]); } else { o.extend(format!("\\{:03o}", b).bytes()); } } }
-                i += n;
-            }
-            o.extend_from_slice(b);
-        }
-    }
 }
 /// Compares runs of digits as numbers, and what follows a name's last real part last.
 fn version(a: &[u8], b: &[u8]) -> Ordering {

@@ -15,6 +15,7 @@ version = "0.2.0"
 dependencies = [
  "bare",
  "files",
+ "find",
  "grep",
  "sed",
 ]
@@ -25,6 +26,13 @@ version = "0.1.0"
 
 [[package]]
 name = "files"
+version = "0.1.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "find"
 version = "0.1.0"
 dependencies = [
  "bare",

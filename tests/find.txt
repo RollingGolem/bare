@@ -1,0 +1,405 @@
+find
+find .
+find dir
+find dir/
+find dir// -name dir
+find dir odd -print
+find . -print0
+find / -maxdepth 0 -name /
+find -L .
+find -H dir/tosub dir/bad
+find -L dir/bad dir/tosub
+find -L dir -type l
+find -P dir/tosub
+find dir/tosub/
+find nope dir/void
+find ''
+find -
+find -- dir/void
+find -D exec dir/void
+find -O3 dir/void
+find -O dir
+find -Ox dir
+find -H -L -P dir/void
+find dir -L
+find . -foo
+find . --foo
+find . -name
+find . -name a b
+find dir -name a*
+find . -type
+find . -type q
+find . -type D
+find . -type ''
+find . -type f,d
+find . -type f,,
+find . -type f,
+find . -type fd
+find . -type f,f
+find . -type l
+find . -type p,l
+find . -xtype l
+find . -xtype f
+find . -xtype d
+find -L . -xtype l
+find -L . -xtype f
+find . -size
+find . -size 1q
+find . -size x
+find . -size +
+find . -size ''
+find . -size 5kk
+find . -size 1
+find . -size +1
+find . -size -1
+find . -size 0
+find . -size +10k
+find . -size -20k
+find . -size +1M
+find . -size 1M
+find . -size 5c
+find . -size 3w
+find . -size 1G
+find . -size -1G
+find . -size 1b
+find . -type f -size +0
+find . -mtime x
+find . -mtime +
+find . -mtime 1.5x
+find . -mtime 1.5.5
+find . -mtime -1
+find . -mtime +1
+find . -mtime +1000 -type f
+find . -mmin -5
+find . -mmin +5 -type d
+find . -mmin -.5
+find . -daystart -mtime 0
+find . -daystart -mtime -1
+find . -maxdepth x
+find . -maxdepth -1
+find . -maxdepth
+find . -maxdepth 0
+find . -maxdepth 1
+find . -mindepth 1 -maxdepth 1
+find . -mindepth 2
+find . -mindepth 3 -print
+find . -maxdepth 1 -maxdepth 2
+find . -depth
+find . -d
+find . -depth -mindepth 1
+find . -depth -maxdepth 1 -name dir
+find . -depth -name sub -prune
+find . -name sub -prune
+find . -name sub -prune -o -print
+find . -name sub -prune -o -type f -print
+find . -path ./dir -prune -o -print
+find . -path '*/sub/*'
+find . -path './dir*'
+find . -path './dir/' 
+find . -wholename './*/a.c'
+find . -ipath './DIR/*.C'
+find . -not -path '*/.*'
+find . -name '.*'
+find . -name '*.c' -o -name '*.h'
+find . \( -name '*.c' -o -name '*.h' \) -print
+find . -name '*.c' -o -name '*.h' -print
+find . -iname '*.H'
+find . -iname 'ÉTÉ'
+find . -name 'ét?'
+find . -name '[a-c].?'
+find . -name '[!a-z]'
+find . -name '[_#$]*'
+find . -name '['
+find . -name '*[*'
+find . -name '\#x#'
+find . -name '*\*'
+find . -name ''
+find . -name dir/a.c
+find . -name '*'
+find . -name '*.*'
+find . -name 'a*b'
+find . -name '?'
+find . '('
+find . ')'
+find . '(' ')'
+find . '(' -name b
+find . -name b ')'
+find . '(' -name b ')' ')'
+find . -a
+find . -name a -o
+find . -name a -a
+find . -name a -a -o -print
+find . -name a -o -o -print
+find . -o -name a
+find . -not
+find . !
+find . ! ! -name a.c
+find ! -name a.c
+find . -not -not -name a.c
+find . -name a.c , -name b.h
+find . -name a.c -print , -name b.h -print
+find . -name b ,
+find . ,
+find . , -name a
+find . -name a.c -print -o -name b.h -print
+find . -false -o -print
+find . -true -false
+find . -false , -name a.c
+find . -name a.c -name b.h -o -name B.h
+find . \( -name a.c -o -name b.h \) -a ! -name a.c
+find . -perm zz
+find . -perm ''
+find . -perm 77777
+find . -perm 8
+find . -perm 644
+find . -perm 0755
+find . -perm -755
+find . -perm /111
+find . -perm /0
+find . -perm -0
+find . -perm +644
+find . -perm -u+x
+find . -perm u=rw,g=r,o=r
+find . -perm u=rw,go=r
+find . -perm /u+s,g+s,o+t
+find . -perm -a+t
+find . -perm -1000
+find . -perm u=rwx,g=u,o=g
+find . -perm /a=x
+find . -perm -o=X
+find . -perm u=rw,g=u-w,o=g
+find . -perm -g=r+x
+find . -user nob0dy1
+find . -user ''
+find . -group nope1
+find . -group ''
+find . -user $USER -name a.c
+find . -user $(id -u) -name a.c
+find . -group $(id -g) -name a.c
+find . -group $(id -gn) -name a.c
+find . -uid x
+find . -uid -5
+find . -uid +5 -name a.c
+find . -gid $(id -g) -name a.c
+find . -nouser
+find . -nogroup
+find . -links 2
+find . -links +1 -type f
+find . -links x
+find . -inum x
+find . -inum -5
+find . -inum $(stat -c %i dir/a.c)
+find dir -samefile dir/hard
+find dir -samefile nope
+find -L dir -samefile dir/a.c
+find dir -newer dir/a.c
+find dir -newer nope
+find dir -anewer dir/a.c -type f
+find dir -cnewer dir/a.c -type f
+find dir -newermt 2020-10-01
+find dir -newermt '2022-01-01 12:00:01'
+find dir -newermt 'garb age'
+find dir -newermt '3 years ago' -type f
+find dir -newermt @1600000100
+find dir ! -newermt '2020-09-13 07:26:40.123456789' -type f
+find dir ! -newermt '2020-09-13 07:26:40.12345678' -type f
+find dir -newerma dir/a.c
+find dir -neweram dir/b.h
+find dir -newercm t
+find dir -newerXm t
+find dir -newermX t
+find dir -newerat 2020-10-01 -type f
+find dir -newerct 2020-10-01 -type f
+find dir -newer t
+find dir -anewer
+find dir -used 0
+find dir -used +0 -type f
+find dir -used -1
+find dir -used x
+find dir -regex '.*x.c'
+find dir -regex '.*\.c'
+find dir -regex 'dir/[ab]\.[ch]'
+find dir -regex '.*\(a\|b\)\.[ch]'
+find dir -regex '.*/file[0-9]+'
+find dir -regex '.*/file9?[0-9]'
+find dir -regex '.*/file{1}'
+find dir -regex 'a.c'
+find dir -regex '.*(a|b).c'
+find dir -iregex '.*/b\.h'
+find dir -regextype posix-extended -regex '.*/(a|b)\.[ch]'
+find dir -regextype egrep -regex '.*/file[0-9]{1,2}'
+find dir -regextype posix-basic -regex '.*/file[0-9]\{2\}'
+find dir -regextype sed -regex '.*/file9\+'
+find dir -regextype grep -regex '.*/file9\?0*'
+find dir -regextype foo
+find dir -regex '[b+'
+find dir -regextype posix-extended -regex '(a'
+find dir -regextype awk -regex '.*/a.*' -o -regextype ed -regex '.*/b.*'
+find odd -regex '.*new.line'
+find dir -lname 'a*'
+find dir -lname '*where'
+find dir -ilname 'A*'
+find -L dir -lname '*'
+find dir -empty
+find . -empty -type d
+find . -type f -empty
+find dir -readable
+find dir -writable -type d
+find dir -executable -type f
+find dir -context '*:s0' -name a.c
+find dir -context 'x*'
+find . -fstype nope
+find . -fstype
+find /proc -maxdepth 0 -fstype proc
+find / -maxdepth 1 -xdev -type d
+find / -maxdepth 1 -mount -type d
+find / -maxdepth 1 -xautofs -type d
+find dir -name a.c -quit
+find dir -print -quit
+find dir -name sub -quit -o -print
+find dir -quit
+find dir -printf 'a\n' -quit -print
+find dir/sub -printf '%a|%A@|%c|%d|%D|%f|%g|%G|%h|%H|%i|%k|%l|%m|%M|%n|%p|%P|%s|%S|%t|%T@|%u|%U|%y|%Y|%b\n'
+find dir -printf '%y %Y %l %f\n'
+find dir -printf '%s %S %b %k\n'
+find dir -printf '%m %#m %04m %5s|%-5s|%05s|% s|%+s\n'
+find dir -maxdepth 1 -name a.c -printf '[%05d][%05n][%05U][%-5dx][%5S][%.1S][%05k][%.2p][%05b][% d][%+d][%5m][%#5m][%.1m][%5%]\n'
+find dir -printf '%05d|%-3d|%+4d|%.3d|%5.2d|%+05d|% 05d\n'
+find dir/a.c -printf '%.p|%5.p|% p|%#p\n'
+find dir/a.c -printf '%'
+find dir/a.c -printf '%5'
+find dir/a.c -printf '%-'
+find dir/a.c -printf '%{a}'
+find dir/a.c -printf '%q %5q %w\n'
+find dir/a.c -printf '%T'
+find dir/a.c -printf '\101\0\x41\t\\\"\n\8\19|\e\ '
+find dir/a.c -printf 'a\'
+find dir/a.c -printf 'a\cb'
+find dir -printf 'a\cb\n'
+find dir/a.c -printf '\a\b\f\r\v\061\1234'
+find dir/a.c -printf '[%T+][%TS][%Tc][%Ts][%TX][%TT][%Tr][%Tk][%TZ][%Tz][%TD][%TF][%Tx][%Tb][%Tj][%TU][%.2TS][%.5T+][%30T+][%-30T+][%TH][%5TH]\n'
+find dir/a.c -printf '[%Ta][%TA][%TB][%Tc][%TC][%Td][%Te][%Tg][%TG][%Th][%TI][%Tl][%Tm][%TM][%Tn][%Tp][%TR][%Tt][%Tu][%TV][%Tw][%TW][%Ty][%TY][%TP][%TL][%Tf][%T%]\n'
+find dir/a.c -printf '[%TN][%Tq][%TE][%TO][%T_][%T-]\n'
+find dir/ dir// ./dir/sub/ -maxdepth 1 -printf '[%h][%f][%P][%H][%p]\n'
+find / -maxdepth 0 -printf '[%h][%f][%P][%H]\n'
+find /usr -maxdepth 0 -printf '[%h][%f][%P][%H]\n'
+find . dir -maxdepth 0 -printf '[%h][%f][%P][%H]\n'
+find /proc /dev/null -maxdepth 0 -printf '%F %y\n'
+find -L dir -printf '%y %Y %l %p\n'
+find dir -ls | sed 's/^ *[0-9]*//'
+find odd -ls | sed 's/^ *[0-9]*//'
+find /dev/null /dev/tty -ls
+find /usr/bin/bash /etc/hostname -ls
+find dir/a.c -printf
+find dir -name a.c -fprintf x
+find dir -name a.c -fprint
+find dir -name a.c -fprint /nope/x
+find dir -name a.c -fprint /dev/stdout
+find dir -name a.c -fprint /dev/stderr
+find dir -name a.c -fprintf /dev/stderr '%f\n' -print
+!find dir -name '*.c' -fprint out -o -fprint0 out0
+!find dir -fprintf out '%p %s\n'
+!find dir -name a.c -fprint out -fprint out -fls /dev/null
+find dir -name '*.c' -exec echo {} \;
+find dir -name '*.c' -exec echo x{}y {} \;
+find dir -name '*.c' -exec echo {} +
+find dir -exec echo {} +
+find dir -name '*.c' -exec echo a b {} + -print
+find dir -name nope -exec echo {} +
+find dir -name a.c -exec false {} \; -print
+find dir -name a.c -exec true {} \; -print
+find dir -name a.c -exec false {} +
+find dir -name a.c -exec false {} + -print
+find dir -name a.c -exec nosuch {} \; -print
+find dir -name a.c -exec nosuch {} +
+find dir -name a.c -exec dir/b.h {} \;
+find dir -name a.c -exec dir/run.sh {} \;
+find dir -name a.c -exec sh -c 'exit 3' \; -o -print
+find dir -name a.c -exec sh -c 'kill $$' \; -o -print
+find . -exec
+find . -exec ls
+find . -exec echo {} x +
+find . -exec echo {} {} +
+find . -exec echo a{} +
+find . -exec ';'
+find . -exec {} +
+find . -exec echo + 
+find dir -maxdepth 1 -exec echo + {} \;
+find dir -execdir echo {} \;
+find dir -execdir echo {} +
+find dir -execdir pwd \; | sed 's/.*read//'
+find . -maxdepth 1 -execdir echo {} \;
+find / -maxdepth 0 -execdir echo {} \;
+find dir/sub/ -maxdepth 0 -execdir echo {} \;
+PATH=.:$PATH find dir -execdir echo {} \;
+PATH=x:$PATH find dir -execdir echo {} \;
+PATH=$PATH: find dir -execdir echo {} +
+yes | find dir -name '*.c' -ok echo {} \;
+printf 'y\nn\n' | find dir -name '*.c' -ok echo {} \; -print
+printf 'Yes\n' | find dir -name '*.c' -okdir echo {} \;
+echo | find dir -name a.c -ok echo {} \;
+find . -regextype findutils-default -regex '.*new.line'
+find . -regextype emacs -regex '.*new.line'
+find . -regextype posix-awk -regex '.*new.line'
+find . -regextype sed -regex '.*new.line'
+find dir -regex '.*/fil\w*\|.*/a\{1\}.c'
+find dir -regextype awk -regex '.*/\w*{1}'
+find dir -regextype posix-minimal-basic -regex '.*/a\+\|b'
+find ./dir/sub/ dir/// odd/ /tmp/ -maxdepth 0 -printf '[%h] [%f]\n'
+find dir -maxdepth 1 -printf '[%09S][%#S][%-12Sx][%+m][%#.5m][%-6mx][%06m][%.6d][%#.2m]\n'
+find dir -ipath a/
+find dir -path / -maxdepth 0
+find . -name 'new*' -exec {} \;
+find dir -maxdepth 0 -exec sh -c 'kill -9 $$' {} +
+echo in | find dir -name a.c -exec cat \;
+!find dir -name '*.c' -delete
+!find dir -delete
+!find dir -mindepth 1 -delete
+!find . -delete
+!find dir -name sub -delete
+!find dir -name sub -delete -print
+!find dir -type f -delete -print
+!find dir -empty -delete
+!find dir -name 'b*' -exec rm {} \;
+!find dir -name 'b*' -exec rm {} +
+!find dir -type d -name sub -exec rm -r {} \;
+!find dir -name a.c -exec mv {} {}.x \;
+!find dir -prune -delete
+!find dir -depth -prune -delete
+!find dir -exec touch {}/new \; -print
+!chmod 0 dir/sub; find dir -name z.c; chmod 755 dir/sub
+!chmod 0 dir/sub; find dir -depth -name 's*'; chmod 755 dir/sub
+!chmod 0 dir/sub; find dir -empty; chmod 755 dir/sub
+!chmod 444 dir/sub; find dir; chmod 755 dir/sub
+!chmod 444 dir/sub; find dir -size +0; chmod 755 dir/sub
+!chmod 555 dir/sub/deep; find dir -name z.c -delete; chmod 755 dir/sub/deep
+!ln -s .. dir/up; find -L dir; rm dir/up
+!ln -s .. dir/up; find -L dir -depth; rm dir/up
+!ln -s self dir/self; find -L dir -name self; find dir -printf '%Y%p\n'
+!mkdir many; cd many; seq 12000 | shuf --random-source=<(yes) | /usr/bin/xargs touch; find . | wc; find . -name '*99' | sort | md5sum
+!mkdir many; cd many; seq -f 'a-long-file-name-%.0f' 12000 | /usr/bin/xargs touch; find . | md5sum; find . -type f -size 0 -printf '%p %s\n' | md5sum; find . -exec echo {} + | md5sum; find . -exec echo {} + | wc -l
+!mkdir -p many/{a,b,c}/{d,e,f}/{g,h}; touch many/{a,b,c}/{d,e,f}/{g,h}/{1..99}; find many | md5sum; find many -depth | md5sum; find many -size 0 -print0 | md5sum; find many -name 5 -print -o -name g -prune -o -name 7
+!mkdir -p many/{a,b,c}/{d,e,f}/{g,h}; touch many/{a,b,c}/{d,e,f}/{g,h}/{1..99}; find many -name '*7' -exec echo {} + -o -path '*c*' -quit
+find -files0-from /dev/null
+printf 'dir/sub\0odd\0' | find -files0-from - -maxdepth 0
+printf 'dir/sub\0\0odd\0' | find -files0-from - -maxdepth 0
+printf 'dir/sub\0odd' | find -files0-from - -maxdepth 0
+find . -files0-from -
+find -files0-from nope
+find . -warn -name x -maxdepth 1
+find . -warn -name a/x -maxdepth 0
+find . -warn -name x -daystart
+find . -warn -iname a/x -depth -mindepth 2
+find . -warn -follow -type d -maxdepth 0
+find . -warn -d -maxdepth 0
+find . -warn -name x -xdev -noleaf
+find . -nowarn -name x -maxdepth 1
+find . -follow -type l
+find dir -noleaf -ignore_readdir_race -mount -xautofs -maxdepth 0
+find dir -name a.c -exec sh -c 'echo $0 $#' {} {} +
+find dir -type f -exec grep -l int {} +
+find dir -type f -name '*.c' -exec grep -c int {} \;
+find . -type f -name '*.[ch]' | sort | head -3
+find . -maxdepth 2 -not -name '.*' -type f -printf '%TY-%Tm-%Td %TH:%TM %s %P\n'
+find . -type f -printf '%s\t%p\n' | sort -n | tail -3
+find dir -type d -name sub -o -type l -print

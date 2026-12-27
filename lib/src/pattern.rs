@@ -6,11 +6,11 @@ type B = Vec<u8>;
 #[derive(Debug, Clone)]
 pub enum Tok { Ch(u32), Any, Star, Set(Box<Set>), Ext(u8, Vec<Vec<Tok>>) }
 #[derive(Debug, Clone)]
-pub struct Set { neg: bool, items: Vec<It> }
+pub struct Set { neg: bool, iso: bool, items: Vec<It> }
 #[derive(Debug, Clone)]
-enum It { R(u32, u32), Class(u8) }
+enum It { R(u32, u32), Class(u8), Eq(u32) }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub struct PO { pub ext: bool, pub nocase: bool, pub utf8: bool }
+pub struct PO { pub ext: bool, pub nocase: bool, pub utf8: bool, /** Ranges go by the locale's order, as in fnmatch, not the shell's. */ pub iso: bool }
 #[derive(Debug)]
 pub struct Pat { pub toks: Vec<Tok>, pub has_ext: bool, pub o: PO, pub lit: Option<B>, star: Star }
 /// `*c` and `c*` for an ASCII c, which trimming does with a byte search.
@@ -35,9 +35,11 @@ pub fn char_offset(s: &[u8], n: usize, utf8: bool) -> usize {
 fn fold(c: u32) -> u32 { loc::lower(c) }
 const CLASSES: [&[u8]; 14] = [b"alpha", b"digit", b"alnum", b"upper", b"lower", b"space", b"blank", b"punct", b"print", b"graph", b"cntrl", b"xdigit", b"word", b"ascii"];
 fn in_class(k: u8, c: u32) -> bool { match k { 12 => c == b'_' as u32 || loc::is(loc::ALNUM, c), 13 => c < 128, _ => loc::is(k, c) } }
+/// Where ranges have a character.
+fn rank(c: u32, iso: bool) -> u32 { if iso { loc::rank(c, loc::Coll::Iso).unwrap_or(c | 1 << 31) } else { c } }
 impl Set {
     fn has(&self, c: u32, nocase: bool) -> bool {
-        let t = |c: u32| self.items.iter().any(|i| match i { It::R(a, b) => *a <= c && c <= *b, It::Class(k) => in_class(*k, c) });
+        let t = |c: u32| self.items.iter().any(|i| match i { It::R(a, b) => { let r = rank(c, self.iso); *a <= r && r <= *b } It::Class(k) => in_class(*k, c), It::Eq(x) => loc::same_primary(*x, c, loc::Coll::Iso) });
         (t(c) || nocase && (t(fold(c)) || t(loc::upper(c)))) != self.neg
     }
 }
@@ -57,7 +59,7 @@ fn coll(p: &[u8], i: usize, o: PO) -> Option<(u32, usize)> {
     if k == n { Some((c, i + n + 4)) } else { None }
 }
 fn set(p: &[u8], mut i: usize, o: PO) -> Option<(Set, usize)> {
-    let mut s = Set { neg: false, items: Vec::new() };
+    let mut s = Set { neg: false, iso: o.iso, items: Vec::new() };
     if matches!(p.get(i), Some(b'!' | b'^')) { s.neg = true; i += 1; }
     let first = i;
     loop {
@@ -70,7 +72,7 @@ fn set(p: &[u8], mut i: usize, o: PO) -> Option<(Set, usize)> {
                 let name = &p[i + 2..i + 2 + n];
                 if k == b':' {
                     if let Some(x) = CLASSES.iter().position(|c| *c == name) { s.items.push(It::Class(x as u8)); }
-                } else if k == b'=' && !name.is_empty() { let c = decode(name, 0, o.utf8).0; s.items.push(It::R(c, c)); }
+                } else if k == b'=' && !name.is_empty() { let c = decode(name, 0, o.utf8).0; s.items.push(if o.iso { It::Eq(c) } else { It::R(c, c) }); }
                 i += n + 4;
                 continue;
             }
@@ -85,8 +87,8 @@ fn set(p: &[u8], mut i: usize, o: PO) -> Option<(Set, usize)> {
             i += 1;
             if p[i] == b'\\' && i + 1 < p.len() { i += 1; }
             let hi = if let Some((c, e)) = if p[i..].starts_with(b"[.") { coll(p, i, o) } else { None } { i = e; c } else { let (c, n) = decode(p, i, o.utf8); i += n; c };
-            s.items.push(It::R(lo, hi));
-        } else { s.items.push(It::R(lo, lo)); }
+            s.items.push(It::R(rank(lo, o.iso), rank(hi, o.iso)));
+        } else { s.items.push(It::R(rank(lo, o.iso), rank(lo, o.iso))); }
     }
 }
 /// Length up to and including the `]` of a bracket expression whose `[` was just passed.
@@ -165,6 +167,8 @@ impl Pat {
         let lit = Pat::literal(&toks, o);
         Pat { toks, has_ext: e, o, lit, star }
     }
+    /// For a file's name in the user's locale, as fnmatch reads it.
+    pub fn name(p: &[u8], nocase: bool) -> Pat { Pat::new(p, PO { ext: false, nocase, utf8: loc::cur(0).utf8, iso: loc::cur(1).iso }) }
     /// Whether it starts with a dot, as it must to match hidden names.
     pub fn dot(&self) -> bool { lead_dot(&self.toks) }
     fn literal(toks: &[Tok], o: PO) -> Option<B> {
