@@ -1,14 +1,14 @@
 // Allocator without headers: sizes come from Layout. Alloc<true> takes a lock once THREADED is set.
 // Up to 512 bytes: 16-byte classes. Up to 128 KB: four classes per doubling. Above that: whole pages from mmap,
 // with a few freed blocks kept, because faulting fresh pages in costs more than anything else here.
-use crate::rt;
+use crate::{rt, thread::Lock};
 use alloc::alloc::{GlobalAlloc, Layout};
-use core::{ptr::null_mut, sync::atomic::{AtomicBool, Ordering::*}};
+use core::{ptr::null_mut, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 pub struct Alloc<const LOCK: bool>;
 /// Set before starting the first thread.
 pub static THREADED: AtomicBool = AtomicBool::new(false);
-static BUSY: AtomicBool = AtomicBool::new(false);
+static BUSY: Lock<()> = Lock::new(());
 const SMALL: usize = 512;
 const MAX: usize = 128 << 10;
 const CLASSES: usize = 33 + 8 * 4;
@@ -114,11 +114,7 @@ unsafe fn resize(p: *mut u8, l: Layout, n: usize) -> *mut u8 {
 #[inline]
 unsafe fn held<const LOCK: bool, T>(f: impl FnOnce() -> T) -> T {
     if !LOCK || !THREADED.load(Relaxed) { return f(); }
-    let mut n = 0;
-    while BUSY.swap(true, Acquire) { while BUSY.load(Relaxed) { n += 1; if n < 200 { core::hint::spin_loop() } else { rt::call(24, 0, 0, 0, 0, 0, 0); } } } // sched_yield
-    let r = f();
-    BUSY.store(false, Release);
-    r
+    BUSY.with(|_| f())
 }
 unsafe impl<const LOCK: bool> GlobalAlloc for Alloc<LOCK> {
     #[inline]

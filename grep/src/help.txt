@@ -1,0 +1,49 @@
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Prints the lines of each FILE that match any of PATTERNS, which are separated by newlines.
+FILE - is standard input, the default. With -r the default is the working directory.
+
+Patterns:
+  -G, --basic-regexp        basic regular expressions (the default)
+  -E, --extended-regexp     extended regular expressions
+  -F, --fixed-strings       plain text
+  -P, --perl-regexp         Perl regular expressions
+  -e, --regexp=PATTERNS     may be repeated; also for patterns that start with -
+  -f, --file=FILE           read patterns from FILE
+  -i, --ignore-case         --no-ignore-case undoes it
+  -w, --word-regexp         match whole words only
+  -x, --line-regexp         match whole lines only
+  -v, --invert-match        select the lines that don't match
+  -z, --null-data           lines end in a 0 byte
+
+Output:
+  -c, --count               only how many lines each file has
+  -l, --files-with-matches  only the names of files with selected lines
+  -L, --files-without-match only the names of files without
+  -o, --only-matching       only the matching parts, one per line
+  -q, --quiet, --silent     nothing, but stop at the first match
+  -m, --max-count=NUM       stop a file after NUM selected lines
+  -n, --line-number         -b, --byte-offset         number lines or bytes
+  -H, --with-filename       -h, --no-filename         show or hide file names
+      --label=LABEL         the name for standard input
+  -Z, --null                a 0 byte after file names
+  -T, --initial-tab         line up what follows the numbers
+      --color[=WHEN]        highlight matches: always, never or auto
+      --line-buffered       write every line at once
+  -s, --no-messages         no messages about unreadable files
+
+Context:
+  -A, --after-context=NUM   -B, --before-context=NUM  lines after or before
+  -C, --context=NUM, -NUM   both
+      --group-separator=SEP --no-group-separator      between groups, instead of --
+
+Files:
+  -r, --recursive           search folders; -R also follows symbolic links
+      --include=GLOB        --exclude=GLOB            only, or not, files like GLOB
+      --exclude-dir=GLOB    --exclude-from=FILE       not folders, or globs in FILE
+      --ignore-files        not what .gitignore files name
+  -d, --directories=ACTION  read, recurse or skip
+  -D, --devices=ACTION      read or skip
+  -a, --text                -I                        read binary files as text, or skip them
+      --binary-files=TYPE   binary, text or without-match
+
+Exit status: 0 if a line was selected, 1 if none was, 2 after an error.

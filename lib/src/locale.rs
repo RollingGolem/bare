@@ -74,6 +74,7 @@ pub fn lower(c: u32) -> u32 { if c < 128 { (c as u8).to_ascii_lowercase() as u32
 
 const NAMES: [&[u8]; 12] = [b"alpha", b"digit", b"alnum", b"upper", b"lower", b"space", b"blank", b"punct", b"print", b"graph", b"cntrl", b"xdigit"];
 pub const ALPHA: u8 = 0;
+pub const DIGIT: u8 = 1;
 pub const ALNUM: u8 = 2;
 pub const UPPER: u8 = 3;
 pub const LOWER: u8 = 4;

@@ -158,6 +158,36 @@ pub fn memchr(h: &[u8], c: u8) -> Option<usize> {
         None
     }
 }
+pub fn memrchr(h: &[u8], c: u8) -> Option<usize> {
+    unsafe {
+        let (p, mut n) = (h.as_ptr(), h.len());
+        let v = _mm_set1_epi8(c as i8);
+        while n >= 16 {
+            let m = _mm_movemask_epi8(_mm_cmpeq_epi8(ld(p.add(n - 16)), v)) as u32;
+            if m != 0 { return Some(n - 16 + 31 - m.leading_zeros() as usize); }
+            n -= 16;
+        }
+        while n > 0 { n -= 1; if *p.add(n) == c { return Some(n); } }
+        None
+    }
+}
+/// How many times a byte occurs.
+pub fn count(h: &[u8], c: u8) -> usize {
+    unsafe {
+        let (v, z) = (_mm_set1_epi8(c as i8), _mm_setzero_si128());
+        let mut n = 0;
+        let mut k = h.chunks_exact(16);
+        loop {
+            // Byte counters hold up to 255 matches.
+            let mut s = z;
+            let mut left = 255;
+            while left > 0 { let Some(x) = k.next() else { break }; s = _mm_sub_epi8(s, _mm_cmpeq_epi8(ld(x.as_ptr()), v)); left -= 1; }
+            let s = _mm_sad_epu8(s, z);
+            n += (_mm_cvtsi128_si64(s) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(s, s))) as usize;
+            if left > 0 { return n + k.remainder().iter().filter(|&&x| x == c).count(); }
+        }
+    }
+}
 /// Substring search: candidates must match the needle's first and last bytes, 16 positions at a time.
 pub fn memmem(h: &[u8], x: &[u8]) -> Option<usize> {
     let k = x.len();

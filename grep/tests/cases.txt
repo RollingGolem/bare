@@ -1,0 +1,188 @@
+-n -C1 foo c1
+-nw foo c1 c2
+-A1 -B1 --no-group-separator bar c1 c2
+-A1 -B1 foo c1 c2
+-b -o foo c1
+-on foo c1
+-w '' c1
+-ow '' c1
+-x foo c1
+-o 'o*' c1
+-c foo c1 nofile
+-L foo c1 nofile
+-Tn foo c1
+-T foo c1
+-HTnb foo c1
+-Tn '^$' c1
+-Tnb '^99$' n1
+-Tn '^100' n1
+-THc 5 n1
+-m1 -A1 foo c1
+-m2 -A3 1 n1
+-m1 1 n1 c1
+-vn -A1 o c1
+-vn o c1
+-v o c1
+-vc o c1
+-vm2 o c1
+-v -B1 -m1 a c1 c2
+-on -A1 foo c1
+-ov foo c1
+-ov -A1 foo c1
+-h foo c1 c2
+-H foo c1
+-l foo c1 c2
+-lv foo c1 c2
+-L zz c1 n1
+-lc foo c1 c2
+-q foo nofile c1
+-q foo c1 nofile
+-s foo nofile
+foo .
+-zc foo c1
+-zo o.b c1
+-z '^b' c1
+-z 'c$' c1
+-z 'bar.b' c1
+-m0 foo c1
+-m0 -c foo c1
+-c -m2 foo c1
+--color=always -n -A1 foo c1 c2
+--color=always -vn -A1 foo c1
+--colo=always 'x*' c1
+--color=always -o foo c1
+--color=always -bH foo c1
+--color=always -T foo c1
+--color=always -c foo c1 c2
+--color=always -l foo c1 c2
+--color=always -i '' c1
+--color=always -w foo c1
+-Zl foo c1
+-Zc foo c1 c2
+-Zn foo c1 c2
+
+-E
+--bogus x
+-A x foo
+-A -1 foo
+--in foo c1
+--binary-files=x f c1
+-y FOO c1
+-Ex 'a|b' c1
+-e a -f /dev/null c1
+-f /dev/null c1
+-vf /dev/null c1
+-cf /dev/null c1
+-f pats c1
+-PE x c1
+-EF x c1
+-e
+-A
+--regexp
+-f nofile x
+--include
+-D x a c1
+--no-messages=3 a
+--max-count=x a c1
+-m -1 -c foo c1
+--context foo c1
+--context=1 bar c1
+--label=X -H foo -
+foo -
+foo
+-r foo - 
+-r foo rr
+-rl foo rr
+-rl foo rr/
+-R foo rr/s
+-rc foo rr
+-rL foo rr
+-r --include='*.c' foo rr
+-r --include='*.c' foo rr/s/b.h
+-r --exclude-dir=s foo rr
+-r --exclude-dir=s foo rr/s
+-r --exclude-dir=rr foo rr
+-r --exclude='.*' foo rr
+--exclude=c1 foo c1 c2
+--include='*2' foo c1 c2
+-r --include='*.c' --exclude='a*' foo rr
+-r --exclude='a*' --include='*.c' foo rr
+-r foo rr/s/l
+-d skip foo rr
+-d recurse foo rr
+-rh foo rr
+-rn -C1 foo rr c1
+-R foo loop
+-r foo loop/a/up
+-rn foo rr c1 loop
+ab b1
+-c ab b1
+-n ab b1
+-a ab b1
+-I ab b1
+-o ab b1
+-v ab b1
+-l ab b1
+-L zz b1
+-A1 ab b1 c1
+-ab ab b1
+foo c1 -n
+-- -n c1
+-5n bar c1
+-1 -2n bar c1
+-12 bar c1
+-nr
+-E 'a{1' c1
+-E 'x|*foo' c1
+'\d' c1
+'\(' c1
+-E 'foo(bar' c1
+'[a' c1
+-F 'foo␤bar' c1
+'foo␤bar' c1
+-E '(f)oo\1|b' c1
+'\(o\)\1' c1
+-o '\(o\)\1' c1
+-w 'o*' c1
+-wo 'fo*' c1
+-xo 'fo*' c1
+-xF 'foo' c1
+-wF 'foo' c1
+-wi 'FOO' c1
+-P 'fo+(?=_)' c1
+-oP 'f\Ko+' c1
+-oP '\bfoo\b' c1
+-P '(' c1
+-P 'a**' c1
+-nP '^\s*$' c1
+-oP '(?<=foo)-\w+' c1
+-oP '(?i)FOO(?!-)' c1
+-c '' c1
+-c '' /dev/null
+-n '' c1
+-c '^' c1
+-c '$' c1
+--help=1
+-NUM x
+--exclude-from=pats foo c1
+-Pz '^b' c1
+-Pzc 'c$' c1
+-Pzo 'bar\nb' c1
+-Pzo '.+' c1
+-EG foo c1
+-m0 -L foo c1
+-e 'a\(' -e '[b' c1
+-cv -f /dev/null c1
+-L -f /dev/null c1
+-c '\w\+ ' c1
+-o '[[:alpha:]]*_x' c1
+-o '\<f' c1
+-o 'o\>' c1
+-on '\bf\w*' c1
+-c 'o\b' c1
+-c '\Bo' c1
+-w -e zz -e foo_ c1
+-wo 'foo\|foo_x' c1
+-E '^(foo|zz) ?(bar)?$' c1
+-cE '^$|^a' c1
+-c -e a -e '' c1

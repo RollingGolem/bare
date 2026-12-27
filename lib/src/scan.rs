@@ -1,0 +1,385 @@
+// Finds the lines of a text that a regular expression matches, without looking at lines one by one.
+// First a vector search for short byte sequences that every match must contain, 32 positions at a time. Then, on the
+// lines it turns up, or on everything if no sequence is rare enough, a DFA over bytes that runs across line ends.
+use crate::prelude::*;
+use crate::locale::{self as loc, decode, Coll};
+use crate::regex::{El, Mat, Mode, Node, Regex, Sub, A, I, INF};
+use crate::rt::{memchr, memrchr};
+use alloc::collections::BTreeMap;
+use core::arch::x86_64::*;
+
+/// Readable bytes that must follow a text.
+pub const PAD: usize = 64;
+
+// ---- what every match contains ----
+#[derive(Clone, Copy)]
+struct Bytes([u64; 4]);
+impl Bytes {
+    fn of(b: &[u8]) -> Self { let mut s = Bytes([0; 4]); for &b in b { s.0[b as usize / 64] |= 1 << (b % 64); } s }
+    #[inline]
+    fn has(&self, b: u8) -> bool { self.0[b as usize / 64] >> (b % 64) & 1 != 0 }
+    /// How many of a million bytes of source code and prose belong to it.
+    fn weight(&self) -> u64 { (0..=255).filter(|&b| self.has(b)).map(|b| { let r = RARE[b as usize] as u64; ((1 << 20) >> (r / 10)) * (20 - r % 10) / 20 }).sum::<u64>().min(1 << 20) }
+}
+/// -10 log2 of each byte's frequency, one row per 16.
+#[rustfmt::skip]
+static RARE: [u8; 256] = [
+    95, 108, 109, 109, 108, 110, 109, 109, 105, 92, 53, 110, 109, 109, 109, 109,
+    105, 108, 109, 109, 108, 110, 110, 109, 108, 109, 108, 110, 109, 110, 109, 109,
+    25, 100, 77, 84, 107, 105, 92, 78, 68, 68, 77, 102, 67, 80, 70, 77,
+    82, 84, 88, 90, 92, 98, 97, 103, 99, 102, 71, 78, 81, 79, 78, 106,
+    103, 78, 89, 78, 82, 75, 85, 79, 93, 78, 105, 98, 75, 86, 80, 80,
+    79, 77, 78, 76, 75, 90, 92, 94, 98, 98, 105, 96, 97, 96, 109, 60,
+    102, 50, 71, 58, 57, 41, 62, 67, 67, 48, 96, 82, 55, 63, 49, 50,
+    61, 92, 49, 51, 45, 60, 73, 79, 78, 72, 90, 90, 103, 90, 107, 109,
+    100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    109, 109, 83, 86, 109, 108, 109, 109, 108, 108, 93, 102, 98, 108, 110, 109,
+    100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    108, 104, 80, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    100, 109, 109, 109, 108, 109, 109, 109, 108, 109, 109, 109, 108, 109, 109, 109,
+];
+type Seq = Vec<Bytes>;
+/// Every match contains one of these; true if containing it is matching.
+#[derive(Clone)]
+pub(crate) struct Need { seqs: Vec<(Seq, bool)> }
+struct Finder<'a> { mats: &'a [Mat], o: Mode, sure: bool, /** Ignoring case brought in a non-ASCII s, i or k. */ odd: bool }
+const MANY: usize = 64;
+/// The best three-byte window of a sequence, and how many positions in a million would match it.
+fn window(s: &Seq) -> (usize, u64) {
+    let w: Vec<u64> = s.iter().map(|b| b.weight()).collect();
+    (0..=s.len().saturating_sub(3)).map(|i| (i, w[i..].iter().take(3).fold(1 << 20, |p, w| p * w >> 20))).min_by_key(|x| x.1).unwrap()
+}
+type Seqs = Option<Vec<Seq>>;
+fn cost(v: &[Seq]) -> u64 { v.iter().map(|s| window(s).1.max(1)).sum() }
+fn better(a: Seqs, b: Seqs) -> Seqs { match (a, b) { (Some(a), Some(b)) => Some(if cost(&b) < cost(&a) { b } else { a }), (a, b) => a.or(b) } }
+impl Finder<'_> {
+    /// The bytes of one character, if few enough to be worth looking for.
+    fn mat(&mut self, m: &Mat) -> Option<Seq> {
+        match m {
+            Mat::Ch(c) if *c < 128 => {
+                let c = *c as u8;
+                if !self.o.icase { return Some(vec![Bytes::of(&[c])]); }
+                self.odd |= self.o.utf8 && matches!(c, b'S' | b'I');
+                Some(vec![Bytes::of(&[c, c.to_ascii_lowercase()])])
+            }
+            Mat::Ch(c) if !self.o.utf8 || (0xDC80..0xDD00).contains(c) => Some(vec![Bytes::of(&[*c as u8])]),
+            Mat::Ch(c) if !self.o.icase => { let mut b = vec![]; loc::push_utf8(&mut b, *c); Some(b.iter().map(|&b| Bytes::of(&[b])).collect()) }
+            Mat::Set(s) if !s.neg && s.ascii != 0 => {
+                for e in &s.els {
+                    match e {
+                        El::R(a, b) if self.o.coll == Coll::Code && *b < 128 => { if self.o.icase && self.o.utf8 && s.ascii & (1 << b'S' | 1 << b'I') != 0 { self.odd = true; } let _ = a; }
+                        El::R(0x17F | 0x212A, 0x17F | 0x212A) if self.o.coll == Coll::Code => self.odd = true,
+                        // Elsewhere only single characters are certain not to bring others along.
+                        El::R(a, b) if a == b && (0..128).any(|c| loc::rank(c, self.o.coll) == Some(*a)) => if self.o.icase && s.ascii & (1 << b'S' | 1 << b'I') != 0 { self.odd = true; },
+                        El::Class(k) if *k == loc::DIGIT => {}
+                        _ => return None,
+                    }
+                }
+                Some(vec![Bytes([s.ascii as u64, (s.ascii >> 64) as u64, 0, 0])])
+            }
+            _ => None,
+        }
+    }
+    /// All the sequences a part can be, if few, and otherwise the best ones it must contain.
+    fn walk(&mut self, n: &Node) -> (Seqs, Seqs) {
+        match n {
+            Node::Mat(k) => { let m = self.mats; (self.mat(&m[*k as usize]).map(|s| vec![s]), None) }
+            Node::Empty => (Some(vec![vec![]]), None),
+            Node::At(_) | Node::Keep | Node::Sub(Sub::Ahead(_) | Sub::Behind(..), _) => { self.sure = false; (Some(vec![vec![]]), None) }
+            Node::Sub(_, a) => { self.sure = false; self.walk(a) }
+            Node::Group(_, a) => self.walk(a),
+            Node::Back(_) => (None, None),
+            Node::Cat(v) => self.cat(&v.iter().collect::<Vec<_>>()),
+            Node::Rep(a, lo, hi, _) if lo == hi && *lo <= 16 => self.cat(&vec![&**a; *lo as usize]),
+            Node::Rep(a, 0, 1, _) => (self.walk(a).0.filter(|x| x.len() < 8).map(|mut x| { x.push(vec![]); x }), None),
+            Node::Rep(_, 0, ..) => (None, None),
+            Node::Rep(..) => self.cat(&[n]),
+            Node::Alt(v) => {
+                let (mut all, mut whole) = (vec![], true);
+                for n in v {
+                    let (x, m) = self.walk(n);
+                    whole &= x.is_some();
+                    match x.or(m) { Some(x) if all.len() + x.len() <= MANY => all.extend(x), _ => return (None, None) }
+                }
+                if whole { (Some(all), None) } else { (None, Some(all)) }
+            }
+        }
+    }
+    fn cat(&mut self, v: &[&Node]) -> (Seqs, Seqs) {
+        let (mut cur, mut must, mut whole): (Vec<Seq>, Seqs, bool) = (vec![vec![]], None, true);
+        for n in v {
+            // What a repeat matches varies, but it begins and ends with one pass.
+            let (a, varies) = match n { Node::Rep(a, 1..=INF, hi, _) if *hi == INF || *hi > 16 || matches!(n, Node::Rep(_, lo, hi, _) if lo != hi) => (&**a, true), n => (*n, false) };
+            let (x, m) = self.walk(a);
+            must = better(must, m);
+            let Some(x) = x else { must = better(must, Some(core::mem::replace(&mut cur, vec![vec![]]))); whole = false; continue };
+            if cur.len() * x.len() > MANY { must = better(must, Some(core::mem::replace(&mut cur, vec![vec![]]))); whole = false; }
+            cur = cur.iter().flat_map(|p| x.iter().map(move |q| [&p[..], &q[..]].concat())).collect();
+            if varies { must = better(must, Some(core::mem::replace(&mut cur, x))); whole = false; }
+        }
+        if whole { (Some(cur), must) } else { (None, better(must, Some(cur))) }
+    }
+}
+pub(crate) fn need(n: &Node, mats: &[Mat], o: Mode) -> Option<Need> {
+    let mut f = Finder { mats, o, sure: true, odd: false };
+    let (whole, must) = f.walk(n);
+    f.sure &= whole.is_some();
+    let seqs = whole.or(must)?;
+    if seqs.iter().any(|s| s.is_empty()) || !f.sure && cost(&seqs) > (1 << 20) / 24 { return None; }
+    let mut seqs: Vec<(Seq, bool)> = seqs.into_iter().map(|s| (s, f.sure)).collect();
+    if f.odd { for s in [&b"\xC5\xBF"[..], b"\xC4\xB1", b"\xE2\x84\xAA"] { seqs.push((s.iter().map(|&b| Bytes::of(&[b])).collect(), false)); } }
+    Some(Need { seqs })
+}
+
+// ---- searching for the sequences ----
+/// Eight groups of sequences, each known by up to three neighbouring bytes, by half-bytes: a position is a candidate for
+/// a group if all of its halves occur in the group.
+#[derive(Clone)]
+struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], groups: [Vec<(Seq, usize, bool)>; 8] }
+impl Vectors {
+    fn new(n: Need, eol: u8) -> Self {
+        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], groups: Default::default() };
+        let k = n.seqs.len();
+        for (i, (mut s, sure)) in n.seqs.into_iter().enumerate() {
+            for b in &mut s { b.0[eol as usize / 64] &= !(1 << (eol % 64)); }
+            let (off, g) = (window(&s).0, if k <= 8 { i } else { i * 8 / k });
+            for p in 0..3 {
+                for b in 0..=255u8 { if s.get(off + p).map_or(true, |x| x.has(b)) { v.lo[p][b as usize & 15] |= 1 << g; v.hi[p][b as usize >> 4] |= 1 << g; } }
+            }
+            v.groups[g].push((s, off, sure));
+        }
+        v
+    }
+    /// The first candidate in s[from..to] and its groups.
+    #[target_feature(enable = "avx2")]
+    unsafe fn next(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> {
+        let t = |x: &[u8; 16]| _mm256_broadcastsi128_si256(_mm_loadu_si128(x.as_ptr() as *const __m128i));
+        let (l0, l1, l2, h0, h1, h2) = (t(&self.lo[0]), t(&self.lo[1]), t(&self.lo[2]), t(&self.hi[0]), t(&self.hi[1]), t(&self.hi[2]));
+        let f = _mm256_set1_epi8(15);
+        let look = |i: usize| {
+            let at = |k: usize, l, h| { let x = _mm256_loadu_si256(s.add(i + k) as *const __m256i); _mm256_and_si256(_mm256_shuffle_epi8(l, _mm256_and_si256(x, f)), _mm256_shuffle_epi8(h, _mm256_and_si256(_mm256_srli_epi16(x, 4), f))) };
+            _mm256_and_si256(_mm256_and_si256(at(0, l0, h0), at(1, l1, h1)), at(2, l2, h2))
+        };
+        let mut i = from;
+        while i < to {
+            let a = look(i);
+            if _mm256_testz_si256(a, a) != 0 { i += 32; continue; }
+            let m = !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, _mm256_setzero_si256())) as u32);
+            let k = m.trailing_zeros() as usize;
+            if i + k >= to { return None; }
+            let mut b = [0u8; 32];
+            _mm256_storeu_si256(b.as_mut_ptr() as *mut __m256i, a);
+            return Some((i + k, b[k]));
+        }
+        None
+    }
+    /// Whether one of the groups' sequences really is around position i, and whether that is a match.
+    fn check(&self, s: &[u8], i: usize, mut g: u8) -> Option<bool> {
+        let mut any = None;
+        while g != 0 {
+            for (q, off, sure) in &self.groups[g.trailing_zeros() as usize] {
+                if i >= *off && i - off + q.len() <= s.len() && q.iter().zip(&s[i - off..]).all(|(x, b)| x.has(*b)) { if *sure { return Some(true); } any = Some(false); }
+            }
+            g &= g - 1;
+        }
+        any
+    }
+}
+fn has_avx2() -> bool {
+    unsafe {
+        let (a, b) = (__cpuid(1).ecx, __cpuid_count(7, 0).ebx);
+        if a >> 27 & 1 == 0 || b >> 5 & 1 == 0 { return false; }
+        let lo: u32;
+        core::arch::asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") _, options(nomem, nostack));
+        lo & 6 == 6
+    }
+}
+
+// ---- the DFA ----
+const NEW: u32 = u32::MAX;
+const HIT: u32 = u32::MAX - 1;
+/// Nothing more can match on this line.
+const LOST: u32 = u32::MAX - 2;
+/// Instructions that wait for the next character, whether the line starts here or a word character came before, and the start of an unfinished one.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct State { pcs: Vec<u32>, start: bool, word: bool, part: ([u8; 3], u8) }
+#[derive(Clone)]
+pub struct Scan {
+    pub re: Regex, eol: u8, vec: Option<Vectors>, /** Bytes read by the DFA and in all, while vec narrows things down. */ work: (usize, usize),
+    class: [u8; 256], byte: Vec<u8>, trans: Vec<u32>, states: Vec<State>, index: BTreeMap<State, u32>, held: usize,
+    words: bool, anchored: bool, /** Every line matches. */ all: bool, /** Hits need the real engine. */ confirm: bool,
+}
+impl Scan {
+    pub fn new(mut re: Regex, eol: u8) -> Scan {
+        let vec = re.need.take().filter(|_| has_avx2()).map(|n| Vectors::new(n, eol));
+        let words = re.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol)));
+        let confirm = re.p.iter().any(|i| matches!(i, I::Back(_) | I::Sub(..)));
+        let mut class = [0; 256];
+        let mut byte = vec![eol];
+        // ASCII bytes that no part of the pattern tells apart share a class.
+        let mut kinds: Vec<(u16, bool)> = vec![(0, false)];
+        for b in 0..=255u8 {
+            if b == eol { continue; }
+            let kind = if b < 128 { (re.ascii[b as usize], words && re.is_word(b as u32)) } else if re.o.utf8 { (u16::MAX, false) } else { (re.classify(b as u32), false) };
+            let k = if kind.0 == u16::MAX { None } else { (1..kinds.len()).find(|&k| kinds[k] == kind) };
+            class[b as usize] = k.unwrap_or_else(|| { kinds.push(kind); byte.push(b); byte.len() - 1 }) as u8;
+        }
+        let mut s = Scan { re, eol, vec, work: (0, 0), class, byte, trans: vec![], states: vec![], index: BTreeMap::new(), held: 0, words, anchored: false, all: false, confirm };
+        let mut v = vec![];
+        s.anchored = [false, true].iter().all(|&w| { s.re.bump(); !s.close(0, (false, w), None, &mut v) && v.is_empty() });
+        s.reset();
+        s
+    }
+    fn reset(&mut self) {
+        self.trans.clear(); self.states.clear(); self.index.clear(); self.held = 0;
+        let mut pcs = vec![];
+        self.re.bump();
+        self.all = self.close(0, (true, false), None, &mut pcs);
+        pcs.sort_unstable();
+        self.add(State { pcs, start: true, word: false, part: ([0; 3], 0) });
+    }
+    fn add(&mut self, s: State) -> u32 {
+        let k = self.trans.len() as u32;
+        self.held += s.pcs.len() * 8 + self.byte.len() * 4 + 128;
+        self.trans.resize(self.trans.len() + self.byte.len(), NEW);
+        self.states.push(s.clone());
+        self.index.insert(s, k);
+        k
+    }
+    /// Adds what's reachable from pc without a character. Assertions about the next one wait, unless it's known, as
+    /// (line end, word character). True if that is a match.
+    fn close(&mut self, pc: u32, before: (bool, bool), next: Option<(bool, bool)>, out: &mut Vec<u32>) -> bool {
+        let mut st = vec![pc];
+        while let Some(pc) = st.pop() {
+            if self.re.mark[pc as usize] == self.re.gen { continue; }
+            self.re.mark[pc as usize] = self.re.gen;
+            match self.re.p[pc as usize] {
+                I::Mat(_) => out.push(pc),
+                // Could be anything, so it's a repeat of any character.
+                I::Back(_) => { out.push(pc); st.push(pc + 1); }
+                I::Split(a, b) => { st.push(b); st.push(a); }
+                I::Jmp(a) | I::Sub(Sub::Ahead(_) | Sub::Behind(..), a) => st.push(a),
+                I::Match => return true,
+                I::At(A::Bol) => if before.0 { st.push(pc + 1) },
+                I::At(A::Wl) => if !before.1 { st.push(pc + 1) },
+                I::At(a) => match next {
+                    None => if !(a == A::Ws && before.1 || a == A::We && !before.1) { out.push(pc) },
+                    Some((end, w)) => if match a { A::Eol => end, A::Wb => before.1 != w, A::Nwb => before.1 == w, A::Ws => !before.1 && w, A::We => before.1 && !w, _ => !w } { st.push(pc + 1) },
+                },
+                _ => st.push(pc + 1),
+            }
+        }
+        false
+    }
+    /// Settles what waited for the next character. None if that is a match.
+    fn settle(&mut self, s: &State, next: (bool, bool)) -> Option<Vec<u32>> {
+        let mut v = vec![];
+        self.re.bump();
+        for &pc in &s.pcs { if let I::At(_) = self.re.p[pc as usize] { if self.close(pc, (s.start, s.word), Some(next), &mut v) { return None; } } else { v.push(pc); } }
+        Some(v)
+    }
+    fn step(&mut self, s: &State, c: u32) -> Option<State> {
+        let word = self.words && self.re.is_word(c);
+        let v = self.settle(s, (false, word))?;
+        let mut pcs = vec![];
+        self.re.bump();
+        for pc in v {
+            let next = match self.re.p[pc as usize] { I::Mat(m) => if self.re.hits(m as usize, c) { pc + 1 } else { continue }, _ => pc };
+            if self.close(next, (false, word), None, &mut pcs) { return None; }
+        }
+        // A match can start here too.
+        if self.close(0, (false, word), None, &mut pcs) { return None; }
+        pcs.sort_unstable();
+        Some(State { pcs, start: false, word, part: ([0; 3], 0) })
+    }
+    /// The state after one more byte.
+    fn feed(&mut self, s: &State, b: u8) -> u32 {
+        let mut s = s.clone();
+        let mut q = s.part.0[..s.part.1 as usize].to_vec();
+        q.push(b);
+        s.part = ([0; 3], 0);
+        while !q.is_empty() {
+            if q[0] == self.eol { return if self.settle(&s, (true, false)).is_none() { HIT } else { 0 }; }
+            let want = match q[0] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
+            if self.re.o.utf8 && q.len() < want && q[1..].iter().all(|b| b & 0xC0 == 0x80) {
+                s.part.1 = q.len() as u8;
+                s.part.0[..q.len()].copy_from_slice(&q);
+                break;
+            }
+            let (c, n) = decode(&q, 0, self.re.o.utf8);
+            match self.step(&s, c) { Some(t) => s = t, None => return HIT }
+            q.drain(..n);
+        }
+        if self.anchored && s.pcs.is_empty() && s.part.1 == 0 { return LOST; }
+        if let Some(&k) = self.index.get(&s) { return k; }
+        if self.held > 8 << 20 { self.reset(); }
+        self.add(s)
+    }
+    #[cold]
+    #[inline(never)]
+    fn learn(&mut self, from: u32, class: u8) -> u32 {
+        let s = self.states[from as usize / self.byte.len()].clone();
+        let to = self.feed(&s, self.byte[class as usize]);
+        // Not after a reset.
+        if self.states.get(from as usize / self.byte.len()) == Some(&s) { self.trans[from as usize + class as usize] = to; }
+        to
+    }
+    /// Where the first match in s[from..] becomes certain: at the latest at the end of its line.
+    fn dfa(&mut self, s: &[u8], from: usize) -> Option<usize> {
+        let mut i = from;
+        let mut q = 0u32;
+        'all: while i < s.len() {
+            let (tr, cl) = (self.trans.as_ptr(), &self.class);
+            let mut t;
+            unsafe {
+                let step = |q: u32, i: usize| *tr.add(q as usize + cl[*s.get_unchecked(i) as usize] as usize);
+                loop {
+                    if i + 4 <= s.len() {
+                        t = step(q, i); if t >= LOST { break; }
+                        let u = step(t, i + 1); if u >= LOST { q = t; t = u; i += 1; break; }
+                        let v = step(u, i + 2); if v >= LOST { q = u; t = v; i += 2; break; }
+                        t = step(v, i + 3); if t >= LOST { q = v; i += 3; break; }
+                        q = t; i += 4;
+                    } else {
+                        if i == s.len() { break 'all; }
+                        t = step(q, i); if t >= LOST { break; }
+                        q = t; i += 1;
+                    }
+                }
+            }
+            if t == NEW { t = self.learn(q, self.class[s[i] as usize]); }
+            match t { HIT => return Some(i), LOST => { i += memchr(&s[i..], self.eol)?; q = 0; } t => q = t }
+            i += 1;
+        }
+        None
+    }
+    /// The first matching line of s[from..], as its start and its end. `from` starts a line, s ends with a line end, and PAD
+    /// more bytes are readable.
+    pub fn find(&mut self, s: &[u8], mut from: usize) -> Option<(usize, usize)> {
+        let mut i = from;
+        while i < s.len() {
+            if self.all {} else if let Some(v) = &self.vec {
+                let (k, g) = unsafe { v.next(s.as_ptr(), i, s.len()) }?;
+                let Some(sure) = v.check(&s[from..], k - from, g) else { i = k + 1; continue };
+                i = k;
+                if !sure {
+                    let (a, b) = self.line(s, from, i);
+                    self.work = (self.work.0 + b - a + 32, self.work.1 + b - from);
+                    // The sequences are too common to save anything.
+                    if self.work.0 > 1 << 16 && self.work.0 > self.work.1 / 4 * 3 { self.vec = None; }
+                    if self.dfa(&s[..b + 1], a).is_none() { from = b + 1; i = from; continue; }
+                }
+            } else { i = self.dfa(s, i)?; }
+            let (a, b) = self.line(s, from, i);
+            if !self.confirm || self.re.find(&s[a..b], 0).is_some() { return Some((a, b)); }
+            from = b + 1;
+            i = from;
+        }
+        None
+    }
+    #[inline]
+    fn line(&self, s: &[u8], from: usize, i: usize) -> (usize, usize) { (memrchr(&s[from..i], self.eol).map_or(from, |k| from + k + 1), memchr(&s[i..], self.eol).map_or(s.len(), |k| i + k)) }
+}

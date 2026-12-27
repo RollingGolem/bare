@@ -8,10 +8,13 @@ pub mod locale;
 pub mod net;
 pub mod num;
 pub mod pattern;
+mod perl;
 pub mod regex;
 pub mod rt;
+pub mod scan;
 pub mod sys;
 mod tables;
+pub mod thread;
 pub mod time;
 
 /// What std's prelude would provide.
