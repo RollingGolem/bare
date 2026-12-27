@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Times bin/grep against others. bench.py TREE [name=path ...]
-TREE is a folder of source code. A name of rg or bgrep means ripgrep's options; gnu is /usr/bin/grep."""
+TREE is a folder of source code. A name of rg or bgrep means ripgrep's options; gnu is found as in compare.py."""
 import os, random, resource, shutil, statistics, subprocess, sys, tempfile, time
 H = os.path.dirname(os.path.abspath(__file__)); TREE = os.path.abspath(sys.argv[1])
 W = tempfile.mkdtemp(prefix='bench-', dir=os.environ.get('XDG_RUNTIME_DIR'))
 # A fresh copy each: how a program was last written to disk changes how fast it starts.
 T = {}
-for n, p in [('ours', H + '/../../bin/grep'), ('gnu', '/usr/bin/grep')] + [a.split('=', 1) for a in sys.argv[2:]]:
+for n, p in [('ours', H + '/../../bin/grep'), ('gnu', next(p for p in (os.path.expanduser('~/.local/share/bare/gnu/usr/bin/grep'), '/usr/bin/grep') if os.path.exists(p)))] + [a.split('=', 1) for a in sys.argv[2:]]:
     T[n] = f'{W}/{n}'; shutil.copy(p, T[n])
 random.seed(1); words = 'error warning render shader frame texture buffer vulkan terrain mesh tile Blood fn let struct return while config parse json TODO main'.split(); pick = random.choice
 def line(i): return f"2026-12-{i % 28 + 1:02d} 12:{i % 60:02d} [{pick(['INFO', 'WARN', 'ERROR', 'DEBUG'])}] src/{pick(words)}/{pick(words)}.rs:{i % 997}: " + ' '.join(pick(words) for _ in range(9))

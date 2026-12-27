@@ -51,6 +51,8 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None };
     let mut rules = Rules::default();
     let (mut syn, mut whole, mut keys, mut files): (Option<Syn>, Whole, Option<Vec<u8>>, Vec<&'static [u8]>) = (None, Whole::No, None, vec![]);
+    // Its older names say which patterns they mean.
+    match name().rsplit(|&c| c == b'/').next() { Some(b"egrep") => syn = Some(Syn::Ere), Some(b"fgrep") => syn = Some(Syn::Fixed), _ => {} }
     let (mut recurse, mut follow, mut skip_dirs, mut color, mut around) = (false, false, false, false, None::<usize>);
     let (mut i, mut only_files, posix) = (1, false, rt::getenv(b"POSIXLY_CORRECT").is_some());
     // Where in keys the patterns of each -e or -f start, and the file.

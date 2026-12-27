@@ -11,6 +11,8 @@ These are everyday tools written again, as small and fast as the hardware allows
 
 `./build.sh` puts them in `bin/`. It needs Rust, and nothing else.
 
+They go by the names of the tools they replace, because those are the names that people, scripts and AI agents use. On Fedora, `./package.sh grep install` swaps the system's grep for ours, and `sudo dnf swap --allowerasing bare-grep grep` swaps it back. [agents.sh](agents.sh) does the same inside Claude Code, which brings its own grep.
+
 ## grep
 
 Median milliseconds on a busy Ryzen 7 7800X3D. The folder has 8,372 files, 819 MB.

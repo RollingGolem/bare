@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compares bin/grep with the system's GNU grep: output, messages and exit status.
+"""Compares bin/grep with GNU grep ($GNU, or a copy that package.sh kept, or the system's): output, messages and exit status.
 compare.py                  cases.txt and 4000 random searches
 compare.py random N [SEED]  random searches only
 compare.py calls FILE       real calls: a JSON list of argument lists, or of [argument list, count]; files are replaced by a corpus
 SHOW=N prints that many differences."""
 import collections, glob, json, os, random, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-H = os.path.dirname(os.path.abspath(__file__)); OURS = os.environ.get('GREP', H + '/../../bin/grep'); GNU = '/usr/bin/grep'
+H = os.path.dirname(os.path.abspath(__file__)); OURS = os.environ.get('GREP', H + '/../../bin/grep'); GNU = os.environ.get('GNU') or next(p for p in (os.path.expanduser('~/.local/share/bare/gnu/usr/bin/grep'), '/usr/bin/grep') if os.path.exists(p))
 W = tempfile.mkdtemp(prefix='grep-'); SHOW = int(os.environ.get('SHOW', 15))
 def put(n, b): os.makedirs(os.path.dirname(f'{W}/{n}'), exist_ok=True); open(f'{W}/{n}', 'wb').write(b if isinstance(b, bytes) else b.encode())
 def run(b, a, inp, loc):
