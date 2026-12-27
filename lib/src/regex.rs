@@ -17,7 +17,7 @@ pub(crate) enum Node { Empty, Mat(u32), Cat(Vec<Node>), Alt(Vec<Node>), Group(u3
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sub { Atomic, Ahead(bool), Behind(bool, u32, u32) }
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum A { Bol, Eol, Wb, Nwb, Ws, We, /** no word character before */ Wl, /** none after */ Wr }
+pub(crate) enum A { Bol, Eol, /** of the text, whatever lines it has */ Start, End, Wb, Nwb, Ws, We, /** no word character before */ Wl, /** none after */ Wr }
 #[derive(Clone, Copy)]
 pub(crate) enum I { Mat(u32), Split(u32, u32), Jmp(u32), Save(u32), At(A), Back(u32), Open(u32), Close(u32, u32, u32), /** with where it ends */ Sub(Sub, u32), Fence, Match }
 pub(crate) const INF: u32 = u32::MAX;
@@ -29,21 +29,23 @@ impl Mode {
     fn up(self, c: u32) -> u32 { if self.icase && (c < 128 || self.utf8) { loc::upper(c) } else { c } }
 }
 
-/// Posix is glibc's ERE, as bash uses it. Ere and Bre are GNU grep's.
+/// Posix is glibc's ERE, as bash uses it. Sed is the same but for a stray `)`. Ere and Bre are GNU grep's.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Syn { Posix, Ere, Bre, Fixed, Perl }
+pub enum Syn { Posix, Sed, Ere, Bre, Fixed, Perl }
 /// What a match must span.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Whole { No, Word, Line }
 
 pub(crate) struct Parser<'a> { pub s: &'a [u8], pub i: usize, pub o: Mode, pub syn: Syn, pub mats: Vec<Mat>, pub ngroup: u32, base: u32, done: u128, pub depth: u32, pub names: Vec<(&'a [u8], u32)>, pub icase: bool, /** highest group referred to */ pub far: u32, warn: Vec<String> }
 pub(crate) type R<T> = Result<T, &'static str>;
+const REPEAT: &str = "Invalid preceding regular expression";
 const BRACKET: &str = "Unmatched [, [^, [:, [., or [=";
 impl<'a> Parser<'a> {
     fn new(s: &'a [u8], o: Mode, syn: Syn) -> Self { Parser { s, i: 0, o, syn, mats: vec![], ngroup: 0, base: 0, done: 0, depth: 0, names: vec![], icase: o.icase, far: 0, warn: vec![] } }
     pub fn peek(&self) -> Option<u8> { self.s.get(self.i).copied() }
     pub fn at(&self, t: &[u8]) -> bool { self.s[self.i..].starts_with(t) }
     fn up(&self, c: u32) -> u32 { self.o.up(c) }
+    fn posix(&self) -> bool { matches!(self.syn, Syn::Posix | Syn::Sed) }
     pub fn mat(&mut self, m: Mat) -> Node {
         let k = self.mats.iter().position(|x| *x == m).unwrap_or_else(|| { self.mats.push(m); self.mats.len() - 1 });
         Node::Mat(k as u32)
@@ -72,14 +74,14 @@ impl<'a> Parser<'a> {
         Ok(if v.len() == 1 { v.pop().unwrap() } else { Node::Alt(v) })
     }
     fn bar(&self) -> bool { self.at(if self.syn == Syn::Bre { b"\\|" } else { b"|" }) }
-    fn closes(&self) -> bool { if self.syn == Syn::Bre { self.at(b"\\)") } else { self.depth > 0 && self.at(b")") } }
+    fn closes(&self) -> bool { if self.syn == Syn::Bre { self.at(b"\\)") } else { (self.depth > 0 || self.syn == Syn::Sed) && self.at(b")") } }
     fn cat(&mut self) -> R<Node> {
         let mut v = vec![];
         while self.i < self.s.len() && !self.bar() && !self.closes() {
             let start = v.iter().all(|n| matches!(n, Node::At(_)));
             let a = if self.syn == Syn::Ere && start && self.repeat()?.is_some() { Node::Empty } else { self.atom(start, v.is_empty())? };
             let at = matches!(a, Node::At(_));
-            if self.syn == Syn::Posix && at { if matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{')) { return Err(""); } v.push(a); continue; }
+            if self.posix() && at { if matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{')) { return Err(REPEAT); } v.push(a); continue; }
             if self.syn == Syn::Ere && start && (at || matches!(a, Node::Empty)) && self.repeat()?.is_some() {
                 self.warn.push(format!("{} at start of expression", match self.s[self.i] { b'{' => "{...}", b'+' => "+", b'?' => "?", _ => "*" }));
             }
@@ -104,7 +106,7 @@ impl<'a> Parser<'a> {
     fn atom(&mut self, start: bool, first: bool) -> R<Node> {
         let (c, bre) = (self.s[self.i], self.syn == Syn::Bre);
         match c {
-            b'*' | b'+' | b'?' | b'{' if self.syn == Syn::Posix => Err(""),
+            b'*' | b'+' | b'?' | b'{' if self.posix() => Err(REPEAT),
             b'^' if !bre || first => { self.i += 1; Ok(Node::At(A::Bol)) }
             b'$' if !bre || self.i + 1 == self.s.len() || self.s[self.i + 1..].starts_with(b"\\)") || self.s[self.i + 1..].starts_with(b"\\|") => { self.i += 1; Ok(Node::At(A::Eol)) }
             b'.' => { self.i += 1; Ok(self.mat(Mat::Any)) }
@@ -117,10 +119,10 @@ impl<'a> Parser<'a> {
                 let cls = |k: &[u8], neg| { let mut e = vec![El::Class(loc::class(k).unwrap())]; if k == b"alnum" { let r = loc::rank(b'_' as u32, self.o.coll).unwrap(); e.push(El::R(r, r)); } (e, neg) };
                 let (els, neg) = match c {
                     b'1'..=b'9' => { let n = c - b'0'; if self.done >> n & 1 == 0 { return Err("Invalid back reference"); } self.i += 1; return Ok(Node::Back(self.base + n as u32)); }
-                    b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => { self.i += 1; return Ok(Node::At(match c { b'b' => A::Wb, b'B' => A::Nwb, b'<' => A::Ws, b'>' => A::We, b'`' => A::Bol, _ => A::Eol })); }
+                    b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => { self.i += 1; return Ok(Node::At(match c { b'b' => A::Wb, b'B' => A::Nwb, b'<' => A::Ws, b'>' => A::We, b'`' => A::Start, _ => A::End })); }
                     b'w' => cls(b"alnum", false), b'W' => cls(b"alnum", true), b's' => cls(b"space", false), b'S' => cls(b"space", true),
                     _ => {
-                        if self.syn != Syn::Posix && !b"$*.[\\]^|}".contains(&c) && !(if bre { !start && b"+?{".contains(&c) } else { b"()+?{".contains(&c) }) {
+                        if !self.posix() && !b"$*.[\\]^|}".contains(&c) && !(if bre { !start && b"+?{".contains(&c) } else { b"()+?{".contains(&c) }) {
                             let n = decode(self.s, self.i, self.o.utf8).1;
                             self.warn.push(match c { 0..=31 | 127 => "stray \\ before unprintable character".into(), b' ' => "stray \\ before white space".into(), _ => format!("stray \\ before {}", String::from_utf8_lossy(&self.s[self.i..self.i + n])) });
                         }
@@ -162,7 +164,7 @@ impl<'a> Parser<'a> {
                 if lo > 32767 || hi != INF && hi > 32767 { return Err("Regular expression too big"); }
                 Ok(Some((lo, hi, i + 1 + bre as usize)))
             }
-            _ => match self.syn { Syn::Posix => Err(""), Syn::Bre => Err(if i >= self.s.len() { "Unmatched \\{" } else { "Invalid content of \\{\\}" }), _ => Ok(None) },
+            _ => match self.syn { Syn::Posix | Syn::Sed => Err(if i >= self.s.len() { "Unmatched \\{" } else { "Invalid content of \\{\\}" }), Syn::Bre => Err(if i >= self.s.len() { "Unmatched \\{" } else { "Invalid content of \\{\\}" }), _ => Ok(None) },
         }
     }
     fn reps(&mut self, mut a: Node) -> R<Node> {
@@ -191,7 +193,7 @@ impl<'a> Parser<'a> {
     }
     fn bracket(&mut self) -> R<Node> {
         const RANGE: &str = "Invalid range end";
-        if self.syn != Syn::Posix {
+        if !self.posix() {
             if matches!(&self.s[self.i..], b"" | b"^") { return Err("Invalid regular expression"); }
             if self.at(b":") { if let Some(n) = self.s[self.i..].iter().position(|&c| c == b']') { if n > 2 && self.s[self.i + n - 1] == b':' { return Err("character class syntax is [[:space:]], not [:space:]"); } } }
         }
@@ -328,7 +330,7 @@ struct State { pcs: Box<[u32]>, acc: bool, end: bool }
 struct Dfa { states: Vec<State>, trans: Vec<u32>, width: usize, index: alloc::collections::BTreeMap<(Box<[u32]>, bool, bool), u32>, start: [u32; 2], held: usize, flushes: u32 }
 #[derive(Clone)]
 pub struct Regex {
-    pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool,
+    pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool, /** ^ and $ also match at the text's inner line ends. */ multi: bool,
     pub warn: Vec<String>, pub(crate) need: Option<crate::scan::Need>,
     pub(crate) ascii: [u16; 128], sigs: Vec<Box<[u64]>>, cache: Vec<(u32, u16)>, d: Dfa, pub(crate) mark: Vec<u32>, pub(crate) gen: u32, seen: Vec<u64>, stack: Vec<J>, sig: Vec<u64>,
 }
@@ -377,10 +379,10 @@ impl Regex {
     fn make(n: &Node, x: Parser) -> R<Regex> {
         let mut g = Gen { p: vec![], slots: 0 };
         g.gen(n).and_then(|_| g.put(I::Match)).map_err(|_| "Regular expression too big")?;
-        let word = g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol)));
+        let word = g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let back = g.p.iter().any(|i| matches!(i, I::Back(_)));
         let mark = vec![0; g.p.len()];
-        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: x.syn == Syn::Perl, warn: x.warn, need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![],
+        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: x.syn == Syn::Perl, multi: false, warn: x.warn, need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![],
             d: Dfa { states: vec![], trans: vec![], width: 0, index: Default::default(), start: [NONE; 2], held: 0, flushes: 0 } };
         r.classify_ascii();
         r.d.width = (r.sigs.len() + 8).next_power_of_two();
@@ -450,8 +452,8 @@ impl Regex {
                 I::Split(a, b) => { st.push(b); st.push(a); }
                 I::Jmp(a) => st.push(a),
                 I::Match => acc = true,
-                I::At(A::Bol) => if bol { st.push(pc + 1) },
-                I::At(A::Eol) => if eol { st.push(pc + 1) },
+                I::At(A::Bol | A::Start) => if bol { st.push(pc + 1) },
+                I::At(A::Eol | A::End) => if eol { st.push(pc + 1) },
                 I::At(_) | I::Back(_) => {}
                 I::Save(_) | I::Open(_) | I::Close(..) | I::Sub(..) | I::Fence => st.push(pc + 1),
             }
@@ -539,7 +541,7 @@ impl Regex {
         let word = |c: u32| self.is_word(c);
         let prev = || { if i == 0 { return false; } let mut k = i - 1; if self.o.utf8 { while k > 0 && i - k < 4 && s[k] & 0xC0 == 0x80 { k -= 1; } if k + decode(s, k, true).1 != i { k = i - 1; } } word(decode(s, k, self.o.utf8).0) };
         let next = || i < s.len() && word(decode(s, i, self.o.utf8).0);
-        match a { A::Bol => i == 0, A::Eol => i == s.len(), A::Wl => !prev(), A::Wr => !next(), A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
+        match a { A::Start => i == 0, A::End => i == s.len(), A::Bol => i == 0 || self.multi && s[i - 1] == b'\n', A::Eol => i == s.len() || self.multi && s[i] == b'\n', A::Wl => !prev(), A::Wr => !next(), A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
     }
     /// Thread simulation: linear in the text however the pattern behaves. Threads stay ordered by start.
     fn sim(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
@@ -675,15 +677,21 @@ impl Regex {
             from += decode(s, from, self.o.utf8).1;
         }
     }
+    /// Lets ^ and $ match at the lines within a text.
+    pub fn lines(&mut self) { self.multi = true; self.word = true; self.need = None; }
+    /// The text it matches, if that's all it matches.
+    pub fn plain(&self) -> Option<Vec<u8>> { self.need.as_ref().and_then(|n| n.plain()) }
     /// Start and end of the first match at or after `from`.
     pub fn find(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
         if self.back || self.perl { return self.slow(s, from).map(|m| (m.0, m.1)); }
         if self.word { return self.sim(s, from); }
         match self.dfa(s, from) { Ok(r) => r, Err(from) => { self.d.flushes = 0; self.sim(s, from) } }
     }
-    pub fn exec(&mut self, s: &[u8]) -> Option<Caps> {
-        let (a, e, caps) = if self.back || self.perl { self.slow(s, 0)? } else {
-            let (a, e) = self.find(s, 0)?;
+    pub fn exec(&mut self, s: &[u8]) -> Option<Caps> { self.exec_at(s, 0) }
+    /// The first match at or after `from`, and its groups.
+    pub fn exec_at(&mut self, s: &[u8], from: usize) -> Option<Caps> {
+        let (a, e, caps) = if self.back || self.perl { self.slow(s, from)? } else {
+            let (a, e) = self.find(s, from)?;
             if self.ngroup == 0 { return Some(vec![Some((a, e))]); }
             self.seen.clear();
             self.seen.resize(((e - a + 1) * self.p.len()).div_ceil(64), 0);

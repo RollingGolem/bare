@@ -16,6 +16,7 @@ dependencies = [
  "bare",
  "files",
  "grep",
+ "sed",
 ]
 
 [[package]]
@@ -31,6 +32,13 @@ dependencies = [
 
 [[package]]
 name = "grep"
+version = "0.1.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "sed"
 version = "0.1.0"
 dependencies = [
  "bare",

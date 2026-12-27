@@ -1,5 +1,5 @@
 [workspace]
-members = ["lib", "sh", "grep", "files", "all"]
+members = ["lib", "sh", "grep", "files", "sed", "all"]
 resolver = "2"
 
 [profile.release]

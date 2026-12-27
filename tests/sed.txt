@@ -1,0 +1,262 @@
+sed 's/a/b' t
+sed 's/a/b/x' t
+sed 'k' t
+sed '' t
+sed '' t nonl t
+sed '' nonl
+sed -n '' t
+sed 'p p' t
+sed '1,p' t
+sed '{p' t
+sed 'p}' t
+sed 'a' t
+sed 'a\' t
+sed '1a hi' t
+sed '1a\  hi' t
+sed -e '1a\' -e '  hi' t
+sed '1i\foo\nbar' t
+sed '1a hi\n\there\\' t
+sed '$a end' nonl
+sed '$a end' t
+sed '2c X' t
+sed '2,3c X' t
+sed '2,3!c X' t
+sed '$!{2,3c X' -e '}' t
+sed 'y/abc/xy/' t
+sed 'y/one/ENO/' t
+sed 'y/é一/ex/;y/a/ß/' utf
+sed 'y,/\,o,|x0,' t
+sed 'b nolabel' t
+sed ':' t
+sed ':a;s/^\(x*\)o/\1x/;ta' t
+sed ': a b;ba' t
+sed -e ':a' -e '$!{N;ba' -e '}' -e 's/\n/+/g' t
+sed ':a;N;$!ba;s/\n/,/g' t
+sed 's/\(o\)/\2/' t
+sed -E 's/a**/x/' t
+sed -E 's/*a/x/' t
+sed -E 's/a{1/x/' t
+sed -E 's/)/x/' t
+sed -E 's/(/x/' t
+sed 's/[a/x/' t
+sed 's/o*/x/g' t
+sed 's/o*/x/2' t
+sed 's/x*/-/g' t
+sed 's/o/X/2g' t
+sed 's/e/E/2' t
+sed 's/e/E/2;s/E/e/3' t
+sed 's/\w\+/\u&/;s/e$/\U&z\Ez/' t
+sed -E 's/(\w)(\w*)/\U\1\L\2/g' t utf
+sed -E 's/(\w+) +(\w+)/\2 \u\1/' t
+sed 's/x/\x26/;s/o/[\x26]/' t
+sed 's/o\x5en/!/' t
+sed 's,o\,n,!,' t
+sed 's|o\|n|!|g' t
+sed 's/o\|n/!/g' t
+sed -E 's/o|n/!/g' t
+sed '0,/o/d' t
+sed '1,/o/d' t
+sed '0,/o/s//X/' t
+sed '2,1p' t
+sed '2,+1d' t
+sed '1,~4d' t
+sed '2,~4d' t
+sed '0~2d' t
+sed '1~2d' t
+sed '2~3p' t
+sed '0p' t
+sed '2,/x/{=;d}' t
+sed '/two/,/four/d' t
+sed '/two/,/four/!d' t
+sed -n '/two/,/four/p' t
+sed -n '/two/,/four/{//!p}' t
+sed -n '/three/,2p' t
+sed -n '/o/,+1p' t
+sed n t
+sed 'n;d' t
+sed '$!N;P;D' t
+sed '$!N;s/\n/ /' t
+sed N t
+sed 'N;N;s/\n/+/g' t
+sed -n '$p' t
+sed -n '$=' t
+sed -n '$=' t t
+sed -s -n '$=' t t
+sed -n '$p' t nonl
+sed '$d' t
+sed '$d' nonl
+sed '$!d' t nonl
+sed '$s/$/!/' t
+sed -n l bin
+sed -n l utf
+sed -n 'l 20' t
+sed -l 5 -n l t
+sed '1~0p' t
+sed 'p;p' nofile t
+sed . t
+sed p dir t
+sed -n '/one/,/three/p;/four/Q5' t
+sed 'q5' t
+sed 2q t
+sed '2q;s/o/0/' t
+sed Q3 t
+sed '$q7' t
+sed --expr=p t
+sed '1d;2d' t
+sed '1!G;h;$!d' t
+sed 'G' t
+sed -n 'H;${x;s/\n/,/g;p}' t
+sed 'x;p;x' t
+sed 's/o/\n/' t
+sed '/o/I,3s//X/' t
+sed '//p' t
+sed 's/n/&/w /dev/stdout' t
+sed 'r nofile' t
+sed '1r nonl' t
+sed 'r nonl' t
+sed '$r nonl' nonl
+sed 'R nonl' t
+sed '1R t' t
+sed 's/[/]/x/' t
+sed 's/[\n]/x/;N;s/[\n]/-/' t
+sed 's/[]]/x/;s/[^]o]/y/' t
+sed 'e echo hi' t
+sed '1s/.*/echo hey/e' t
+sed '1e' nonl
+sed F t
+sed z t
+sed '1v 9.0' t
+sed 'v 4.2' t
+sed -z 's/\n/,/g' t
+sed -z 's/^b/X/;s/a$/Y/' zero
+sed '2{p;p' -e '}' t
+sed '1d;}' t
+sed 's/a/b/ ; p # c' t
+sed '#n' t
+sed '#n
+1p' t
+sed '#no
+1p' t
+sed '5!s/o/0/' t
+sed '1,3{/two/!d}' t
+sed 's/o/x/gp' t
+sed 's/a/b/pp' t
+sed 's/a/b/gg' t
+sed 's/a/b/0' t
+sed 'w' t
+sed '\,o,d' t
+sed '/o/,/e/!d' t
+sed 'dp' t
+sed 's/\t/x/;s/$/\t|/' t
+sed 's/a\|b/X/;s/^t\|e$/Y/g' t
+sed 's/o$/x/M;N;s/^t/T/Mg' t
+sed 'N;s/^/>/Mg;s/$/</Mg' t
+sed 'N;s/\`o/Q/M;s/e'"\\\\'"'/Z/M' t
+sed 's/.*/"&"/' t utf nonl
+sed 's/^[ \t]*//;s/[ \t]*$//' t
+sed 's/\s\+/ /g' t
+sed 's/\bs/S/g' t
+sed 's/\(.*\)i\(.*\)/\2-\1/' t
+sed -E 's/^(.)(.*)$/\2\1/' t utf
+sed -E 's/(.)\1/<\1\1>/' t
+sed -n '/^$/=' t
+sed '/^$/d' t
+sed '/^$/N;/\n$/D' t
+sed '/^\s*$/d;s/#.*//' t
+sed 's/É/e/I' utf
+sed 's/[[:upper:]]/u/g' utf
+sed 's/./x/3' utf
+sed -n '1,3p;5p' t
+sed -n '3,5p' num
+sed -n '29990,$p' num
+sed -n '100p;200p;300,302p' num
+sed -n '20000,+3p' num
+sed '5,29995d' num
+sed '100,$d' num | tail -2
+sed -n '0~10000p' num
+sed 's/7/seven/;s/9/nine/' num | cksum
+sed '/7/d;/8/s/1/one/' num | cksum
+sed -n '/123/p;$=' num
+sed '/^1/!s/0/zero/g' num | cksum
+sed 's/1$/&!/;500q' num | tail -2
+cat num | sed -n '5p;$p'
+cat num | sed 3q
+(sed 1q; echo --; cat) < t
+(sed -n 2p; echo --; cat) < t
+(sed -n 2q; cat) < t
+(sed -u 1q; echo --; cat) < t
+cat t | (sed -u 1q; echo --; cat)
+sed -n '$!{h;d};H;x;p' t
+sed p - < t
+sed = t
+sed -n '/x/{s//y/g;p;p}' t
+sed 's/a/x/;t;s/b/y/' num nonl | cksum
+sed 's/o/0/;T;s/n/N/' t
+sed '/two/a after' t
+sed '/two/i before' t
+sed '/two/c\
+changed\
+twice' t
+sed '/t/{a X
+i Y
+}' t
+sed 'a\' -e 'x' t
+sed '1!{$!d}' t
+sed --posix 's/a/b/' t
+sed --sandbox 'w x' t
+sed --zz t
+sed -n
+sed --version | wc -l
+sed -f nofile t
+sed -f t t
+printf 's/o/0/\n# c\n2d\n' | sed -f - t
+printf '#!/bin/sed -f\n1d\n' > /dev/null; sed 1d t
+sed 's/o/0/' < t
+sed 's/one/1/;s/two/2/;s/three/3/' t
+sed 's/a/b/w' t
+sed 'l;d' long | cksum
+sed 's/x/y/g' long | cksum
+sed 's/x\{100\}/y/g' long | cksum
+sed y/a/b/g t
+sed '1,3s/e/E/;3,5s/$/./' t
+sed 's/\(a\|o\)n/<\1>/' t
+sed 's/o/&\&\\&/' t
+sed 's/\./x/' t
+sed 's/a/\//' t nonl
+sed 's:a:/:' nonl
+sed 's/\(a\)\(b\)*/[\2]/' nonl
+sed '2!{s/a/A/}' nonl
+sed '/a/bx;s/$/ no/;:x' nonl
+sed '/a/bx;s/$/ no/;: x' nonl
+sed -e 'bend' -e 's/a/A/' -e ':end' nonl
+sed 'b;s/a/A/' nonl
+sed '/b/{s/b/B/;b};s/$/./' nonl
+sed '$!{$!N};s/\n/ /' t
+sed 's/e/E/g;s/E\(.\)/e\1/2' t
+sed > /dev/full p t
+!sed -i 's/o/0/' t
+!sed -i 's/o/0/' t nonl nofile empty
+!sed -i.bak 's/o/0/' t
+!sed -ibak_* 's/o/0/' t
+!sed -i 1d dir
+!sed -i '1i top' t nonl
+!sed -i '$a end' nonl
+!sed -i 2q num
+!sed -n -i p t
+!sed -i -n '2p' t nonl
+!sed -i '$=' t nonl
+!sed -i 's/a/A/' dir/good
+!sed -i --follow-symlinks 's/a/A/' dir/good
+!sed -i s/x/y/ dir/run.sh; stat -c %a dir/run.sh
+!sed -s 'w out' t nonl; cat out
+!sed -n 's/o/0/w out' t; cat out
+!sed -n '/o/w a
+/e/w b' t; cat a b
+!sed 'W out' t; cat out
+!sed -i 's/$/\r/' t
+!sed -i 's/x/x/w /dev/stdout' t
+!sed -E -i 's/(o)/[\1]/g' t dir/a.c
+!sed -i '/two/d;/four/d' t
+!sed -i e t
+!sed --in-place=.o 1d t
+!sed -zi 's/\n/ /g' t

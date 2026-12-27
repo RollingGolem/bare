@@ -45,6 +45,9 @@ type Seq = Vec<Bytes>;
 /// Every match contains one of these; true if containing it is matching.
 #[derive(Clone)]
 pub(crate) struct Need { seqs: Vec<(Seq, bool)> }
+impl Need {
+    pub fn plain(&self) -> Option<Vec<u8>> { let [(s, true)] = &self.seqs[..] else { return None }; s.iter().map(|b| { let mut m = (0..=255u8).filter(|c| b.has(*c)); let c = m.next()?; if m.next().is_some() { None } else { Some(c) } }).collect() }
+}
 struct Finder<'a> { mats: &'a [Mat], o: Mode, sure: bool, /** Ignoring case brought in a non-ASCII s, i or k. */ odd: bool }
 const MANY: usize = 64;
 /// The best three-byte window of a sequence, and how many positions in a million would match it.
@@ -259,7 +262,7 @@ pub struct Scan {
 impl Scan {
     pub fn new(mut re: Regex, eol: u8) -> Scan {
         let vec = re.need.take().filter(|_| has_avx2()).map(|n| Vectors::new(n, eol));
-        let words = re.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol)));
+        let words = re.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let confirm = re.p.iter().any(|i| matches!(i, I::Back(_) | I::Sub(..)));
         let mut class = [0; 256];
         let mut byte = vec![eol];
@@ -307,11 +310,11 @@ impl Scan {
                 I::Split(a, b) => { st.push(b); st.push(a); }
                 I::Jmp(a) | I::Sub(Sub::Ahead(_) | Sub::Behind(..), a) => st.push(a),
                 I::Match => return true,
-                I::At(A::Bol) => if before.0 { st.push(pc + 1) },
+                I::At(A::Bol | A::Start) => if before.0 { st.push(pc + 1) },
                 I::At(A::Wl) => if !before.1 { st.push(pc + 1) },
                 I::At(a) => match next {
                     None => if !(a == A::Ws && before.1 || a == A::We && !before.1) { out.push(pc) },
-                    Some((end, w)) => if match a { A::Eol => end, A::Wb => before.1 != w, A::Nwb => before.1 == w, A::Ws => !before.1 && w, A::We => before.1 && !w, _ => !w } { st.push(pc + 1) },
+                    Some((end, w)) => if match a { A::Eol | A::End => end, A::Wb => before.1 != w, A::Nwb => before.1 == w, A::Ws => !before.1 && w, A::We => before.1 && !w, _ => !w } { st.push(pc + 1) },
                 },
                 _ => st.push(pc + 1),
             }
