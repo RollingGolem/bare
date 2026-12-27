@@ -43,29 +43,13 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 if at < to { fail(&mut f, &[&prefix(name), b": input file is output file"]); close(fd); continue; }
             }
         }
-        let r = if plain { copy(fd, &mut buf, i, out) } else { loop { match buf.fill(fd, SIZE) { Ok([]) => break Ok(()), Ok(b) => { f.text(b); f.wait(fd); } Err(e) => break Err(e) } } };
+        let r = if plain { copy(fd, &mut buf, u64::MAX) } else { loop { match buf.fill(fd, SIZE) { Ok([]) => break Ok(()), Ok(b) => { f.text(b); f.wait(fd); } Err(e) => break Err(e) } } };
         if let Err(e) = r { fail(&mut f, &[&prefix(name), b": ", &sys::strerr(e)]); }
         close(fd);
     }
     if f.cr { f.out.put(b"\r"); }
     f.out.flush();
     st
-}
-/// Lets the kernel copy where it can without the data being seen to change later, as page sharing would.
-fn copy(fd: i32, b: &mut Buf, i: Option<sys::Stat>, o: Option<sys::Stat>) -> Result<(), i32> {
-    let kind = |s: Option<sys::Stat>| s.map_or(0, |s| s.mode & sys::S_IFMT);
-    let (from, to) = (kind(i), kind(o));
-    if to == sys::S_IFREG && from == sys::S_IFREG || from == sys::S_IFIFO && to == sys::S_IFIFO {
-        let mut any = false;
-        loop {
-            // copy_file_range, or splice from pipe to pipe
-            let r = unsafe { if to == sys::S_IFREG { rt::call(326, fd as usize, 0, 1, 0, 1 << 30, 0) } else { rt::call(275, fd as usize, 0, 1, 0, 1 << 20, 0) } };
-            // Nothing at all may also mean that this kind of file can't be copied so.
-            if r <= 0 { if r == 0 && any { return Ok(()); } break; }
-            any = true;
-        }
-    }
-    loop { let t = b.fill(fd, SIZE)?; if t.is_empty() { return Ok(()); } cli::write(t); }
 }
 struct Format { s: Show, out: Out, line: u64, start: bool, blank: u32, /** A \r is waiting to see whether \n follows. */ cr: bool }
 impl Format {
@@ -103,15 +87,32 @@ impl Format {
     }
     fn plain(&mut self, l: &[u8]) {
         if !self.s.all && !self.s.tabs { return self.out.put(l); }
-        let mut from = 0;
-        for (i, &c) in l.iter().enumerate() {
-            if c == b'\t' && !self.s.tabs || c != b'\t' && (!self.s.all || (32..127).contains(&c)) { continue; }
-            self.out.put(&l[from..i]);
-            from = i + 1;
-            let (c, high) = if c >= 128 { (c - 128, true) } else { (c, false) };
-            if high { self.out.put(b"M-"); }
-            match c { 127 => self.out.put(b"^?"), 0..=31 => self.out.put(&[b'^', c + 64]), _ => self.out.put(&[c]) }
+        for l in l.chunks(4096) {
+            // No byte becomes more than four.
+            self.out.buf.reserve(l.len() * 4);
+            unsafe {
+                let base = self.out.buf.as_mut_ptr();
+                let mut p = base.add(self.out.buf.len());
+                let mut i = 0;
+                while i < l.len() {
+                    // Eight plain bytes at once.
+                    if i + 8 <= l.len() {
+                        const ONE: u64 = 0x0101010101010101;
+                        let x = (l.as_ptr().add(i) as *const u64).read_unaligned();
+                        if (x | x.wrapping_add(ONE) | !x.wrapping_add(ONE * 0x60)) & ONE << 7 == 0 { (p as *mut u64).write_unaligned(x); p = p.add(8); i += 8; continue; }
+                    }
+                    let c = l[i];
+                    i += 1;
+                    let mut add = |b: u8| { *p = b; p = p.add(1); };
+                    if (32..127).contains(&c) || c == b'\t' && !self.s.tabs || c != b'\t' && !self.s.all { add(c); continue; }
+                    let low = c & 127;
+                    if c >= 128 { add(b'M'); add(b'-'); }
+                    if low == 127 { add(b'^'); add(b'?'); } else if low < 32 { add(b'^'); add(low + 64); } else { add(low); }
+                }
+                let n = p.offset_from(base) as usize;
+                self.out.buf.set_len(n);
+            }
+            self.out.put(b"");
         }
-        self.out.put(&l[from..]);
     }
 }

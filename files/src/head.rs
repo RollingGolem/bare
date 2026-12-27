@@ -48,17 +48,13 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     for f in files {
         let fd = match open(f) { Ok(fd) => fd, Err(e) => { cli::say(&[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(e)]); st = 1; continue; } };
         if heads { header(f, &mut first); }
-        let r = if but { all_but(fd, n, bytes, eol) } else if bytes { first_bytes(fd, n, &mut buf) } else { first_lines(fd, n, eol, &mut buf) };
+        let r = if but { all_but(fd, n, bytes, eol) } else if bytes { copy(fd, &mut buf, n) } else { first_lines(fd, n, eol, &mut buf) };
         if let Err(e) = r { cli::say(&[b"error reading ", &named(if f == b"-" { b"standard input" } else { f }), b": ", &sys::strerr(e)]); st = 1; }
         close(fd);
     }
     st
 }
 pub(crate) fn header(f: &[u8], first: &mut bool) { cli::write(&[if core::mem::take(first) { &b""[..] } else { b"\n" }, b"==> ", if f == b"-" { b"standard input" } else { f }, b" <==\n"].concat()); }
-fn first_bytes(fd: i32, mut n: u64, b: &mut Buf) -> Result<(), i32> {
-    while n > 0 { let t = b.fill(fd, n.min(SIZE as u64) as usize)?; if t.is_empty() { break; } cli::write(t); n -= t.len() as u64; }
-    Ok(())
-}
 fn first_lines(fd: i32, mut n: u64, eol: u8, b: &mut Buf) -> Result<(), i32> {
     // Few lines rarely need much, and what isn't read costs nothing.
     let mut size = 8 << 10;
@@ -78,14 +74,14 @@ fn first_lines(fd: i32, mut n: u64, eol: u8, b: &mut Buf) -> Result<(), i32> {
 }
 /// Everything but the last n: holds back only that much.
 fn all_but(fd: i32, n: u64, bytes: bool, eol: u8) -> Result<(), i32> {
-    if n == 0 { let mut b = Buf::new(SIZE); return first_bytes(fd, u64::MAX, &mut b); }
+    if n == 0 { let mut b = Buf::new(SIZE); return copy(fd, &mut b, u64::MAX); }
     let start = unsafe { sys::lseek(fd, 0, 1) };
     // Of a file, the end is found first.
     if let Some(s) = sys::do_fstat(fd) { if start >= 0 && s.mode & sys::S_IFMT == sys::S_IFREG && s.size > start {
         let end = if bytes { (s.size as u64).saturating_sub(n).max(start as u64) } else { crate::tail::lines_from_end(fd, start as u64, s.size as u64, n, eol)?.unwrap_or(start as u64) };
         unsafe { sys::lseek(fd, start, 0) };
         let mut b = Buf::new(SIZE);
-        return first_bytes(fd, end - start as u64, &mut b);
+        return copy(fd, &mut b, end - start as u64);
     } }
     let (mut held, mut lines): (Vec<u8>, u64) = (Vec::with_capacity(SIZE), 0);
     loop {

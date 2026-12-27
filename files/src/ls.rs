@@ -1,5 +1,5 @@
 use crate::*;
-use bare::{cli::{Long, Options, Out}, locale as loc, time};
+use bare::{cli::{Long, Options, Out}, locale as loc, thread, time};
 use core::cmp::Ordering;
 
 const HELP: &[u8] = b"Usage: ls [OPTION]... [FILE]...
@@ -68,7 +68,13 @@ fn word<T: Copy>(a: &[u8], opt: &[u8], words: &[(&str, T)], same: impl Fn(T, T) 
 fn usage2() -> ! { usage(2) }
 
 // ---- entries ----
-struct Entry { name: Vec<u8>, st: sys::Stat, known: bool, /** S_IFMT bits, from the folder if nothing else. */ kind: u32, ino: u64, birth: (i64, i64), link: Option<Vec<u8>>, /** The mode of what a link leads to. */ to: Option<u32>, acl: u8, context: Vec<u8>, head: u128, width: usize, quoted: Vec<u8>, given: bool }
+/// The names last as long as the listing. `quoted` is empty if it's the same as the name.
+struct Entry { name: &'static [u8], st: Info, known: bool, given: bool, /** Where links lead and all is unknown until looked at. */ error: i32, acl: u8, /** S_IFMT bits, from the folder if nothing else. */ kind: u32, /** The mode of what a link leads to. */ to: Option<u32>, ino: u64, more: Option<Box<More>>, quoted: Box<[u8]>, head: u128 }
+#[derive(Default)]
+struct More { link: Option<Vec<u8>>, link_error: i32, context: Vec<u8> }
+/// The part of stat that matters, with the one time that is asked for.
+#[derive(Clone, Copy, Default)]
+struct Info { mode: u32, uid: u32, gid: u32, ns: i32, nlink: u64, rdev: u64, size: i64, blocks: i64, time: i64 }
 struct Names { users: Vec<(u32, Vec<u8>)>, groups: Vec<(u32, Vec<u8>)>, text: Option<Vec<u8>> }
 impl Names {
     fn user(&mut self, id: u32, numeric: bool) -> &[u8] {
@@ -189,6 +195,55 @@ fn human(n: u64, u: Unit) -> Vec<u8> {
     v.into_bytes()
 }
 
+impl Opts {
+    /// Finds out about a file; e.error if it isn't there.
+    fn look(&self, e: &mut Entry, dir: i32, path: &[u8]) {
+        let p = sys::cstr(path);
+        let follow = self.deref == 3 || e.given && self.deref >= 1;
+        let mut s = unsafe { core::mem::zeroed::<sys::Stat>() };
+        let mut why = 0;
+        let mut get = |s: &mut sys::Stat, nofollow: usize| { why = -unsafe { rt::call(262, dir as usize, p.as_ptr() as usize, s as *mut _ as usize, nofollow, 0, 0) } as i32; why == 0 }; // newfstatat
+        let ok = if !follow { get(&mut s, 0x100) } else if !e.given { get(&mut s, 0) } else if get(&mut s, 0) {
+            // Without -H and -L, a link given by name is only followed to a folder.
+            self.deref > 1 || s.mode & sys::S_IFMT == sys::S_IFDIR || get(&mut s, 0x100)
+        } else { self.deref == 1 && get(&mut s, 0x100) };
+        if !ok { e.error = why; return; }
+        let (time, ns) = match self.time {
+            1 => (s.atime, s.atimensec), 2 => (s.ctime, s.ctimensec), 0 => (s.mtime, s.mtimensec),
+            _ => { let mut x = [0u64; 32]; if unsafe { rt::call(332, dir as usize, p.as_ptr() as usize, if follow { 0 } else { 0x100 }, 0x800, x.as_mut_ptr() as usize, 0) } == 0 && x[0] as u32 & 0x800 != 0 { (x[10] as i64, x[11] as u32 as i64) } else { (-1, -1) } } // statx, BTIME
+        };
+        e.st = Info { mode: s.mode, uid: s.uid, gid: s.gid, ns: ns as i32, nlink: s.nlink, rdev: s.rdev, size: s.size, blocks: s.blocks, time };
+        (e.known, e.kind, e.ino) = (true, s.mode & sys::S_IFMT, s.ino);
+    }
+    /// What only the output needs: where links lead and security. `full` is the path from here.
+    fn more(&self, e: &mut Entry, dir: i32, path: &[u8], folder: &[u8]) {
+        let long = self.format == Format::Long;
+        if e.kind == 0o120000 && (e.known || !long) && (long || self.mark > 1 || self.first || self.colors.is_some()) {
+            let p = sys::cstr(path);
+            if long {
+                let mut b = [0u8; 4096];
+                let n = unsafe { rt::call(267, dir as usize, p.as_ptr() as usize, b.as_mut_ptr() as usize, 4096, 0, 0) }; // readlinkat
+                let m = e.more.get_or_insert_default();
+                if n >= 0 { m.link = Some(b[..n as usize].to_vec()); } else { m.link_error = -n as i32; }
+            }
+            if self.mark > 1 || self.first || self.colors.as_ref().map_or(false, |c| c.follows()) { let mut s = unsafe { core::mem::zeroed::<sys::Stat>() }; if unsafe { rt::call(262, dir as usize, p.as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0) } == 0 { e.to = Some(s.mode); } }
+        }
+        if long && !e.known { e.acl = b'?'; }
+        if (long || self.context) && e.known {
+            // Attributes go by path only.
+            let full = sys::cstr(&if folder.is_empty() { path.to_vec() } else { join(folder, path) });
+            let mut b = [0u8; 1024];
+            let (list, get) = if self.deref == 3 { (194, 191) } else { (195, 192) }; // (l)listxattr, (l)getxattr
+            let n = unsafe { rt::call(list, full.as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0, 0) };
+            let has = |a: &[u8]| n > 0 && b[..n as usize].split(|c| *c == 0).any(|x| x == a);
+            if has(b"system.posix_acl_access") || has(b"system.posix_acl_default") { e.acl = b'+'; } else if has(b"security.selinux") { e.acl = b'.'; }
+            if self.context {
+                let n = unsafe { rt::call(get, full.as_ptr() as usize, b"security.selinux\0".as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0) };
+                e.more.get_or_insert_default().context = if n > 0 { let t = &b[..n as usize]; t.strip_suffix(b"\0").unwrap_or(t).to_vec() } else { b"?".to_vec() };
+            }
+        }
+    }
+}
 impl Ls {
     fn put(&mut self, s: &[u8]) { self.sent += s.len(); self.out.put(s); }
     fn at(&self) -> usize { self.sent }
@@ -198,59 +253,20 @@ impl Ls {
         let (mut list, mut dirs) = (vec![], vec![]);
         let alone = files.len() == 1;
         for f in files {
-            let mut e = Entry::new(f.to_vec());
+            let mut e = Entry::new(f);
             e.given = true;
-            if !self.look(&mut e, -100, f, true) { self.fail(2, &[b"cannot access ", &named(f), b": ", &sys::strerr(sys::errno())]); continue; }
-            if e.kind == sys::S_IFDIR && !self.o.dir { dirs.push(e); } else { self.more(&mut e, -100, f); list.push(e); }
+            self.o.look(&mut e, -100, f);
+            if e.error != 0 { self.fail(2, &[b"cannot access ", &named(f), b": ", &sys::strerr(e.error)]); continue; }
+            if e.kind == sys::S_IFDIR && !self.o.dir { dirs.push(e); } else { self.o.more(&mut e, -100, f, b""); self.link_error(&e, f); list.push(e); }
         }
         let any = !list.is_empty();
         if any { self.sort(&mut list); self.print(&mut list, &dirs); }
         self.sort(&mut dirs);
         let heads = self.o.recurse || !alone || any;
         let mut first = !any;
-        for d in dirs { self.folder(&d.name, heads, &mut first, true); }
+        for d in dirs { self.folder(d.name, heads, &mut first, true); }
     }
-    /// Finds out about a file as much as the options need. False if it isn't there.
-    fn look(&mut self, e: &mut Entry, dir: i32, path: &[u8], given: bool) -> bool {
-        let p = sys::cstr(path);
-        let follow = self.o.deref == 3 || given && self.o.deref >= 1;
-        let mut s = unsafe { core::mem::zeroed::<sys::Stat>() };
-        let get = |s: &mut sys::Stat, nofollow: usize| unsafe { rt::ret(rt::call(262, dir as usize, p.as_ptr() as usize, s as *mut _ as usize, nofollow, 0, 0)) == 0 }; // newfstatat
-        let ok = if !follow { get(&mut s, 0x100) } else if !given { get(&mut s, 0) } else if get(&mut s, 0) {
-            // Without -H and -L, a link given by name is only followed to a folder.
-            self.o.deref > 1 || s.mode & sys::S_IFMT == sys::S_IFDIR || get(&mut s, 0x100)
-        } else { self.o.deref == 1 && get(&mut s, 0x100) };
-        if !ok { return false; }
-        e.st = s;
-        (e.known, e.kind, e.ino) = (true, s.mode & sys::S_IFMT, s.ino);
-        if self.o.time == 3 { let mut x = [0u64; 32]; if unsafe { rt::call(332, dir as usize, p.as_ptr() as usize, if follow { 0 } else { 0x100 }, 0x800, x.as_mut_ptr() as usize, 0) } == 0 && x[0] as u32 & 0x800 != 0 { e.birth = (x[10] as i64, x[11] as u32 as i64); } else { e.birth = (-1, -1); } } // statx, BTIME
-        true
-    }
-    /// What only the output needs: where links lead and security.
-    fn more(&mut self, e: &mut Entry, dir: i32, path: &[u8]) {
-        let long = self.o.format == Format::Long;
-        if e.kind == 0o120000 && (e.known || !long) && (long || self.o.mark > 1 || self.o.first || self.o.colors.is_some()) {
-            let p = sys::cstr(path);
-            let mut b: Vec<u8> = Vec::with_capacity(4096);
-            let n = unsafe { rt::ret(rt::call(267, dir as usize, p.as_ptr() as usize, b.as_mut_ptr() as usize, 4096, 0, 0)) }; // readlinkat
-            if n >= 0 { unsafe { b.set_len(n as usize) }; if long { e.link = Some(b); } } else if long { self.fail(if e.given { 2 } else { 1 }, &[b"cannot read symbolic link ", &named(path), b": ", &sys::strerr(sys::errno())]); }
-            if self.o.mark > 1 || self.o.first || self.o.colors.as_ref().map_or(false, |c| c.follows()) { let mut s = unsafe { core::mem::zeroed::<sys::Stat>() }; if unsafe { rt::call(262, dir as usize, p.as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0) } == 0 { e.to = Some(s.mode); } }
-        }
-        if long && !e.known { e.acl = b'?'; }
-        if (long || self.o.context) && e.known {
-            // Attributes go by path only.
-            let full = if dir == -100 { sys::cstr(path) } else { [format!("/proc/self/fd/{}/", dir).as_bytes(), path, b"\0"].concat() };
-            let mut b = [0u8; 1024];
-            let (list, get) = if self.o.deref == 3 { (194, 191) } else { (195, 192) }; // (l)listxattr, (l)getxattr
-            let n = unsafe { rt::call(list, full.as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0, 0) };
-            let has = |a: &[u8]| n > 0 && b[..n as usize].split(|c| *c == 0).any(|x| x == a);
-            if has(b"system.posix_acl_access") || has(b"system.posix_acl_default") { e.acl = b'+'; } else if has(b"security.selinux") { e.acl = b'.'; }
-            if self.o.context {
-                let n = unsafe { rt::call(get, full.as_ptr() as usize, b"security.selinux\0".as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0) };
-                e.context = if n > 0 { let t = &b[..n as usize]; t.strip_suffix(b"\0").unwrap_or(t).to_vec() } else { b"?".to_vec() };
-            }
-        }
-    }
+    fn link_error(&mut self, e: &Entry, path: &[u8]) { if let Some(m) = &e.more { if m.link_error != 0 { self.fail(if e.given { 2 } else { 1 }, &[b"cannot read symbolic link ", &named(path), b": ", &sys::strerr(m.link_error)]); } } }
     fn folder(&mut self, path: &[u8], heads: bool, first: &mut bool, given: bool) {
         let bad = if given { 2 } else { 1 };
         let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
@@ -272,21 +288,29 @@ impl Ls {
         *first = false;
         self.here = path.to_vec();
         let raw = match sys::list(fd) { Ok(l) => l, Err((l, e)) => { self.fail(bad, &[b"reading directory ", &named(path), b": ", &sys::strerr(e)]); l } };
-        let (mut list, stats) = (Vec::with_capacity(raw.len() / 32), self.stats());
-        let mut blocks = 0;
-        for (ino, t, n) in sys::entries(&raw) {
+        // Everything that refers to it is gone before it is.
+        let names: &'static [u8] = unsafe { &*(&raw[..] as *const [u8]) };
+        let (mut list, stats) = (Vec::with_capacity(raw.len() / 40), self.stats());
+        let o = &self.o;
+        for (ino, t, n) in sys::entries(names) {
             let n = &n[..n.len() - 1];
-            if n[0] == b'.' && (self.o.all == 0 || self.o.all == 1 && (n == b"." || n == b"..")) { continue; }
-            if self.o.ignore.iter().any(|p| p.matches(n) && (n[0] != b'.' || p.dot())) || self.o.all == 0 && self.o.hide.iter().any(|p| p.matches(n)) { continue; }
-            let mut e = Entry::new(n.to_vec());
+            if n[0] == b'.' && (o.all == 0 || o.all == 1 && (n == b"." || n == b"..")) { continue; }
+            if o.ignore.iter().any(|p| p.matches(n) && (n[0] != b'.' || p.dot())) || o.all == 0 && o.hide.iter().any(|p| p.matches(n)) { continue; }
+            let mut e = Entry::new(n);
             (e.ino, e.kind) = (ino, (t as u32) << 12);
-            // The folder says enough about most, unless colour depends on more.
-            let need = stats || t == 0 || self.o.inode && self.o.deref == 3 || (self.o.mark == 3 || self.o.colors.is_some()) && t == 8 || self.o.colors.is_some() && t == 4;
-            if need && !self.look(&mut e, fd, n, false) {
-                 let why = sys::strerr(sys::errno()); let full = join(path, n); self.fail(1, &[b"cannot access ", &named(&full), b": ", &why]); }
-            self.more(&mut e, fd, n);
-            blocks += e.st.blocks as u64;
             list.push(e);
+        }
+        thread::each(&mut list, 500, &|e| {
+            // The folder says enough about most, unless colour depends on more.
+            let t = e.kind >> 12;
+            if stats || t == 0 || o.inode && o.deref == 3 || (o.mark == 3 || o.colors.is_some()) && t == 8 || o.colors.is_some() && t == 4 { o.look(e, fd, e.name); }
+            o.more(e, fd, e.name, path);
+        });
+        let mut blocks = 0;
+        for e in &list {
+            if e.error != 0 { let full = join(path, e.name); self.fail(1, &[b"cannot access ", &named(&full), b": ", &sys::strerr(e.error)]); }
+            if e.more.is_some() { let full = join(path, e.name); self.link_error(e, &full); }
+            blocks += e.st.blocks as u64;
         }
         close(fd);
         self.sort(&mut list);
@@ -294,7 +318,7 @@ impl Ls {
         self.print(&mut list, &[]);
         if !self.o.recurse { return; }
         self.seen.push(id);
-        for e in &list { if e.kind == sys::S_IFDIR && e.name != b"." && e.name != b".." { let p = join(path, &e.name); self.folder(&p, true, first, false); } }
+        for e in &list { if e.kind == sys::S_IFDIR && e.name != b"." && e.name != b".." { let p = join(path, e.name); self.folder(&p, true, first, false); } }
         self.seen.pop();
     }
     fn sort(&mut self, v: &mut [Entry]) {
@@ -302,17 +326,17 @@ impl Ls {
         let l = loc::cur(1);
         if o.sort != Sort::None || o.first {
             // Only plain names have a quick key.
-            if l.iso && v.iter().all(|e| e.name.is_ascii()) { for e in v.iter_mut() { e.head = loc::head(&e.name); } }
-            if o.sort == Sort::Width { for e in v.iter_mut() { let mut q = vec![]; quote_for(o, &e.name, &mut q); e.width = width(&q); } }
-            let name = |a: &Entry, b: &Entry| if l.iso { a.head.cmp(&b.head).then_with(|| loc::compare(&a.name, &b.name, l)) } else { a.name.cmp(&b.name) };
-            let time = |e: &Entry| when(e, o.time);
+            if l.iso && o.sort != Sort::Width && v.iter().all(|e| e.name.is_ascii()) { for e in v.iter_mut() { e.head = loc::head(e.name); } }
+            if o.sort == Sort::Width { for e in v.iter_mut() { let mut q = vec![]; quote_for(o, e.name, &mut q); e.head = width(&q) as u128; } }
+            let name = |a: &Entry, b: &Entry| if l.iso { a.head.cmp(&b.head).then_with(|| loc::compare(a.name, b.name, l)) } else { a.name.cmp(b.name) };
+            let time = |e: &Entry| (e.st.time, e.st.ns);
             let dir = |e: &Entry| e.kind == sys::S_IFDIR || e.kind == 0o120000 && e.to.map_or_else(|| false, |m| m & sys::S_IFMT == sys::S_IFDIR);
             v.sort_by(|a, b| {
                 if o.first { let c = dir(b).cmp(&dir(a)); if c != Ordering::Equal { return c; } }
                 let c = match o.sort {
                     Sort::None => return Ordering::Equal, Sort::Name => name(a, b), Sort::Size => b.st.size.cmp(&a.st.size).then_with(|| name(a, b)), Sort::Time => time(b).cmp(&time(a)).then_with(|| name(a, b)),
-                    Sort::Version => version(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)), Sort::Width => a.width.cmp(&b.width).then_with(|| name(a, b)),
-                    Sort::Ext => { let x = |e: &'_ Entry| rt::memrchr(&e.name, b'.').map_or(vec![], |k| e.name[k..].to_vec()); let (x, y) = (x(a), x(b)); (if l.iso { loc::compare(&x, &y, l) } else { x.cmp(&y) }).then_with(|| name(a, b)) }
+                    Sort::Version => version(a.name, b.name).then_with(|| a.name.cmp(b.name)), Sort::Width => a.head.cmp(&b.head).then_with(|| if l.iso { loc::compare(a.name, b.name, l) } else { a.name.cmp(b.name) }),
+                    Sort::Ext => { let x = |e: &'_ Entry| rt::memrchr(e.name, b'.').map_or(vec![], |k| e.name[k..].to_vec()); let (x, y) = (x(a), x(b)); (if l.iso { loc::compare(&x, &y, l) } else { x.cmp(&y) }).then_with(|| name(a, b)) }
                 };
                 if o.reverse { c.reverse() } else { c }
             });
@@ -320,15 +344,16 @@ impl Ls {
     }
     /// `also`: entries that aren't printed here but count for the width of the columns.
     fn print(&mut self, v: &mut [Entry], also: &[Entry]) {
-        for e in v.iter_mut() { let mut q = vec![]; quote_for(&self.o, &e.name, &mut q); e.quoted = q; }
+        let mut q = vec![];
+        for e in v.iter_mut() { q.clear(); quote_for(&self.o, e.name, &mut q); if q != e.name { e.quoted = q[..].into(); } }
         // Quoted names stand out by one column; the others make up for it.
-        let pad = self.tty_quotes() && v.iter().any(|e| matches!(e.quoted.first(), Some(b'\'' | b'"')) && e.quoted != e.name);
+        let pad = self.tty_quotes() && v.iter().any(|e| e.marked());
         let eol: &[u8] = if self.o.zero { b"\0" } else { b"\n" };
         let ino = if self.o.inode { v.iter().map(|e| digits(e.ino)).max().unwrap_or(0) } else { 0 };
         let blocks: Vec<Vec<u8>> = if self.o.blocks { v.iter().map(|e| if e.known { human(e.st.blocks as u64 * 512, self.o.room) } else { b"?".to_vec() }).collect() } else { vec![] };
         let room = blocks.iter().map(|b| b.len()).max().unwrap_or(0);
         if self.o.format == Format::Long { return self.long(v, also, ino, &blocks, room, pad, eol); }
-        let cx = if self.o.context { v.iter().map(|e| e.context.len()).max().unwrap_or(0) } else { 0 };
+        let cx = if self.o.context { v.iter().map(|e| e.context().len()).max().unwrap_or(0) } else { 0 };
         let grid = !matches!(self.o.format, Format::One | Format::Commas);
         // What stands before a name: its inode, size and context.
         let lead = |i: usize, e: &Entry, o: &Opts| {
@@ -336,7 +361,7 @@ impl Ls {
             let w = |n: usize| if o.format == Format::Commas { 0 } else { n };
             if o.inode { right(&mut t, if e.ino == 0 { b"?".to_vec() } else { e.ino.to_string().into_bytes() }, w(ino)); t.push(b' '); }
             if o.blocks { right(&mut t, blocks[i].clone(), w(room)); t.push(b' '); }
-            if o.context { right(&mut t, e.context.clone(), w(cx)); t.push(b' '); }
+            if o.context { right(&mut t, e.context().to_vec(), w(cx)); t.push(b' '); }
             t
         };
         if !grid {
@@ -390,7 +415,7 @@ impl Ls {
     }
     fn tty_quotes(&self) -> bool { matches!(self.o.style, Style::Shell | Style::ShellEscape) && self.o.format != Format::Commas && (self.o.format == Format::Long || self.o.format != Format::One && self.o.width < usize::MAX / 2) }
     fn indent(&mut self, mut from: usize, to: usize) { let t = self.o.tab; while from < to { if t != 0 && to / t > (from + 1) / t { self.put(b"\t"); from += t - from % t; } else { self.put(b" "); from += 1; } } }
-    fn wide(&self, e: &Entry, pad: bool) -> usize { width(&e.quoted) + (self.mark(e.kind, e.st.mode, e.known) != 0) as usize + (pad && !matches!(e.quoted.first(), Some(b'\'' | b'"'))) as usize }
+    fn wide(&self, e: &Entry, pad: bool) -> usize { width(e.shown()) + (self.mark(e.kind, e.st.mode, e.known) != 0) as usize + (pad && !e.marked()) as usize }
     /// The sign after a name that tells its type.
     fn mark(&self, kind: u32, mode: u32, known: bool) -> u8 {
         let m = self.o.mark;
@@ -412,11 +437,11 @@ impl Ls {
         self.put(&t);
     }
     fn name(&mut self, e: &Entry, pad: bool, col: Option<usize>) {
-        if pad && !matches!(e.quoted.first(), Some(b'\'' | b'"')) { self.put(b" "); }
-        let color = self.o.colors.as_ref().map(|c| c.of(e, &e.name, e.kind, e.st.mode, e.known));
-        if self.o.hyper { let p = if e.given { e.name.clone() } else { join(&self.here.clone(), &e.name) }; self.link(&p, b"", true); }
-        self.paint(color, &e.quoted, col.map(|c| (c, width(&e.quoted))));
-        self.link(&e.name, b"", false);
+        if pad && !e.marked() { self.put(b" "); }
+        let color = self.o.colors.as_ref().map(|c| c.of(e, e.name, e.kind, e.st.mode, e.known));
+        if self.o.hyper { let p = if e.given { e.name.to_vec() } else { join(&self.here.clone(), e.name) }; self.link(&p, b"", true); }
+        self.paint(color, e.shown(), col.map(|c| (c, width(e.shown()))));
+        self.link(e.name, b"", false);
         let m = self.mark(e.kind, e.st.mode, e.known);
         if m != 0 && !(self.o.format == Format::Long && e.kind == 0o120000) { self.put(&[m]); }
     }
@@ -443,7 +468,7 @@ impl Ls {
         let wide = |t: &[u8]| width(t);
         let owner = max(&mut |e| if e.known { wide(names.user(e.st.uid, numeric)) } else { 1 });
         let group = max(&mut |e| if e.known { width(names.group(e.st.gid, numeric)) } else { 1 });
-        let context = max(&mut |e| e.context.len());
+        let context = max(&mut |e| e.context().len());
         let dev = |e: &Entry| e.known && matches!(e.kind, 0o020000 | 0o060000);
         let (major, minor) = (|r: u64| (r >> 8 & 0xfff) | (r >> 32 & !0xfff), |r: u64| r & 0xff | r >> 12 & !0xff);
         let (mj, mn) = (max(&mut |e| if dev(e) { digits(major(e.st.rdev)) } else { 0 }), max(&mut |e| if dev(e) { digits(minor(e.st.rdev)) } else { 0 }));
@@ -470,10 +495,10 @@ impl Ls {
                 if numeric { right(&mut line, t.to_vec(), w); } else { line.extend_from_slice(t); line.resize(line.len() + w - width(t), b' '); }
                 line.push(b' ');
             }
-            if self.o.context { line.extend_from_slice(&e.context); line.resize(line.len() + context - e.context.len(), b' '); line.push(b' '); }
+            if self.o.context { line.extend_from_slice(e.context()); line.resize(line.len() + context - e.context().len(), b' '); line.push(b' '); }
             if dev(e) { right(&mut line, major(e.st.rdev).to_string().into_bytes(), mj); line.extend(b", "); right(&mut line, minor(e.st.rdev).to_string().into_bytes(), mn); } else { right(&mut line, sizes[i].clone(), size); }
             line.push(b' ');
-            let (t, ns) = when(e, self.o.time);
+            let (t, ns) = (e.st.time, e.st.ns as i64);
             if e.known && ns >= 0 {
                 // The year instead of the hour, for anything outside the last six months.
                 if t > self.now { self.now = sys::now(0).sec; }
@@ -482,7 +507,7 @@ impl Ls {
             line.push(b' ');
             self.put(&line);
             self.name(e, pad, None);
-            if let Some(l) = &e.link {
+            if let Some(l) = e.more.as_ref().and_then(|m| m.link.as_ref()) {
                 self.put(b" -> ");
                 let mut t = vec![];
                 quote_for(&self.o, l, &mut t);
@@ -505,9 +530,13 @@ impl Ls {
         self.status
     }
 }
-impl Entry { fn new(name: Vec<u8>) -> Entry { Entry { name, st: unsafe { core::mem::zeroed() }, known: false, kind: 0, ino: 0, birth: (0, 0), link: None, to: None, acl: 0, context: vec![], head: 0, width: 0, quoted: vec![], given: false } } }
+impl Entry {
+    fn new(name: &'static [u8]) -> Entry { Entry { name, st: Info::default(), known: false, given: false, error: 0, acl: 0, kind: 0, to: None, ino: 0, more: None, quoted: Box::new([]), head: 0 } }
+    fn shown(&self) -> &[u8] { if self.quoted.is_empty() { self.name } else { &self.quoted } }
+    fn marked(&self) -> bool { !self.quoted.is_empty() && matches!(self.quoted[0], b'\'' | b'"') }
+    fn context(&self) -> &[u8] { self.more.as_ref().map_or(b"", |m| &m.context) }
+}
 fn join(a: &[u8], b: &[u8]) -> Vec<u8> { if b.is_empty() { return a.to_vec(); } [a, if a.last() == Some(&b'/') { b"" } else { b"/" }, b].concat() }
-fn when(e: &Entry, t: u8) -> (i64, i64) { let s = &e.st; match t { 1 => (s.atime, s.atimensec), 2 => (s.ctime, s.ctimensec), 3 => e.birth, _ => (s.mtime, s.mtimensec) } }
 fn digits(n: u64) -> usize { n.max(1).ilog10() as usize + 1 }
 fn right(o: &mut Vec<u8>, s: Vec<u8>, w: usize) { o.resize(o.len() + w.saturating_sub(s.len()), b' '); o.extend(s); }
 /// strftime with %N, nanoseconds.

@@ -131,7 +131,7 @@ fn last(fd: i32, n: u64, bytes: bool, on: bool, eol: u8, regular: bool) -> Resul
                 let to = if on { start.saturating_add(n) } else if bytes { size.saturating_sub(n).max(start) } else if n == 0 { size } else { lines_from_end(fd, start, size, n, eol)?.unwrap_or(start) };
                 unsafe { sys::lseek(fd, to.min(i64::MAX as u64) as i64, 0) };
             }
-            loop { let t = b.fill(fd, SIZE)?; if t.is_empty() { break; } cli::write(t); }
+            copy(fd, &mut b, u64::MAX)?;
             return Ok(unsafe { sys::lseek(fd, 0, 1) } as u64);
         }
     }
