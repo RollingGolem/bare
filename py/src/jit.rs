@@ -183,7 +183,9 @@ impl J<'_> {
     /// What an instruction's results are, and whether that's certain.
     fn makes(&self, pc: usize) -> Vec<(u32, bool)> {
         let p = &self.ops[pc]; let plain = |t: u8| if (2..5).contains(&t) { (1 << t, false) } else { (ALL, true) };
-        let nums = |a: u16, b: u16, o: O| match self.sides(pc, a, b) { None => (ALL, true), Some(s) => match o { O::Div => (TF, true), O::Add | O::Sub | O::Mul => (if s.0 && s.1 { TI } else { TF }, true), O::Floor | O::Mod => (if s.0 && s.1 { TI } else { TF }, true), O::Pow => (if s.0 && s.1 { TI } else { TF }, true), O::And | O::Or | O::Xor | O::Shl | O::Shr if s.0 && s.1 => (TI, true), _ => (ALL, true) } };
+        // Those that the interpreter does don't look at the kinds first.
+        let known = |a: u16, b: u16| matches!(self.kind(pc, a), TI | TF) && matches!(self.kind(pc, b), TI | TF);
+        let nums = |a: u16, b: u16, o: O| match self.sides(pc, a, b) { None => (ALL, true), Some(s) => match o { O::Div => (TF, true), O::Add | O::Sub | O::Mul => (if s.0 && s.1 { TI } else { TF }, true), O::Floor | O::Mod => (if s.0 && s.1 { TI } else { TF }, s.0 && s.1 || known(a, b)), O::Pow => (if s.0 && s.1 { TI } else { TF }, self.konst(b) == Some(2) || known(a, b)), O::And | O::Or | O::Xor | O::Shl | O::Shr if s.0 && s.1 => (TI, true), _ => (ALL, true) } };
         match p.o {
             O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => vec![nums(p.b, p.c, p.o)],
             O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot => vec![(TB, true)],

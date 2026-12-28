@@ -10,8 +10,14 @@ fn odd(f: f64) -> Option<&'static str> { if f.is_nan() { Some("nan") } else if f
 fn power(t: &str) -> String { let (m, e) = t.split_once('e').unwrap(); let e: i32 = e.parse().unwrap(); format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs()) }
 pub fn float(f: f64) -> String {
     if let Some(o) = odd(f) { return o.to_string(); }
-    let t = format!("{f:e}"); let (_, e) = t.split_once('e').unwrap(); let e: i32 = e.parse().unwrap();
-    if (-4..16).contains(&e) { let mut t = format!("{f}"); if !t.contains('.') { t.push_str(".0"); } t } else { power(&t) }
+    let mut t = format!("{f:e}");
+    // Of two equally near, the even one.
+    let n = t.split_once('e').unwrap().0.bytes().filter(|c| c.is_ascii_digit()).count(); if n > 14 { let u = format!("{f:.*e}", n - 1); if u.parse() == Ok(f) { t = u; } }
+    let (m, e) = t.split_once('e').unwrap(); let e: i32 = e.parse().unwrap();
+    if !(-4..16).contains(&e) { return power(&t); }
+    let (neg, m) = m.strip_prefix('-').map_or(("", m), |m| ("-", m)); let d: String = m.chars().filter(|c| *c != '.').collect();
+    if e < 0 { return format!("{neg}0.{}{d}", "0".repeat(-e as usize - 1)); }
+    let k = e as usize + 1; if d.len() <= k { format!("{neg}{d}{}.0", "0".repeat(k - d.len())) } else { format!("{neg}{}.{}", &d[..k], &d[k..]) }
 }
 fn general(f: f64, p: usize) -> String {
     let p = p.max(1); let t = format!("{:.*e}", p - 1, f); let e: i32 = t.split_once('e').unwrap().1.parse().unwrap();
