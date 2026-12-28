@@ -15,7 +15,7 @@ impl Format {
     }
     pub fn process_only(&self) -> bool { !self.field(b'f') && self.labels_only() }
     fn add_fields(&mut self, s: &[u8]) -> Option<()> {
-        const ALL: &[u8] = b"acdfDGikKlLmMnopPgRsStuT";
+        const ALL: &[u8] = b"acdfDGikKlLmMnopPgRsStuTZ";
         let all = matches!(s, b"" | b"0");
         self.fields |= 1 << b'p';
         for &c in s.iter().chain(if all { ALL } else { b"" }) {

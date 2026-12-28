@@ -98,7 +98,8 @@ pub(super) struct Report {
     warnings: Vec<u8>, unknown: bool, numeric_width: bool,
 }
 impl Report {
-    pub fn new(fmt: Format, users: ids::Names) -> Self {
+    pub fn new(mut fmt: Format, users: ids::Names) -> Self {
+        if fmt.field(b'Z') && !sys::selinux() { fmt.fields &= !(1 << b'Z'); }
         Self { fmt, users, data: vec![], prefix: vec![], last: (0, 0), tasks: false, warnings: vec![], unknown: false, numeric_width: false }
     }
     fn end(&mut self) { self.data.push(if self.fmt.field(b'0') { 0 } else { b'\n' }); }
@@ -142,6 +143,11 @@ impl Report {
         } else {
             self.numeric(b'p', p.pid as u64);
             if p.tid != 0 { self.numeric(b'K', p.tid as u64); self.text(b'M', p.task); }
+            if self.fmt.field(b'Z') {
+                let path = format!("/proc/{}/attr/current", p.pid);
+                let label = sys::read_file(path.as_bytes()).ok()?;
+                self.text(b'Z', label.strip_suffix(&[0]).unwrap_or(&label));
+            }
             self.numeric(b'g', p.pgid as u64);
             self.numeric(b'R', p.ppid as u64);
             self.text(b'c', p.command);

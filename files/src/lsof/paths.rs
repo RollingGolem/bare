@@ -34,15 +34,11 @@ fn expand(arg: &[u8], dir: bool) -> Option<Vec<u8>> {
 }
 
 impl Paths {
-    pub fn new(opts: &Options, fmt: &Format) -> Option<Self> {
-        if sys::statfs(b"/proc").ok()?.kind != 0x9fa0 { return None; }
-        if opts.proc_only(fmt) { return Some(Self::default()); }
-        let mounts = sys::read_file(b"/proc/self/mountinfo").ok()?;
+    pub fn new(opts: &Options, fmt: &Format, mounts: &[fs::Mount]) -> Option<Self> {
         let mut points = BTreeSet::new();
-        for m in fs::mounts(&mounts) {
-            if matches!(m.kind, b"nfs" | b"nfs4" | b"cifs" | b"smb3" | b"9p" | b"ceph" | b"autofs" | b"afs")
-                || m.kind.starts_with(b"fuse.") || m.kind == b"fuse" { return None; }
-            if !opts.operands.is_empty() && opts.filesystem != Some(false) { points.insert(m.point); }
+        for m in mounts {
+            if !fmt.silent { sys::do_stat(&m.point, true)?; }
+            if !opts.operands.is_empty() && opts.filesystem != Some(false) { points.insert(m.point.as_ref()); }
         }
         let mut paths = Paths::default();
         for &(arg, recurse) in &opts.dirs { paths.tree(expand(arg, true)?, recurse)?; }

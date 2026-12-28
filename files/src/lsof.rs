@@ -3,6 +3,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use bare::{cli, ids, locale, num::digits, path, prelude::*, rt, sys};
 use crate::stat::fs;
 
+mod mounts;
 mod options;
 mod paths;
 mod print;
@@ -47,18 +48,27 @@ fn local_accounts() -> bool {
 fn run(args: &[Arg]) -> Option<i32> {
     let mut users = ids::Names::default();
     let (mut opts, fmt) = Options::parse(args, &mut users)?;
-    let mut paths = Paths::new(&opts, &fmt)?;
-    let mut out = Report::new(fmt, users);
-    if paths.failed { let _ = sys::write_all(2, &paths.errors); return Some(1); }
+    if sys::statfs(b"/proc").ok()?.kind != 0x9fa0 { return None; }
+    let data = if fmt.silent && opts.proc_only(&fmt) { vec![] }
+        else { sys::read_file(b"/proc/self/mountinfo").ok()? };
+    let mounts: Vec<_> = fs::mounts(&data).collect();
+    mounts::run(&mounts, |worker| {
+        let mut paths = Paths::new(&opts, &fmt, &mounts)?;
+        let mut out = Report::new(fmt, users);
+        let missed = if paths.failed || paths.empty() && opts.no_targets() { false } else {
+            scan::run(&mut opts, &mut paths, &mut out, worker)?;
+            opts.missing(&paths)?
+        };
+        Some(move || finish(opts, paths, out, missed))
+    })
+}
 
-    if paths.empty() && opts.no_targets() { return Some(0); }
-    scan::run(&mut opts, &mut paths, &mut out)?;
-
-    let missed = opts.missing(&paths)?;
+fn finish(opts: Options, paths: Paths, out: Report, missed: bool) -> i32 {
     let _ = sys::write_all(2, &paths.errors);
+    if paths.failed { return 1; }
     out.print();
     if missed && opts.verbose { opts.diagnostics(&paths); }
-    Some((!opts.quiet && (!paths.errors.is_empty() || missed)) as i32)
+    (!opts.quiet && (!paths.errors.is_empty() || missed)) as i32
 }
 
 fn directory(name: &[u8]) -> Result<Vec<u8>, i32> { bare::fs::entries(name, false) }

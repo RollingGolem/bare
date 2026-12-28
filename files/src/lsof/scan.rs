@@ -56,8 +56,8 @@ fn stat(s: &[u8]) -> Option<(&[u8], u32, u32)> {
     Some((&s[start..n], id(w.next()?), id(w.next()?)))
 }
 
-pub(super) fn run(opts: &mut Options, paths: &mut Paths, out: &mut Report) -> Option<()> {
-    let mut scan = Scan { paths, out, locks: None, info: Buf::new(4096) };
+pub(super) fn run(opts: &mut Options, paths: &mut Paths, out: &mut Report, worker: u32) -> Option<()> {
+    let mut scan = Scan { paths, out, worker, locks: None, info: Buf::new(4096) };
     let direct = opts.direct();
     if let Some(pids) = &direct {
         inspect(&mut scan, opts, pids, true)?;
@@ -73,6 +73,7 @@ fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> O
     let mut buf = Buf::new(4096);
     let mut base = b"/proc/".to_vec();
     for &pid in pids {
+        if pid == scan.worker { continue; }
         base.truncate(6);
         num(&mut base, pid as u64);
         let Ok(st) = metadata(&base, false) else { continue };
@@ -108,7 +109,7 @@ fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> O
 }
 
 struct Scan<'a> {
-    paths: &'a mut Paths, out: &'a mut Report, locks: Option<Locks>, info: Buf,
+    paths: &'a mut Paths, out: &'a mut Report, worker: u32, locks: Option<Locks>, info: Buf,
 }
 
 impl File<'_> {
