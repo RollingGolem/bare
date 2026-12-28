@@ -1,6 +1,6 @@
 // History: which commits, in which order, and how they are printed.
 use crate::{other, pairs::*, repo::*, show::{self, Want}, store::*};
-use alloc::collections::{BTreeMap, BinaryHeap};
+use alloc::collections::BinaryHeap;
 use bare::{prelude::*, sys};
 use core::cmp::Reverse;
 
@@ -8,6 +8,31 @@ const SEEN: u8 = 1;
 const OUT: u8 = 2;
 /// Given as left out, so it still counts as a parent.
 const EDGE: u8 = 4;
+/// OIDs are already hashes. A zero mark denotes an empty slot.
+#[derive(Default)]
+pub(crate) struct Marks { slots: Vec<(Oid, u8)>, used: usize }
+impl Marks {
+    fn slot(&self, o: &Oid) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut i = be32(&o[16..]) as usize & mask;
+        while self.slots[i].1 != 0 && &self.slots[i].0 != o { i = (i + 1) & mask; }
+        i
+    }
+    fn get(&self, o: &Oid) -> u8 { self.slots[self.slot(o)].1 }
+    /// Adds these bits and returns the previous ones.
+    pub fn add(&mut self, o: Oid, bits: u8) -> u8 {
+        if self.used * 4 >= self.slots.len() * 3 {
+            let n = (self.slots.len() * 2).max(16);
+            let old = core::mem::replace(&mut self.slots, vec![([0; 20], 0); n]);
+            for (o, b) in old { if b != 0 { let i = self.slot(&o); self.slots[i] = (o, b); } }
+        }
+        let i = self.slot(&o);
+        let was = self.slots[i].1;
+        self.used += (was == 0) as usize;
+        self.slots[i] = (o, was | bits);
+        was
+    }
+}
 /// A commit in line: the latest first, and of the same second the one that came first.
 struct Next(i64, Reverse<usize>, Box<Commit>);
 impl PartialEq for Next { fn eq(&self, o: &Next) -> bool { self.1 == o.1 } }
@@ -15,19 +40,34 @@ impl Eq for Next {}
 impl PartialOrd for Next { fn partial_cmp(&self, o: &Next) -> Option<core::cmp::Ordering> { Some(self.cmp(o)) } }
 impl Ord for Next { fn cmp(&self, o: &Next) -> core::cmp::Ordering { (self.0, self.1).cmp(&(o.0, o.1)) } }
 #[derive(Default)]
-struct Walk { limited: bool, line: BinaryHeap<Next>, count: usize, marks: BTreeMap<Oid, u8>, parents: Parents }
+struct Walk { limited: bool, line: BinaryHeap<Next>, count: usize, marks: Marks, parents: Parents, ahead: Ahead, batch: bool }
 impl Walk {
-    fn add(&mut self, r: &Repo, o: Oid, m: u8) { let e = self.marks.entry(o).or_default(); let new = *e & SEEN == 0; *e |= m | SEEN; if new { let c = r.commit(&o); if self.limited { self.parents.entry(o).or_insert_with(|| c.parents.clone()); } self.count += 1; self.line.push(Next(c.time, Reverse(self.count), Box::new(c))); } }
-    fn mark(&self, o: &Oid) -> u8 { self.marks.get(o).copied().unwrap_or(0) }
-    fn drop_before(&mut self, o: &Oid) { for p in self.parents.get(o).cloned().unwrap_or_default() { self.drop(p); } }
+    fn add(&mut self, r: &Repo, o: Oid, m: u8) {
+        if self.marks.add(o, m | SEEN) & SEEN != 0 { return; }
+        let ready = if self.batch && self.count >= 128 { self.ahead.read(&r.store, &o) } else { None };
+        let c = ready.unwrap_or_else(|| Box::new(r.commit(&o)));
+        if self.limited { self.parents.entry(o).or_insert_with(|| c.parents.clone()); }
+        self.count += 1;
+        self.line.push(Next(c.time, Reverse(self.count), c));
+    }
     /// Leaves out a commit and all we know to be before it. What a merge follows depends on when, so this is as in Git.
-    fn drop(&mut self, o: Oid) { let mut v = vec![o]; while let Some(o) = v.pop() { let e = self.marks.entry(o).or_default(); if *e & OUT != 0 { continue; } *e |= OUT; if let Some(p) = self.parents.get(&o) { v.extend(p); } } }
+    fn drop_before(&mut self, o: &Oid) {
+        let mut v = self.parents.get(o).cloned().unwrap_or_default();
+        while let Some(o) = v.pop() {
+            if self.marks.add(o, OUT) & OUT != 0 { continue; }
+            if let Some(p) = self.parents.get(&o) { v.extend(p); }
+        }
+    }
 }
 pub struct Which { /** And whether it's left out. */ pub tips: Vec<(Oid, bool)>, pub paths: Paths, pub first: bool, pub merges: Option<bool>, pub skip: usize, pub most: usize, pub reverse: bool }
-/// Calls f for each commit. A count can switch to the graph if it gets far enough.
-fn walk(r: &Repo, q: &Which, parents: Parents, mut limit: usize, f: &mut dyn FnMut(Box<Commit>) -> bool) -> bool {
+/// Without a display callback, count commits and switch to the graph for long walks.
+fn walk(r: &Repo, q: &Which, parents: Parents, mut show: Option<&mut dyn FnMut(Box<Commit>) -> bool>) -> usize {
     let limited = q.tips.iter().any(|t| t.1);
-    let mut w = Walk { limited, parents, ..Walk::default() };
+    let counting = show.is_none();
+    let mut limit = if counting { r.store.graph.threshold() } else { usize::MAX };
+    if limit != usize::MAX && !limited { return r.store.graph.count(r, &q.tips); }
+    let batch = limit == usize::MAX && q.paths.is_empty() && q.most.saturating_add(q.skip) >= 512;
+    let mut w = Walk { limited, parents, batch, ..Walk::default() };
     for (o, out) in &q.tips { w.add(r, *o, if *out { OUT | EDGE } else { 0 }); }
     for (o, _) in q.tips.iter().filter(|t| t.1) { w.drop_before(o); }
     let (mut skip, mut left, mut kept) = (q.skip, q.most, vec![]);
@@ -36,21 +76,22 @@ fn walk(r: &Repo, q: &Which, parents: Parents, mut limit: usize, f: &mut dyn FnM
         if same || q.merges.is_some_and(|m| m != (c.parents.len() > 1)) { return true; }
         if left == 0 { return false; }
         if skip > 0 { skip -= 1; return true; }
-        if q.reverse { kept.push(c); left -= 1; } else { left -= f(c) as usize; }
+        if q.reverse { kept.push(c); left -= 1; } else { left -= show.as_mut().unwrap()(c) as usize; }
         left > 0
     };
-    if q.most == 0 { return true; }
+    if q.most == 0 { return 0; }
     let (mut slop, mut date) = (5, i64::MAX);
     while let Some(Next(_, _, mut c)) = w.line.pop() {
         if w.count > limit {
-            if r.store.graph.ordered(&q.tips) { return false; }
+            if r.store.graph.ordered(&q.tips) { return r.store.graph.count(r, &q.tips); }
             limit = usize::MAX;
+            w.batch = true;
         }
-        if limited && w.mark(&c.oid) & OUT != 0 {
+        if limited && w.marks.get(&c.oid) & OUT != 0 {
             for p in &c.parents { w.add(r, *p, OUT); w.drop_before(p); }
             // Nothing left that we want, give or take some clocks that were wrong.
             let Some(top) = w.line.peek() else { break };
-            if date <= top.0 || w.line.iter().any(|n| w.mark(&n.2.oid) & OUT == 0) { slop = 5; } else { slop -= 1; if slop == 0 { break; } }
+            if date <= top.0 || w.line.iter().any(|n| w.marks.get(&n.2.oid) & OUT == 0) { slop = 5; } else { slop -= 1; if slop == 0 { break; } }
             continue;
         }
         let mut same = false;
@@ -62,7 +103,7 @@ fn walk(r: &Repo, q: &Which, parents: Parents, mut limit: usize, f: &mut dyn FnM
             let (mut near, mut near_new, mut far_new) = (0, false, false);
             for (i, p) in c.parents.clone().into_iter().enumerate() {
                 if i == 1 && q.first { break; }
-                let counts = !limited || w.mark(&p) & (OUT | EDGE) != OUT;
+                let counts = !limited || w.marks.get(&p) & (OUT | EDGE) != OUT;
                 near += counts as usize;
                 let before = r.commit(&p);
                 if limited { w.parents.entry(p).or_insert_with(|| before.parents.clone()); }
@@ -72,18 +113,20 @@ fn walk(r: &Repo, q: &Which, parents: Parents, mut limit: usize, f: &mut dyn FnM
         }
         date = c.time;
         for p in c.parents.iter().take(if q.first { 1 } else { usize::MAX }) { w.add(r, *p, 0); }
-        if limited { w.parents.insert(c.oid, c.parents.clone()); found.push((c, same)); } else if !give(c, same) { break; }
+        if counting { continue; }
+        if limited {
+            if !q.paths.is_empty() { w.parents.insert(c.oid, c.parents.clone()); }
+            found.push((c, same));
+        } else if !give(c, same) { break; }
     }
-    for (c, same) in found { if w.mark(&c.oid) & OUT == 0 && !give(c, same) { break; } }
-    for c in kept.into_iter().rev() { f(c); }
-    true
+    if counting { return if limited { w.marks.slots.iter().filter(|s| s.1 & (SEEN | OUT) == SEEN).count() } else { w.count }; }
+    for (c, same) in found { if w.marks.get(&c.oid) & OUT == 0 && !give(c, same) { break; } }
+    for c in kept.into_iter().rev() { show.as_mut().unwrap()(c); }
+    0
 }
 pub fn count(r: &Repo, (tips, parents): (Vec<(Oid, bool)>, Parents)) -> usize {
-    let limit = r.store.graph.threshold();
-    if limit != usize::MAX && !tips.iter().any(|t| t.1) { return r.store.graph.count(r, &tips); }
     let q = Which { tips, paths: vec![], first: false, merges: None, skip: 0, most: usize::MAX, reverse: false };
-    let mut n = 0;
-    if walk(r, &q, parents, limit, &mut |_| { n += 1; true }) { n } else { r.store.graph.count(r, &q.tips) }
+    walk(r, &q, parents, None)
 }
 /// How many commits each side has that the other hasn't.
 pub fn apart(r: &Repo, a: Oid, b: Oid) -> (usize, usize) {
@@ -95,20 +138,20 @@ pub fn apart(r: &Repo, a: Oid, b: Oid) -> (usize, usize) {
 pub fn base(r: &Repo, a: Oid, b: Oid) -> Option<Oid> {
     if a == b { return Some(a); }
     // Marks: from a, from b, before a common one.
-    let mut m: BTreeMap<Oid, u8> = BTreeMap::new();
+    let mut m = Marks::default();
     let mut line = BinaryHeap::new();
     let mut n = 0;
-    let mut add = |m: &mut BTreeMap<Oid, u8>, line: &mut BinaryHeap<Next>, o: Oid, k: u8| { let e = m.entry(o).or_default(); if *e & k == k { return; } *e |= k; n += 1; let c = r.commit(&o); line.push(Next(c.time, Reverse(n), Box::new(c))); };
+    let mut add = |m: &mut Marks, line: &mut BinaryHeap<Next>, o: Oid, k: u8| { if m.add(o, k) & k == k { return; } n += 1; let c = r.commit(&o); line.push(Next(c.time, Reverse(n), Box::new(c))); };
     add(&mut m, &mut line, a, 1);
     add(&mut m, &mut line, b, 2);
     let mut hits = vec![];
-    while line.iter().any(|x| m[&x.2.oid] & 4 == 0) {
+    while line.iter().any(|x| m.get(&x.2.oid) & 4 == 0) {
         let c = line.pop().unwrap().2;
-        let mut k = m[&c.oid] & 7;
+        let mut k = m.get(&c.oid) & 7;
         if k == 3 { if !hits.contains(&c.oid) { hits.push(c.oid); } k = 7; }
         for p in &c.parents { add(&mut m, &mut line, *p, k); }
     }
-    hits.retain(|h| m[h] & 4 == 0);
+    hits.retain(|h| m.get(h) & 4 == 0);
     if hits.len() > 1 { other() }
     hits.pop()
 }
@@ -155,12 +198,13 @@ impl Style {
         }
         true
     }
-    fn id(&self, r: &Repo, o: &Oid) -> Vec<u8> { if self.short { r.store.short(o, None) } else { hex(o) } }
     fn head(&self, r: &Repo, c: &Commit, o: &mut Vec<u8>) {
         if let Form::Own(f) = &self.form { return own(r, c, f, &self.date, o); }
         let msg = lead(c.message());
-        if self.form == Form::Oneline { o.extend([&self.id(r, &c.oid)[..], b" ", &subject(msg).0].concat()); return; }
-        o.extend([b"commit ", &self.id(r, &c.oid)[..], b"\n"].concat());
+        if self.form != Form::Oneline { o.extend_from_slice(b"commit "); }
+        if self.short { r.store.abbrev(o, &c.oid, None, c.row); } else { put_hex(o, &c.oid, 40); }
+        if self.form == Form::Oneline { o.push(b' '); subject(msg, o); return; }
+        o.push(b'\n');
         if c.parents.len() > 1 { o.extend_from_slice(b"Merge:"); for p in &c.parents { o.push(b' '); o.extend(r.store.short(p, None)); } o.push(b'\n'); }
         let (a, m) = (c.author(), c.committer());
         let wide = self.form == Form::Fuller;
@@ -190,17 +234,17 @@ impl Style {
 }
 fn lead(mut m: &[u8]) -> &[u8] { while let Some(k) = sys::find_byte(m, b'\n') { if !m[..k].iter().all(|c| c.is_ascii_whitespace()) { break; } m = &m[k + 1..]; } m }
 /// The first paragraph as one line, and what comes after it.
-fn subject(mut m: &[u8]) -> (Vec<u8>, &[u8]) {
-    let mut o: Vec<u8> = vec![];
+fn subject<'a>(mut m: &'a [u8], o: &mut Vec<u8>) -> &'a [u8] {
+    let start = o.len();
     while !m.is_empty() {
         let k = sys::find_byte(m, b'\n').unwrap_or(m.len());
         let l = m[..k].trim_ascii_end();
         m = &m[(k + 1).min(m.len())..];
         if l.is_empty() { break; }
-        if !o.is_empty() { o.push(b' '); }
+        if o.len() != start { o.push(b' '); }
         o.extend_from_slice(l);
     }
-    (o, m)
+    m
 }
 fn own(r: &Repo, c: &Commit, f: &[u8], when: &[u8], o: &mut Vec<u8>) {
     let mut i = 0;
@@ -210,9 +254,9 @@ fn own(r: &Repo, c: &Commit, f: &[u8], when: &[u8], o: &mut Vec<u8>) {
         i += 2;
         let msg = lead(c.message());
         match n {
-            b'%' => o.push(b'%'), b'n' => o.push(b'\n'), b'H' => o.extend(hex(&c.oid)), b'h' => o.extend(r.store.short(&c.oid, None)), b'T' => o.extend(hex(&c.tree)), b't' => o.extend(r.store.short(&c.tree, None)),
+            b'%' => o.push(b'%'), b'n' => o.push(b'\n'), b'H' => put_hex(o, &c.oid, 40), b'h' => r.store.abbrev(o, &c.oid, None, c.row), b'T' => put_hex(o, &c.tree, 40), b't' => o.extend(r.store.short(&c.tree, None)),
             b'P' | b'p' => for (k, p) in c.parents.iter().enumerate() { if k > 0 { o.push(b' '); } o.extend(if n == b'P' { hex(p) } else { r.store.short(p, None) }); },
-            b's' => o.extend(subject(msg).0), b'b' => o.extend_from_slice(lead(subject(msg).1)), b'B' => o.extend_from_slice(c.message()),
+            b's' => { subject(msg, o); } b'b' => { let start = o.len(); let body = subject(msg, o); o.truncate(start); o.extend_from_slice(lead(body)); } b'B' => o.extend_from_slice(c.message()),
             b'x' => { let (Some(a), Some(b)) = (f.get(i).and_then(|c| nibble(*c)), f.get(i + 1).and_then(|c| nibble(*c))) else { other() }; o.push(a << 4 | b); i += 2; }
             // Colours are for terminals.
             b'C' => { let s = &f[i..]; if s.first() == Some(&b'(') { i += sys::find_byte(s, b')').unwrap_or_else(|| other()) + 1; if s.starts_with(b"(always") { other() } } else if let Some(k) = ["red", "green", "blue", "reset"].iter().find(|k| s.starts_with(k.as_bytes())) { i += k.len(); } else { other() } }
@@ -318,6 +362,20 @@ pub fn main(r: &Repo, args: &[&'static [u8]], one: bool, o: &mut crate::Paper) -
     q.tips = tips;
     if q.first && s.want.any() { other() }
     s.want.paths = q.paths.clone();
-    walk(r, &q, parents, usize::MAX, &mut |c| { let c = c.plain(); let shown = s.commit(r, &c, false, &mut o.0); o.flow(); shown });
+    let lines = s.form == Form::Oneline && (!s.want.any() || s.want.none);
+    let reverse_lines = lines && q.reverse;
+    if reverse_lines { q.reverse = false; }
+    walk(r, &q, parents, Some(&mut |c| {
+        let c = c.plain();
+        let shown = s.commit(r, &c, false, &mut o.0);
+        if !lines { o.flow(); }
+        shown
+    }));
+    // Keeping just the rendered lines avoids retaining all the commit bodies.
+    if reverse_lines && !o.0.is_empty() {
+        let (_, body) = o.0.split_last_mut().unwrap();
+        body.reverse();
+        for line in body.split_mut(|b| *b == b'\n') { line.reverse(); }
+    }
     (s.bad as i32) << 1
 }

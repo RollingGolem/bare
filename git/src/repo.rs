@@ -164,11 +164,13 @@ impl Repo {
             if k == 0 { continue; }
             let jump = c == b'~' && k >= self.store.graph.threshold() && (known.is_none() || self.store.graph.ordered(&[(o, false)]));
             let (steps, parent) = if c == b'~' { (k, 0) } else { (1, k - 1) };
+            let mut ahead = Ahead::default();
             for left in (1..=steps).rev() {
                 if jump { if let Some(a) = self.store.graph.ancestor(&o, left) { o = a; break; } }
+                let mut read = || self.parents(&o, &mut ahead, steps >= 512);
                 o = match &mut known {
-                    Some(m) => *m.entry(o).or_insert_with(|| self.commit(&o).parents).get(parent)?,
-                    None => *self.commit(&o).parents.get(parent)?,
+                    Some(m) => *m.entry(o).or_insert_with(read).get(parent)?,
+                    None => *read().get(parent)?,
                 };
             }
         }
@@ -201,6 +203,10 @@ impl Repo {
     pub fn commit_id(&self, o: &Oid) -> Option<Oid> { let mut o = *o; loop { match self.store.read(&o)? { (Kind::Commit, _) => return Some(o), (Kind::Tag, d) => o = target(&d)?, _ => return None } } }
     pub fn tree(&self, o: &Oid) -> Option<Oid> { match self.store.read(o)? { (Kind::Tree, _) => Some(*o), (Kind::Commit, d) => unhex(d.get(5..45)?), (Kind::Tag, d) => self.tree(&target(&d)?), _ => None } }
     pub fn commit(&self, o: &Oid) -> Commit { self.store.read(o).filter(|x| x.0 == Kind::Commit).and_then(|x| Commit::new(*o, x.1)).unwrap_or_else(|| other()) }
+    pub fn parents(&self, o: &Oid, ahead: &mut Ahead, many: bool) -> Vec<Oid> {
+        if many { if let Some(c) = ahead.read(&self.store, o) { return c.parents; } }
+        self.commit(o).parents
+    }
     /// Mode and id of what is at a path in a tree.
     pub fn at_path(&self, tree: Oid, p: &[u8]) -> Option<(u32, Oid)> {
         if p.starts_with(b"./") || p.starts_with(b"../") || p == b"." || p == b".." { other() }
@@ -211,12 +217,12 @@ impl Repo {
 }
 fn target(d: &[u8]) -> Option<Oid> { unhex(d.strip_prefix(b"object ")?.get(..40)?) }
 
-pub struct Commit { pub oid: Oid, pub tree: Oid, pub parents: Vec<Oid>, pub time: i64, /** Its text isn't UTF-8 but what this says. */ pub coded: Option<Vec<u8>>, pub data: Data, /** Where the author, the committer and the message are. */ pub at: [(usize, usize); 3] }
+pub struct Commit { pub oid: Oid, pub tree: Oid, pub parents: Vec<Oid>, pub time: i64, /** Its text isn't UTF-8 but what this says. */ pub coded: Option<Vec<u8>>, pub data: Data, /** Where the author, the committer and the message are. */ pub at: [(usize, usize); 3], /** Row in the largest pack, if known. */ pub row: u32 }
 impl Commit {
-    fn new(oid: Oid, data: Data) -> Option<Commit> {
+    pub fn new(oid: Oid, data: Data) -> Option<Commit> {
         let d = &data[..];
         let tree = unhex(d.strip_prefix(b"tree ")?.get(..40)?)?;
-        let (mut i, mut parents, mut at, mut coded) = (46, vec![], [(0, 0); 3], None);
+        let (mut i, mut parents, mut at, mut coded) = (46, Vec::with_capacity(1), [(0, 0); 3], None);
         while i < d.len() && d[i] != b'\n' {
             let e = i + sys::find_byte(&d[i..], b'\n')?;
             let l = &d[i..e];
@@ -227,7 +233,7 @@ impl Commit {
         at[2] = ((i + 1).min(d.len()), d.len());
         // Some old ones have no date that makes sense.
         let time = Person::new(&d[at[1].0..at[1].1]).map_or(0, |p| p.time);
-        Some(Commit { oid, tree, parents, time, coded, at, data })
+        Some(Commit { oid, tree, parents, time, coded, at, data, row: u32::MAX })
     }
     /// The same in UTF-8, for printing.
     pub fn plain(self) -> Commit {
@@ -301,8 +307,8 @@ impl Index {
             let e = d.get(i..)?;
             let flags = u16::from_be_bytes(e.get(60..62)?.try_into().ok()?);
             let more = if flags & 0x4000 != 0 { u16::from_be_bytes(e.get(62..64)?.try_into().ok()?) } else { 0 };
-            // Files that are only meant to be added.
-            if more & 0x2000 != 0 { return None; }
+            // Only skip-worktree is understood among the extended flags.
+            if flags & 0x4000 != 0 && v == 2 || more & !0x4000 != 0 { return None; }
             let mut at = if flags & 0x4000 != 0 { 64 } else { 62 };
             let path: &'static [u8] = if v == 4 {
                 let mut c = *e.get(at)?; at += 1;
@@ -349,7 +355,7 @@ fn known(d: &'static [u8], i: &mut usize, depth: usize) -> Option<Known> {
     let z = *i + sys::find_byte(&d[*i..], 0)?;
     let e = z + sys::find_byte(&d[z..], b'\n')?;
     let name = &d[*i..z];
-    if name.is_empty() != (depth == 0) || name.contains(&b'/') { return None; }
+    if name.is_empty() != (depth == 0) || matches!(name, b"." | b"..") || name.contains(&b'/') { return None; }
     let (n, k) = core::str::from_utf8(&d[z + 1..e]).ok()?.split_once(' ')?;
     let (n, k): (i32, usize) = (n.parse().ok()?, k.parse().ok()?);
     *i = e + 1;

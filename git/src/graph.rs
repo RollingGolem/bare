@@ -1,6 +1,5 @@
 // The commit-graph and multi-pack-index share a chunk directory and an object-name table.
-use crate::{other, repo::Repo, store::*};
-use alloc::collections::BTreeMap;
+use crate::{log::Marks, other, repo::Repo, store::*};
 use bare::{prelude::*, sys};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -130,13 +129,13 @@ impl Graph {
     /// Walk exclusions first. Recent commits outside the graph can lead into any layer.
     pub fn count(&self, r: &Repo, tips: &[(Oid, bool)]) -> usize {
         self.verify();
-        let (mut seen, mut recent, mut total) = (vec![false; self.n], BTreeMap::new(), 0);
-        let mut stack = vec![];
+        let (mut seen, mut recent, mut total) = (vec![false; self.n], Marks::default(), 0);
+        let (mut stack, mut ahead) = (vec![], Ahead::default());
         for out in [true, false] {
             let mut pending: Vec<Oid> = tips.iter().filter(|t| t.1 == out).map(|t| t.0).collect();
             while let Some(o) = pending.pop() {
                 if let Some(p) = self.position(&o) { stack.push(p); }
-                else if recent.insert(o, 1u8).is_none() { total += !out as usize; pending.extend(r.commit(&o).parents); }
+                else if recent.add(o, 1) == 0 { total += !out as usize; pending.extend(r.parents(&o, &mut ahead, total > 128)); }
             }
             while let Some(p) = stack.pop() {
                 if core::mem::replace(&mut seen[p], true) { continue; }

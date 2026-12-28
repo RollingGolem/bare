@@ -1,6 +1,6 @@
 // Where a repository keeps its objects: loose files and packs, which are read in place.
-use crate::graph::{multi_index, Graph};
-use bare::{prelude::*, rt, sys, thread::Lock};
+use crate::{graph::{multi_index, Graph}, repo::Commit};
+use bare::{prelude::*, rt, sys, thread::{self, Lock}};
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::arch::x86_64::*;
 use zip::{inflate, some};
@@ -23,7 +23,14 @@ pub fn map(path: &[u8]) -> Option<&'static [u8]> {
     }
 }
 pub fn be32(b: &[u8]) -> u32 { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) }
-pub fn hex(o: &[u8]) -> Vec<u8> { o.iter().flat_map(|b| [b"0123456789abcdef"[*b as usize >> 4], b"0123456789abcdef"[*b as usize & 15]]).collect() }
+pub fn hex(o: &[u8]) -> Vec<u8> { let mut v = vec![]; put_hex(&mut v, o, 2 * o.len()); v }
+pub fn put_hex(v: &mut Vec<u8>, o: &[u8], digits: usize) {
+    let n = digits.min(o.len() * 2);
+    let end = v.len() + n;
+    v.reserve(n + (n & 1));
+    for &b in &o[..n.div_ceil(2)] { v.push(b"0123456789abcdef"[b as usize >> 4]); v.push(b"0123456789abcdef"[b as usize & 15]); }
+    v.truncate(end);
+}
 static NIBBLE: [u8; 256] = { let mut t = [255; 256]; let mut i = 0; while i < 16 { t[b"0123456789abcdef"[i] as usize] = i as u8; t[b"0123456789ABCDEF"[i] as usize] = i as u8; i += 1; } t };
 pub fn nibble(c: u8) -> Option<u8> { match NIBBLE[c as usize] { 255 => None, n => Some(n) } }
 pub fn unhex(s: &[u8]) -> Option<Oid> { let s: &[u8; 40] = s.try_into().ok()?; let (mut o, mut bad) = ([0; 20], 0); for i in 0..20 { let (a, b) = (NIBBLE[s[2 * i] as usize], NIBBLE[s[2 * i + 1] as usize]); bad |= a | b; o[i] = a << 4 | b & 15; } if bad < 16 { Some(o) } else { None } }
@@ -94,14 +101,19 @@ unsafe fn blocks_ni(h: &mut [u32; 5], b: &[u8]) {
 pub fn hash(kind: Kind, b: &[u8]) -> Oid { let mut s = Sha::new(); s.add(format!("{} {}\0", kind.name(), b.len()).as_bytes()); s.add(b); s.end() }
 
 // ---- packs ----
-struct Pack { idx: &'static [u8], n: usize, path: Vec<u8>, data: Lock<Option<&'static [u8]>> }
+struct Pack { idx: &'static [u8], n: usize, path: Vec<u8>, data: Lock<Option<&'static [u8]>>, rev: Lock<Option<&'static [[u8; 4]]>> }
 impl Pack {
     fn fan(&self, b: usize) -> usize { be32(&self.idx[8 + b * 4..]) as usize }
-    fn oid(&self, i: usize) -> &'static [u8] { let at = 1032 + i * 20; &self.idx[at..at + 20] }
+    fn oid(&self, i: usize) -> &'static Oid { let at = 1032 + i * 20; self.idx[at..at + 20].try_into().unwrap() }
     /// Where an id is, or would be.
     fn place(&self, o: &[u8]) -> Result<usize, usize> {
         let (mut a, mut b) = (if o[0] == 0 { 0 } else { self.fan(o[0] as usize - 1) }, self.fan(o[0] as usize));
-        while a < b { let m = (a + b) / 2; match self.oid(m).cmp(o) { core::cmp::Ordering::Less => a = m + 1, core::cmp::Ordering::Greater => b = m, _ => return Ok(m) } }
+        let key = be32(o);
+        while a < b {
+            let m = (a + b) / 2;
+            let x = self.oid(m);
+            match be32(x).cmp(&key).then_with(|| x[4..].cmp(&o[4..])) { core::cmp::Ordering::Less => a = m + 1, core::cmp::Ordering::Greater => b = m, _ => return Ok(m) }
+        }
         Err(a)
     }
     fn offset(&self, i: usize) -> usize {
@@ -113,6 +125,14 @@ impl Pack {
         self.idx.get(at..at + 8).map_or(usize::MAX >> 1, |b| (be32(b) as usize) << 32 | be32(&b[4..]) as usize)
     }
     fn data(&self) -> &'static [u8] { self.data.with(|d| *d.get_or_insert_with(|| map(&self.path).filter(|d| d.len() > 32 && &d[..4] == b"PACK" && be32(&d[8..]) as usize == self.n).unwrap_or(&[]))) }
+    fn reverse(&self) -> &'static [[u8; 4]] {
+        self.rev.with(|d| *d.get_or_insert_with(|| {
+            let name = [&self.path[..self.path.len() - 4], b"rev"].concat();
+            map(&name).filter(|r| r.len() == 52 + self.n * 4 && r.starts_with(b"RIDX\0\0\0\x01\0\0\0\x01")
+                && r[r.len() - 40..r.len() - 20] == self.idx[self.idx.len() - 40..self.idx.len() - 20])
+                .map_or(&[], |r| r[12..12 + self.n * 4].as_chunks().0)
+        }))
+    }
 }
 /// What an entry of a pack starts with: its type, its size, and where its data is.
 enum Base { None(Kind), At(usize), Of(Oid) }
@@ -121,7 +141,7 @@ fn entry(d: &[u8], mut at: usize) -> Option<(Base, usize, usize)> {
     at += 1;
     let t = c >> 4 & 7;
     let (mut size, mut s) = ((c & 15) as usize, 4);
-    while c & 128 != 0 { c = *d.get(at)?; at += 1; size |= ((c & 127) as usize) << s; s += 7; }
+    while c & 128 != 0 { c = *d.get(at)?; at += 1; if s > 60 || s == 60 && c > 15 { return None; } size |= ((c & 127) as usize) << s; s += 7; }
     let base = match t {
         1 => Base::None(Kind::Commit), 2 => Base::None(Kind::Tree), 3 => Base::None(Kind::Blob), 4 => Base::None(Kind::Tag),
         6 => { let mut c = *d.get(at)?; at += 1; let mut o = (c & 127) as usize; while c & 128 != 0 { c = *d.get(at)?; at += 1; o = (o + 1) << 7 | (c & 127) as usize; } if o == 0 { return None; } Base::At(o) }
@@ -150,6 +170,96 @@ fn patch(base: &[u8], d: &[u8]) -> Option<Vec<u8>> {
     if o.len() == size { Some(o) } else { None }
 }
 pub type Data = Arc<Vec<u8>>;
+// Nearby commits can be inflated independently. The walk still chooses each by its full ID.
+const WINDOW: usize = 256 << 10;
+const JOBS: usize = 4096;
+struct Read { id: &'static Oid, row: u32, at: usize, size: usize, commit: Option<Box<Commit>> }
+#[derive(Default)]
+pub struct Ahead {
+    pack: Option<usize>, rev: &'static [[u8; 4]], groups: Vec<Vec<u32>>,
+    group: Option<usize>, jobs: Vec<Read>, slots: Vec<u16>, used: usize, wait: usize,
+}
+impl Ahead {
+    fn open(&mut self, k: usize, p: &Pack, d: &[u8]) {
+        self.pack = Some(k);
+        self.group = None;
+        self.groups.clear();
+        self.rev = p.reverse();
+        // Some writers don't leave a reverse index. Group offsets once for modest packs.
+        if self.rev.is_empty() && p.n <= 2 << 20 && d.len() <= 16 << 30 {
+            self.groups.resize_with(d.len().div_ceil(WINDOW), Vec::new);
+            for i in 0..p.n {
+                if let Some(g) = self.groups.get_mut(p.offset(i) / WINDOW) { g.push(i as u32); }
+            }
+        }
+    }
+    fn slot(&self, o: &Oid) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut i = be32(o) as usize & mask;
+        while self.slots[i] != u16::MAX && self.jobs[self.slots[i] as usize].id != o { i = (i + 1) & mask; }
+        i
+    }
+    fn take(&mut self, o: &Oid) -> Option<Box<Commit>> {
+        if self.jobs.is_empty() { return None; }
+        let i = self.slots[self.slot(o)] as usize;
+        let c = self.jobs.get_mut(i)?.commit.take()?;
+        self.used += 1;
+        Some(c)
+    }
+    pub fn read(&mut self, s: &Store, o: &Oid) -> Option<Box<Commit>> {
+        if let Some(d) = self.take(o) { return Some(d); }
+        if self.wait > 0 { self.wait -= 1; return None; }
+        let (k, at) = s.find(o)?;
+        let p = &s.packs[k];
+        let d = p.data();
+        let group = at / WINDOW;
+        if self.pack == Some(k) && self.group == Some(group) { return None; }
+        if self.used * 4 < self.jobs.len() {
+            self.wait = 128;
+            self.used = self.jobs.len();
+            return None;
+        }
+        if self.pack != Some(k) { self.open(k, p, d); }
+        self.group = Some(group);
+        self.jobs.clear();
+        self.used = 0;
+        self.slots.resize(JOBS * 2, u16::MAX);
+        self.slots.fill(u16::MAX);
+        let mut bytes = 0;
+        let mut add = |a: &mut Ahead, i: usize, at: usize| {
+            if d.get(at).is_none_or(|b| b & 0x70 != 0x10) { return; }
+            if let Some((Base::None(Kind::Commit), size, at)) = entry(d, at) {
+                if size > 16384 || a.jobs.len() >= JOBS || bytes >= 2 << 20 { return; }
+                bytes += size;
+                let id = p.oid(i);
+                let slot = a.slot(id);
+                a.slots[slot] = a.jobs.len() as u16;
+                a.jobs.push(Read { id, row: i as u32, at, size, commit: None });
+            }
+        };
+        if self.rev.is_empty() {
+            for j in 0..self.groups.get(group)?.len() { let i = self.groups[group][j] as usize; add(self, i, p.offset(i)); }
+        } else {
+            let start = self.rev.partition_point(|x| { let i = be32(x) as usize; i < p.n && p.offset(i) / WINDOW < group });
+            for x in &self.rev[start..] {
+                let i = be32(x) as usize;
+                if i >= p.n { break; }
+                let off = p.offset(i);
+                if off / WINDOW != group { break; }
+                add(self, i, off);
+            }
+        }
+        let min = (self.jobs.len() / 4).max(64);
+        thread::each(&mut self.jobs, min, &|j| {
+            let Some(data) = inflate(&d[j.at..], j.size) else { return };
+            if let Some(mut c) = Commit::new(*j.id, Arc::new(data)) {
+                if k == 0 { c.row = j.row; }
+                j.commit = Some(Box::new(c));
+            }
+        });
+        self.take(o)
+    }
+}
 const SLOTS: usize = 256;
 fn slot(at: usize) -> usize { (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) % SLOTS }
 pub struct Store {
@@ -192,7 +302,7 @@ impl Store {
                 let k = be32(&idx[1028..]) as usize;
                 if idx.len() < 1072 + k * 28 || !idx[8..1032].as_chunks::<4>().0.is_sorted() { return None; }
                 if names.binary_search(&&n[..n.len() - 1]).is_ok() { matched += 1; } else { count += k; }
-                packs.push(Pack { idx, n: k, path: [&p[..], b"/", s, b".pack"].concat(), data: Lock::new(None) });
+                packs.push(Pack { idx, n: k, path: [&p[..], b"/", s, b".pack"].concat(), data: Lock::new(None), rev: Lock::new(None) });
             }
             if matched != names.len() { return None; }
         }
@@ -301,17 +411,21 @@ impl Store {
     }
     /// The id in short: as long as it takes to tell it from all others, and at least as long as usual for so many objects.
     pub fn short(&self, o: &[u8], min: Option<usize>) -> Vec<u8> {
+        let mut h = vec![];
+        self.abbrev(&mut h, o, min, u32::MAX);
+        h
+    }
+    pub fn abbrev(&self, h: &mut Vec<u8>, o: &[u8], min: Option<usize>, row: u32) {
         let mut n = min.unwrap_or_else(|| ((usize::BITS - self.count.leading_zeros()) as usize).div_ceil(2).max(7));
         let same = |x: &[u8]| { let k = x.iter().zip(o).take_while(|(a, b)| a == b).count(); if k == 20 { 0 } else { k * 2 + (x[k] >> 4 == o[k] >> 4) as usize + 1 } };
-        for p in &self.packs {
-            let (i, hit) = match p.place(o) { Ok(i) => (i, 1), Err(i) => (i, 0) };
+        for (k, p) in self.packs.iter().enumerate() {
+            let place = if k == 0 && row != u32::MAX { Ok(row as usize) } else { p.place(o) };
+            let (i, hit) = match place { Ok(i) => (i, 1), Err(i) => (i, 0) };
             if i > 0 { n = n.max(same(p.oid(i - 1))); }
             if i + hit < p.n { n = n.max(same(p.oid(i + hit))); }
         }
         n = n.max(self.in_loose(o[0], |l| l.iter().map(|x| same(x)).max().unwrap_or(0)));
-        let mut h = hex(o);
-        h.truncate(n);
-        h
+        put_hex(h, o, n);
     }
     /// The only object whose id starts like this. Err if there are several.
     pub fn starting(&self, s: &[u8]) -> Result<Option<Oid>, ()> {

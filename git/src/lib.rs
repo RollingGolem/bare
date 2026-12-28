@@ -87,15 +87,21 @@ pub fn paths(r: &Repo, v: &[&[u8]]) -> Paths {
         repo::tidy(&p).unwrap_or_else(|| other())
     }).collect()
 }
+fn file(a: &[u8]) -> bool { sys::do_stat(a, false).is_some() || !matches!(sys::errno(), sys::ENOENT | 20) }
 /// Names of commits, and paths, which may come after `--`.
 pub fn split<'a>(r: &Repo, v: &[&'a [u8]]) -> (Vec<&'a [u8]>, Vec<&'a [u8]>) {
+    if v.iter().any(|a| a.is_empty()) { other() }
     if let Some(k) = v.iter().position(|a| *a == b"--") { return (v[..k].to_vec(), v[k + 1..].to_vec()); }
     let is = |a: &[u8]| { let a = a.strip_prefix(b"^").unwrap_or(a); match sys::find(a, b"..") { Some(k) => { let b = a[k + 2..].strip_prefix(b".").unwrap_or(&a[k + 2..]); [&a[..k], b].iter().all(|x| x.is_empty() || r.rev(x).is_some()) } None => r.rev(a).is_some() } };
-    let file = |a: &[u8]| sys::do_stat(a, false).is_some() || !matches!(sys::errno(), sys::ENOENT | 20);
-    let n = v.iter().take_while(|a| !a.starts_with(b"./") && !a.starts_with(b"../") && !matches!(a[..], [b'.'] | [b'.', b'.']) && is(a)).count();
-    // What could be both, or neither, is for the original to explain.
-    if v[..n].iter().any(|a| file(a)) || v[n..].iter().any(|a| !file(a)) { other() }
-    (v[..n].to_vec(), v[n..].to_vec())
+    // Only the first path might be ambiguous. The caller resolves the revisions.
+    for (n, &a) in v.iter().enumerate() {
+        if a.strip_prefix(b"^").is_some_and(file) { other() }
+        let path = a.starts_with(b"./") || a.starts_with(b"../") || matches!(a, b"." | b"..");
+        if !file(a) { if path { other() } continue; }
+        if !path && is(a) || v[n + 1..].iter().any(|a| !file(a)) { other() }
+        return (v[..n].to_vec(), v[n..].to_vec());
+    }
+    (v.to_vec(), vec![])
 }
 /// Where to start from, and what to leave out: A, ^A, A..B.
 fn tips(r: &Repo, v: &[&[u8]]) -> (Vec<(Oid, bool)>, repo::Parents) {
@@ -262,7 +268,7 @@ fn run(r: &Repo, cmd: &[u8], args: &[&'static [u8]], out: &mut Paper) -> i32 {
             _ => other(),
         },
         b"rev-list" => match args {
-            [b"--count", rest @ ..] if !rest.is_empty() && rest.iter().all(|a| !a.is_empty() && a[0] != b'-') => {
+            [b"--count", rest @ ..] if !rest.is_empty() && rest.iter().all(|a| !a.is_empty() && a[0] != b'-' && !file(a.strip_prefix(b"^").unwrap_or(a))) => {
                 let n = log::count(r, tips(r, rest));
                 o.extend(format!("{}\n", n).bytes());
                 0
