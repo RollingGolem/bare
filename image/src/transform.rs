@@ -111,9 +111,11 @@ fn render(mut args: Args, quality: Option<usize>, crc: crc::Mode) -> Option<Vec<
         h = ch.min(h.checked_sub(y)?);
         page = [first.w,first.h,x,y];
     }
-    if let Some(q) = quality.filter(|_| inputs.len() == 1 && resize.is_none()) {
-        if w*h == 0 { return None; }
-        let area = [page[2],page[3],w,h];
+    if w*h == 0 { return None; }
+    let area = [page[2],page[3],w,h];
+    if let Some(size) = resize { (w,h) = resize::Geometry::parse(size)?.dimensions(w,h); }
+    let changed = (w,h) != (area[2],area[3]);
+    if let Some(q) = quality.filter(|_| inputs.len() == 1 && !changed) {
         return jpeg::encode(jpeg::Input::File(inputs.into_iter().next()?,area),q);
     }
     if reset || resize.is_some() { page = [w,h,0,0]; }
@@ -123,16 +125,19 @@ fn render(mut args: Args, quality: Option<usize>, crc: crc::Mode) -> Option<Vec<
     let mut image = Image {
         w,h, pixels: allocate(w,h,fill)?, alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
         bg, chrm: first.chrm || !encode::gray(&bg) || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
-        dates: Some((first.file.ctime,first.file.mtime)), wide, time: first.time || rect.is_some() || files.len()>1, strip,
+        dates: Some((first.file.ctime,first.file.mtime)), wide, time: first.time || changed || rect.is_some() || files.len()>1, strip,
     };
-    let indexed = first.indexed();
-    let mut at = 0;
-    for p in inputs {
-        let area = if let Some([x,y,_,_]) = rect { [x,y,w,h] } else { [0,0,p.w,p.h] };
-        p.decode(area, &mut image.pixels[at..], w)?;
-        at += if side { p.w } else { p.h*w };
+    if changed {
+        resize::apply(first,area,&mut image)?;
+        drop(inputs);
+    } else {
+        let mut at = 0;
+        for p in inputs {
+            let rect = if rect.is_some() { area } else { [0,0,p.w,p.h] };
+            p.decode(rect,&mut image.pixels[at..],w)?;
+            at += if side { p.w } else { p.h*w };
+        }
     }
-    if let Some(geo) = resize { resize::apply(&mut image,geo,indexed)?; }
     if let Some(q) = quality { jpeg::encode(jpeg::Input::Pixels(image),q) } else { encode::png(&mut image,crc) }
 }
 

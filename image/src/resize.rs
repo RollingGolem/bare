@@ -63,10 +63,12 @@ enum Kernel { Mitchell, Lanczos, Sharp, Box }
 
 fn filter(src: usize, dst: usize, kernel: Kernel) -> Vec<Span> {
     let factor = dst as f64 / src as f64;
-    let scale = factor.min(1.0) / if matches!(kernel,Kernel::Sharp) { 0.9812505644269356 } else { 1.0 };
-    let radius = match kernel { Kernel::Mitchell => 2.0, Kernel::Box => 0.5, _ => 3.0 } / scale;
+    // Both biases affect half-way float roundings, even on an unchanged axis.
+    let blur = if matches!(kernel,Kernel::Sharp) { 0.9812505644269356 } else { 1.0 };
+    let width = (1.0/factor+1.0e-12).max(1.0)*blur;
+    let radius = match kernel { Kernel::Mitchell => 2.0, Kernel::Box => 0.5, _ => 3.0 } * width;
+    let scale = 1.0/width;
     (0..dst).map(|i| {
-        // Keep the Q16-HDRI bias at half-way float roundings.
         let center = (i as f64+0.5)/factor + 1.0e-12;
         let start = (center-radius+0.5) as usize;
         let stop = src.min((center+radius+0.5) as usize);
@@ -86,43 +88,48 @@ fn filter(src: usize, dst: usize, kernel: Kernel) -> Vec<Span> {
 
 // HDRI stores each pass in float, accumulating in double with associated alpha.
 #[target_feature(enable = "avx2")]
-fn dot<const ALPHA: bool>(weights: &[f64], mut sample: impl FnMut(usize) -> __m256d) -> [f32;4] {
-    let one = _mm256_set1_pd(1.0);
+fn dot<const ALPHA: bool>(weights: &[f64], uncertain: &mut bool, mut sample: impl FnMut(usize) -> __m256d) -> [f32;4] {
     let mut sum = _mm256_setzero_pd();
+    let mut gamma = 0.0;
     for (i,&v) in weights.iter().enumerate() {
         let p = sample(i);
-        let mut weight = _mm256_set1_pd(v);
-        let p = if ALPHA {
-            weight = _mm256_mul_pd(weight,_mm256_permute4x64_pd::<255>(p));
-            _mm256_blend_pd::<8>(p,one)
-        } else { p };
+        let weight = if ALPHA {
+            let a = _mm256_cvtsd_f64(_mm256_permute4x64_pd::<255>(p));
+            let w = v*(a*(1.0/65535.0));
+            gamma += w;
+            _mm256_set_pd(v,w,w,w)
+        } else { _mm256_set1_pd(v) };
         sum = _mm256_add_pd(sum,_mm256_mul_pd(weight,p));
     }
     if ALPHA {
-        let a = _mm256_cvtsd_f64(_mm256_permute4x64_pd::<255>(sum));
-        let gain = if a.abs() > 1e-7 { 1.0/a } else { 0.0 };
+        // Sub-quantum alpha can affect both hidden colors and the PNG color type.
+        if gamma != 0.0 && gamma.abs() < 1.0e-12 { *uncertain = true; }
+        let gain = if gamma == 0.0 { 0.0 } else { 1.0/gamma };
         sum = _mm256_mul_pd(sum,_mm256_set_pd(1.0,gain,gain,gain));
     }
     unsafe { core::mem::transmute::<__m128,[f32;4]>(_mm256_cvtpd_ps(sum)) }
 }
 
 type Sample = [f32;4];
-enum Source<'a> { Input(&'a [Pixel]), Pass(&'a [Sample]) }
+#[derive(Clone,Copy)]
+enum Source<'a> { File(&'a png::Png,[usize;4]), Input(&'a [Pixel]), Pass(&'a [Sample]) }
 
 #[target_feature(enable = "avx2")]
 fn resample<const ALPHA: bool>(src: Source, (sw,sh): (usize,usize), (w,h): (usize,usize),
-    kernel: Kernel, put: &mut dyn FnMut(usize,usize,Sample)) {
+    kernel: Kernel, put: &mut dyn FnMut(usize,usize,Sample)) -> Option<()> {
     let x = filter(sw,w,kernel);
     let y = filter(sh,h,kernel);
     let horizontal = w as f64/sw as f64 > 1.15*h as f64/sh as f64;
     let (first,second,step,stride,len) = if horizontal { (x,y,1,sw,sh) } else { (y,x,sw,1,sw) };
     let mut line = vec![[0.0f32;4];len];
-    for (i,a) in first.iter().enumerate() {
+    let mut uncertain = false;
+    let mut draw = |src: Source,i: usize,a: &Span,start: usize| {
         for (j,p) in line.iter_mut().enumerate() {
-            let at = a.start*step+j*stride;
-            *p = dot::<ALPHA>(&a.weights,|k| {
+            let at = start*step+j*stride;
+            *p = dot::<ALPHA>(&a.weights,&mut uncertain,|k| {
                 let pos = at+k*step;
                 match src {
+                    Source::File(..) => unreachable!(),
                     Source::Input(data) => {
                         let raw = unsafe { _mm_loadl_epi64(data[pos].as_ptr().cast()) };
                         _mm256_cvtepi32_pd(_mm_cvtepu16_epi32(raw))
@@ -132,41 +139,60 @@ fn resample<const ALPHA: bool>(src: Source, (sw,sh): (usize,usize), (w,h): (usiz
             });
         }
         for (j,b) in second.iter().enumerate() {
-            let v = dot::<ALPHA>(&b.weights,|k| {
+            let v = dot::<ALPHA>(&b.weights,&mut uncertain,|k| {
                 let p = &line[b.start+k];
                 _mm256_cvtps_pd(unsafe { _mm_loadu_ps(p.as_ptr()) })
             });
+            if ALPHA && v[3] != 0.0 && v[3].abs() < 0.5 { uncertain = true; }
             if horizontal { put(i,j,v); } else { put(j,i,v); }
         }
-    }
+    };
+    let mut raw;
+    let src = if let Source::File(p,area) = src {
+        let n = first.iter().map(|a| a.weights.len()).max()?;
+        if !horizontal && 2*n < sh {
+            // Duplicate the ring so even a wrapping span is contiguous.
+            let mut ring = transform::allocate(sw,n*2,[0;4])?;
+            let mut row = vec![[0;4];sw];
+            let (mut seen,mut next) = (0,0);
+            p.bands(area,&mut row,sw,&mut |line| {
+                let at = (seen%n)*sw;
+                ring[at..at+sw].copy_from_slice(line);
+                ring[at+n*sw..at+n*sw+sw].copy_from_slice(line);
+                seen += 1;
+                while let Some(a) = first.get(next) {
+                    if a.start+a.weights.len() > seen { break; }
+                    draw(Source::Input(&ring),next,a,a.start%n);
+                    next += 1;
+                }
+            })?;
+            return (next == first.len() && !uncertain).then_some(());
+        }
+        raw = transform::allocate(sw,sh,[0;4])?;
+        p.decode(area,&mut raw,sw)?;
+        Source::Input(&raw)
+    } else { src };
+    for (i,a) in first.iter().enumerate() { draw(src,i,a,a.start); }
+    (!uncertain).then_some(())
 }
 
 fn pass(src: Source, from: (usize,usize), to: (usize,usize), kernel: Kernel, alpha: bool, mut put: impl FnMut(usize,usize,Sample)) -> Option<()> {
     if !rt::has(1) || (to.0*from.1).max(to.1*from.0) > MAX_PIXELS { return None; }
-    if alpha { unsafe { resample::<true>(src,from,to,kernel,&mut put); } }
-    else { unsafe { resample::<false>(src,from,to,kernel,&mut put); } }
-    Some(())
+    if alpha { unsafe { resample::<true>(src,from,to,kernel,&mut put) } }
+    else { unsafe { resample::<false>(src,from,to,kernel,&mut put) } }
 }
 
 fn default_kernel(complex: bool, zoom: bool) -> Kernel {
     if complex || zoom { Kernel::Mitchell } else { Kernel::Lanczos }
 }
 
-pub fn apply(image: &mut transform::Image, geo: &[u8], indexed: bool) -> Option<()> {
-    let (w,h) = Geometry::parse(geo)?.dimensions(image.w,image.h);
-    if (w,h) == (image.w,image.h) { return Some(()); }
-    image.time = true;
-    let mut pixels = transform::allocate(w,h,[0;4])?;
-    let kernel = default_kernel(image.alpha || indexed,w*h > image.w*image.h);
-    pass(Source::Input(&image.pixels),(image.w,image.h),(w,h),kernel,image.alpha,|x,y,v| {
-        pixels[y*w+x] = if image.wide { v.map(quantum) }
+pub fn apply(p: &png::Png, area: [usize;4], dest: &mut transform::Image) -> Option<()> {
+    let (sw,sh,w,h) = (area[2],area[3],dest.w,dest.h);
+    let kernel = default_kernel(p.alpha || p.indexed(),w*h > sw*sh);
+    pass(Source::File(p,area),(sw,sh),(w,h),kernel,p.alpha,|x,y,v| {
+        dest.pixels[y*w+x] = if dest.wide { v.map(quantum) }
             else { v.map(|x| (x as f64/257.0+0.5) as u8 as u16*257) };
-    })?;
-    image.w = w;
-    image.h = h;
-    image.page = [w,h,0,0];
-    image.pixels = pixels;
-    Some(())
+    })
 }
 
 fn quantum(x: f32) -> u16 { (x as f64+0.5) as u16 }
@@ -183,29 +209,35 @@ pub fn over(px: Sample, bg: Pixel) -> Pixel {
 // The thumbnail path samples at fivefold reduction, then boxes at threefold.
 pub fn tile(p: &png::Png, (w,h): (usize,usize), dest: &mut [Pixel], stride: usize, bg: Pixel, thumb: bool) -> Option<()> {
     let (mut sw,mut sh) = (p.w,p.h);
-    let mut pixels = transform::allocate(sw,sh,[0;4])?;
-    p.decode([0,0,sw,sh],&mut pixels,sw)?;
+    let mut src = Source::File(p,[0,0,sw,sh]);
     let kernel = if thumb { Kernel::Sharp } else { default_kernel(p.alpha || p.indexed(), w*h > sw*sh) };
+    let mut pixels;
     if thumb && sw >= 5*w && sh >= 5*h {
         let (nx,ny) = (4*w,4*h);
+        pixels = transform::allocate(nx,ny,[0;4])?;
+        let mut line = vec![[0;4];sw];
         let sample = |i,n,len| ((2*i+1)*len-1)/(2*n);
         let xs: Vec<usize> = (0..nx).map(|i| sample(i,nx,sw)).collect();
-        for y in 0..ny {
-            let row = sample(y,ny,sh)*sw;
-            for (x,&src) in xs.iter().enumerate() { pixels[y*nx+x] = pixels[row+src]; }
-        }
+        let (mut y,mut pos) = (0,0);
+        p.bands([0,0,sw,sh],&mut line,sw,&mut |row| {
+            if y < ny && pos == sample(y,ny,sh) {
+                for (x,&src) in xs.iter().enumerate() { pixels[y*nx+x] = row[src]; }
+                y += 1;
+            }
+            pos += 1;
+        })?;
+        src = Source::Input(&pixels);
         (sw,sh) = (nx,ny);
     }
     let mut pass2;
-    let src = if thumb && p.w >= 3*w && p.h >= 3*h {
+    if thumb && p.w >= 3*w && p.h >= 3*h {
         let (nx,ny) = (2*w,2*h);
         pass2 = Vec::new();
         pass2.try_reserve_exact(nx*ny).ok()?;
         pass2.resize(nx*ny,[0.0;4]);
-        pass(Source::Input(&pixels),(sw,sh),(nx,ny),Kernel::Box,p.alpha,|x,y,v| pass2[y*nx+x] = v)?;
-        drop(pixels);
+        pass(src,(sw,sh),(nx,ny),Kernel::Box,p.alpha,|x,y,v| pass2[y*nx+x] = v)?;
         (sw,sh) = (nx,ny);
-        Source::Pass(&pass2)
-    } else { Source::Input(&pixels) };
+        src = Source::Pass(&pass2);
+    }
     pass(src,(sw,sh),(w,h),kernel,p.alpha,|x,y,v| dest[y*stride+x] = over(v,bg))
 }
