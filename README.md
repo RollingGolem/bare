@@ -43,7 +43,9 @@ The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results be
 
 On Fedora 45 the five executables total 5.99 MB. The distribution programs total 45.71 MB excluding Python, shared libraries and aliases. Keeping originals for compatibility increases the installed size.
 
-Across 261 native workloads on a Ryzen 7 7800X3D, the median speedup was 2.42× over 31 alternating pairs. All 261 had lower median elapsed time. In a separate 131-pair run pinned to one CPU, Fedora had faster best times for SHA-224 and SHA-256 on 16 MiB. Parallel searches can use more CPU, and some workloads use more peak memory.
+On a Ryzen 7 7800X3D, the installed commands had lower best and median elapsed times on all 261 [native workloads](lib/tests/commands.txt) over 31 alternating pairs. The median speedup was 2.57×. Parallel searches can use more CPU, and some workloads use more peak memory.
+
+Outside that run, Fedora had faster best times for SHA-224 and SHA-256 on 16 MiB over 131 pairs pinned to one CPU. Two of six 16 MiB gzip archives took longer to extract with `tar -xOzf`. Beyond 8 MiB of selected data, tar can decompress twice to validate the archive before writing.
 
 Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`. The folder has 8,383 files, 972 MB.
 
