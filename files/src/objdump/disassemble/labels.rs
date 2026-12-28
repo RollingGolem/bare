@@ -3,7 +3,7 @@ use symbols::Name;
 
 #[derive(Clone, Copy)]
 pub(super) struct Label<'a> {
-    pub name: Name<'a>, pub addr: u64, pub size: u64, pub info: u8, sec: usize,
+    pub name: Name<'a>, pub addr: u64, pub size: u64, pub info: u8, sec: usize, order: u32,
 }
 impl Label<'_> {
     fn rank(&self) -> (bool, bool, bool, bool, u64, &[u8]) {
@@ -28,15 +28,17 @@ impl<'a> Labels<'a> {
         let mut total = 0;
         for i in 1..tab.len() {
             let (sym, _, name) = tab.symbol(img, i)?;
-            // Absolute version symbols can precede the first address in a shared object.
-            if name.base.is_empty() || matches!(sym.sec, 0 | symbols::COMMON) || matches!(sym.info & 15, 4 | 6)
+            // Absolute version symbols and TLS offsets can precede the first code address.
+            if name.base.is_empty() || matches!(sym.sec, 0 | symbols::COMMON) || sym.info & 15 == 4
                 || sym.info & 15 == 3 && !img.elf.sections.get(sym.sec as usize).is_some_and(Section::code) { continue; }
             total += name.base.len();
             if total > LIMIT { return None; }
-            labels.list.push(Label { name, sec: sym.sec as usize, addr: sym.value, size: sym.size, info: sym.info });
+            labels.list.push(Label { name, sec: sym.sec as usize, addr: sym.value, size: sym.size, info: sym.info, order: i as u32 });
         }
         if dynamic.len() > 1 { labels.linkage(img, dynamic)?; }
-        labels.list.sort_unstable_by(|a,b| (a.sec, a.addr).cmp(&(b.sec, b.addr)).then_with(|| a.rank().cmp(&b.rank())));
+        // Equal names at one address can carry different versions. Keep the first in table order.
+        labels.list.sort_unstable_by(|a,b| (a.sec, a.addr).cmp(&(b.sec, b.addr))
+            .then_with(|| a.rank().cmp(&b.rank())).then_with(|| a.order.cmp(&b.order)));
         labels.list.dedup_by_key(|l| (l.sec, l.addr));
         labels.by_addr = (0..labels.list.len()).collect();
         let list = &labels.list;
@@ -70,7 +72,7 @@ impl<'a> Labels<'a> {
                 } else if name.base.is_empty() { continue; }
                 let addr = if sym.sec == 0 { at } else { sym.value };
                 if self.got.len() >= 500000 { return None; }
-                self.got.push((at, Label { name, addr, size: sym.size, sec: sym.sec as usize, info: sym.info }));
+                self.got.push((at, Label { name, addr, size: sym.size, sec: sym.sec as usize, info: sym.info, order: 0 }));
             }
         }
         self.got.sort_unstable_by_key(|g| g.0);
@@ -91,7 +93,7 @@ impl<'a> Labels<'a> {
                 let got = (addr+off as u64+6).wrapping_add_signed(disp as i64);
                 let sym = self.lookup(got)?;
                 let name = Name { hidden: true, undefined: false, version: b"plt", ..sym.name };
-                self.list.push(Label { name, addr, sec, size: 0, info: 0x10 });
+                self.list.push(Label { name, addr, sec, size: 0, info: 0x10, order: u32::MAX });
             }
         }
         Some(())
