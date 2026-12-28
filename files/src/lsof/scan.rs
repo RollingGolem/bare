@@ -17,7 +17,7 @@ fn field<'a>(buf: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 fn read_proc<'a>(buf: &'a mut Buf, path: &[u8]) -> Result<&'a [u8], i32> {
     let fd = crate::open(path)?;
     let data = buf.fill(fd, 4096);
-    unsafe { sys::close(fd); }
+    sys::close(fd);
     data
 }
 

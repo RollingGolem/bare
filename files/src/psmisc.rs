@@ -29,10 +29,10 @@ fn number(b: &[u8]) -> Option<u64> { core::str::from_utf8(b).ok()?.parse().ok() 
 fn words(b: &[u8]) -> impl Iterator<Item = &[u8]> { b.split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty()) }
 
 fn open(path: &[u8], flags: i32) -> Option<i32> {
-    let fd = unsafe { sys::open(path.as_ptr(), flags | sys::O_CLOEXEC, 0) };
+    let fd = sys::open(&path, flags | sys::O_CLOEXEC, 0);
     (fd >= 0).then_some(fd)
 }
-fn close(fd: i32) { unsafe { sys::close(fd); } }
+fn close(fd: i32) { sys::close(fd); }
 
 fn pids(dir: &[u8]) -> Option<Vec<u32>> {
     let list = crate::directory(dir)?;

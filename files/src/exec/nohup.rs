@@ -1,12 +1,12 @@
 use super::*;
 
 fn redirect(fd: i32, to: i32, error: &[u8]) {
-    if fd < 0 || unsafe { sys::dup2(fd, to) } < 0 { die(failure(), &[error, b": ", &sys::strerr(sys::errno())]); }
-    if fd != to { unsafe { sys::close(fd) }; }
+    if fd < 0 || sys::dup2(fd, to) < 0 { die(failure(), &[error, b": ", &sys::strerr(sys::errno())]); }
+    if fd != to { sys::close(fd); }
 }
 
 fn append() -> (i32, Vec<u8>) {
-    let open = |p: &[u8]| unsafe { sys::open(sys::cstr(p).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o600) };
+    let open = |p: &[u8]| sys::open(p, sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o600);
     let file = b"nohup.out";
     let fd = open(file);
     if fd >= 0 { return (fd, named(file)); }
@@ -43,7 +43,7 @@ pub(super) fn run(args: Args) -> i32 {
     };
     let prefix: &[u8] = if input { b"ignoring input and " } else { b"" };
     if input {
-        let fd = unsafe { sys::open(c"/dev/null".as_ptr().cast(), sys::O_WRONLY, 0) };
+        let fd = sys::open(b"/dev/null\0", sys::O_WRONLY, 0);
         redirect(fd, 0, b"failed to render standard input unusable");
     }
     let mut target = 1;
@@ -59,11 +59,11 @@ pub(super) fn run(args: Args) -> i32 {
         if !output { note(&[prefix, b"redirecting standard error to standard output"].concat()); }
         // Report an exec failure to the original terminal.
         saved = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 3);
-        if unsafe { sys::dup2(target, 2) } < 0 { die(failure(), &[b"failed to redirect standard error: ", &sys::strerr(sys::errno())]); }
-        if closed { unsafe { sys::close(target) }; }
+        if sys::dup2(target, 2) < 0 { die(failure(), &[b"failed to redirect standard error: ", &sys::strerr(sys::errno())]); }
+        if closed { sys::close(target); }
     }
     sys::set_signal(1, 1);
     let e = exec(&o.free, None, None);
-    if saved >= 0 { unsafe { sys::dup2(saved, 2) }; }
+    if saved >= 0 { sys::dup2(saved, 2); }
     failed(cmd, e)
 }

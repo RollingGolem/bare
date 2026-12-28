@@ -258,10 +258,10 @@ impl Dump {
                 left -= bytes.len();
                 if let Some(min) = self.strings { self.text(bytes, min); } else { self.rows(bytes); }
             }
-            if name != b"-" && unsafe { sys::close(fd) } < 0 { error(sys::errno()); }
+            if name != b"-" && sys::close(fd) < 0 { error(sys::errno()); }
             if skip == 0 && (left == 0 || self.strings.is_some_and(|m| m.saturating_sub(self.pending.len()) > left)) { break; }
         }
-        if input && unsafe { sys::close(0) } < 0 { say(&[b"standard input: ", &sys::strerr(sys::errno())]); status = 1; }
+        if input && sys::close(0) < 0 { say(&[b"standard input: ", &sys::strerr(sys::errno())]); status = 1; }
         if !opened { return 1; }
         if skip > 0 { die(1, &[b"cannot skip past end of combined input"]); }
         if let Some(min) = self.strings {

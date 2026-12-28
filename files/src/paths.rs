@@ -58,7 +58,7 @@ fn access_supported() -> bool {
 }
 
 fn openat(d: i32, p0: &[u8], flags: i32, mode: u32) -> Result<Fd, i32> {
-    let fd = Fd(result(unsafe { rt::call(257, d as usize, p0.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, mode as usize, 0, 0) })?);
+    let fd = Fd(result(sys::open_at(d, p0, flags | sys::O_CLOEXEC, mode) as isize)?);
     if fd.0 >= 3 { return Ok(fd); }
     // With stderr closed, an error message must never land in the file being changed.
     result(unsafe { rt::call(72, fd.0 as usize, sys::F_DUPFD_CLOEXEC as usize, 3, 0, 0, 0) }).map(Fd)
@@ -78,7 +78,7 @@ fn mkdirat(d: i32, p0: &[u8], mode: u32) -> Result<i32, i32> {
     result(unsafe { rt::call(258, d as usize, p0.as_ptr() as usize, mode as usize, 0, 0, 0) })
 }
 fn unlinkat(d: i32, p0: &[u8], dir: bool) -> Result<i32, i32> {
-    result(unsafe { rt::call(263, d as usize, p0.as_ptr() as usize, if dir { 0x200 } else { 0 }, 0, 0, 0) })
+    result(sys::unlink_at(d, p0, dir) as isize)
 }
 fn linkat(src0: &[u8], d: i32, dest0: &[u8], symbolic: bool, follow: bool) -> Result<i32, i32> {
     let (src, dst) = (src0.as_ptr() as usize, dest0.as_ptr() as usize);

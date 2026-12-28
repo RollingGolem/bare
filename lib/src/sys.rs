@@ -28,8 +28,6 @@ pub struct Sigaction { pub handler: usize, pub flags: u64, pub restorer: usize, 
 #[derive(Clone, Copy)]
 pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, pub isdst: i32, pub _p: i32, pub gmtoff: i64, pub zone: usize }
 #[repr(C)]
-pub struct Dirent { pub ino: u64, pub off: i64, pub reclen: u16, pub typ: u8, pub name: [u8; 256] }
-#[repr(C)]
 pub struct Passwd { pub name: CStr0, pub passwd: CStr0, pub uid: u32, pub gid: u32, pub gecos: CStr0, pub dir: CStr0, pub shell: CStr0 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -42,17 +40,15 @@ macro_rules! sc {
     ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr) => { rt::ret(rt::call($n, $a as usize, $b as usize, $c as usize, $d as usize, $e as usize, $f as usize)) };
 }
 syscalls! {
-    close(fd: i32) -> i32 = 3;
-    stat(p: CStr0, st: *mut Stat) -> i32 = 4;
-    lstat(p: CStr0, st: *mut Stat) -> i32 = 6;
-    access(p: CStr0, m: i32) -> i32 = 21;
-    dup2(a: i32, b: i32) -> i32 = 33;
     fork() -> i32 = 57;
     execve(p: CStr0, argv: *const CStr0, envp: *const CStr0) -> i32 = 59;
-    chdir(p: CStr0) -> i32 = 80;
 }
 
 // The ABI takes scalars or borrows a complete buffer for the duration of the call.
+#[inline] pub fn close(fd: i32) -> i32 { unsafe { sc!(3, fd) as i32 } }
+#[inline] pub fn dup2(a: i32, b: i32) -> i32 { unsafe { sc!(33, a, b) as i32 } }
+#[inline] pub fn access(p: &[u8], m: i32) -> i32 { unsafe { sc!(21, terminated(p).as_ptr(), m) as i32 } }
+#[inline] pub fn chdir(p: &[u8]) -> i32 { unsafe { sc!(80, terminated(p).as_ptr()) as i32 } }
 #[inline] pub fn fstat(fd: i32, st: &mut Stat) -> i32 { unsafe { sc!(5, fd, st as *mut _) as i32 } }
 #[inline] pub fn lseek(fd: i32, off: i64, wh: i32) -> i64 { unsafe { sc!(8, fd, off, wh) as i64 } }
 #[inline] pub fn getpid() -> i32 { unsafe { sc!(39) as i32 } }
@@ -88,7 +84,14 @@ pub fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 {
     unsafe { sc!(72, fd, cmd, arg) as i32 }
 }
 pub fn stdio_open() -> bool { (0..3).all(|fd| fcntl(fd, F_GETFD, 0) >= 0) }
-pub unsafe fn open(p: CStr0, fl: i32, mode: u32) -> i32 { sc!(2, p, fl, mode) as i32 }
+pub fn open(p: &[u8], fl: i32, mode: u32) -> i32 { unsafe { sc!(2, terminated(p).as_ptr(), fl, mode) as i32 } }
+/// Directory-relative open. Returns the descriptor or a negative error number.
+pub fn open_at(dir: i32, p: &[u8], flags: i32, mode: u32) -> i32 {
+    unsafe { rt::call(257, dir as usize, terminated(p).as_ptr() as usize, flags as usize, mode as usize, 0, 0) as i32 }
+}
+pub fn unlink_at(dir: i32, p: &[u8], folder: bool) -> i32 {
+    unsafe { rt::call(263, dir as usize, terminated(p).as_ptr() as usize, if folder { 0x200 } else { 0 }, 0, 0, 0) as i32 }
+}
 pub unsafe fn clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> i32 { rt::ret(rt::rt_clone(f, stack, flags, arg)) as i32 }
 pub unsafe fn getcwd(b: *mut u8, n: usize) -> *mut u8 { if sc!(79, b, n) < 0 { core::ptr::null_mut() } else { b } }
 /// Let the kernel resolve a path to an existing file.
@@ -124,26 +127,6 @@ pub unsafe fn strftime(b: *mut u8, n: usize, f: CStr0, tm: *const Tm) -> usize {
     core::ptr::copy_nonoverlapping(o.as_ptr(), b, o.len());
     o.len()
 }
-pub struct Dir { fd: i32, pos: usize, len: usize, b: Vec<u64> }
-pub unsafe fn opendir(p: CStr0) -> *mut Dir {
-    let fd = open(p, 0o200000 | O_CLOEXEC, 0); // O_DIRECTORY
-    if fd < 0 { return core::ptr::null_mut(); }
-    Box::into_raw(Box::new(Dir { fd, pos: 0, len: 0, b: Vec::with_capacity(4096) }))
-}
-/// Kernel records have Dirent's layout, cut to the name's length.
-pub unsafe fn readdir(d: *mut Dir) -> *mut Dirent {
-    let d = &mut *d;
-    if d.pos >= d.len {
-        let n = sc!(217, d.fd, d.b.as_mut_ptr(), d.b.capacity() * 8);
-        if n <= 0 { return core::ptr::null_mut(); }
-        d.pos = 0;
-        d.len = n as usize;
-    }
-    let e = (d.b.as_mut_ptr() as *mut u8).add(d.pos) as *mut Dirent;
-    d.pos += (*e).reclen as usize;
-    e
-}
-pub unsafe fn closedir(d: *mut Dir) -> i32 { let d = Box::from_raw(d); close(d.fd) }
 pub unsafe fn getpwent() -> *const Passwd { net::next_user() }
 pub unsafe fn getpwuid(u: u32) -> *const Passwd { net::find_user(|p| p.uid == u) }
 pub unsafe fn getpwnam(n: CStr0) -> *const Passwd { let n = from_c(n); net::find_user(|p| from_c(p.name) == n) }
@@ -238,10 +221,10 @@ fn terminated(p: &[u8]) -> alloc::borrow::Cow<'_, [u8]> {
     if p.last() == Some(&0) { p.into() } else { cstr(p).into() }
 }
 pub fn faccessat(dir: i32, path: &[u8], mode: i32, flags: i32) -> i32 {
-    unsafe { sc!(439, dir, terminated(path).as_ptr(), mode, flags) as i32 }
+    unsafe { sc!(if flags == 0 { 269 } else { 439 }, dir, terminated(path).as_ptr(), mode, flags) as i32 }
 }
 pub fn check_access(path: &[u8], mode: i32) -> Result<(), i32> {
-    if unsafe { access(cstr(path).as_ptr(), mode) } == 0 { Ok(()) } else { Err(errno()) }
+    if access(path, mode) == 0 { Ok(()) } else { Err(errno()) }
 }
 /// Appends everything readable from fd.
 pub fn read_all(fd: i32, out: &mut Vec<u8>) -> Result<(), i32> {
@@ -251,17 +234,16 @@ pub fn read_all(fd: i32, out: &mut Vec<u8>) -> Result<(), i32> {
     }
 }
 pub fn read_file(path: &[u8]) -> Result<Vec<u8>, i32> {
-    let fd = unsafe { open(cstr(path).as_ptr(), O_RDONLY | O_CLOEXEC, 0) };
+    let fd = open(path, O_RDONLY | O_CLOEXEC, 0);
     if fd < 0 { return Err(errno()); }
     let mut v = Vec::new();
     let r = read_all(fd, &mut v);
-    unsafe { close(fd) };
+    close(fd);
     r.map(|_| v)
 }
 pub fn do_stat(p: &[u8], follow: bool) -> Option<Stat> {
     let mut st = Stat::default();
-    let c = cstr(p);
-    let rc = unsafe { if follow { stat(c.as_ptr(), &mut st) } else { lstat(c.as_ptr(), &mut st) } };
+    let rc = unsafe { sc!(if follow { 4 } else { 6 }, terminated(p).as_ptr(), &mut st as *mut _) };
     (rc == 0).then_some(st)
 }
 pub fn do_fstat(fd: i32) -> Option<Stat> {
@@ -288,7 +270,7 @@ pub fn fstatfs(fd: i32) -> Result<Fs, i32> {
 /// libselinux ignores a read-only mount, even if the process still has a label.
 pub fn selinux() -> bool {
     statfs(b"/sys/fs/selinux").is_ok_and(|s| s.kind == 0xf97cff8c && s.flags & 1 == 0)
-        && unsafe { access(c"/etc/selinux/config".as_ptr().cast(), 0) == 0 }
+        && access(b"/etc/selinux/config\0", 0) == 0
 }
 pub fn is_dir(p: &[u8]) -> bool { do_stat(p, true).map_or(false, |s| s.mode & S_IFMT == S_IFDIR) }
 pub fn pipe() -> Option<(i32, i32)> {
@@ -305,12 +287,9 @@ pub fn dup_high(fd: i32) -> i32 {
 /// Moves a descriptor to 300 or above, close-on-exec.
 pub fn high(fd: i32) -> i32 {
     if fd >= 300 || fd < 0 { return fd; }
-    unsafe {
-        let n = dup_high(fd);
-        if n < 0 { return fd; }
-        close(fd);
+    let n = dup_high(fd);
+    if n < 0 { return fd; }
         n
-    }
 }
 pub fn signal_mask(how: usize, set: Option<&u64>) -> Result<u64, i32> {
     let mut old = 0u64;
@@ -341,15 +320,30 @@ pub fn cwd() -> Option<Vec<u8>> {
         if getcwd(b.as_mut_ptr(), 4096).is_null() { None } else { Some(from_c(b.as_ptr())) }
     }
 }
+pub fn getdents(fd: i32, buf: &mut [u8]) -> Result<usize, i32> {
+    crate::fs::check(unsafe { rt::call(217, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) })
+}
+/// Visit one buffer at a time. Directory records may have untouched padding.
+pub fn visit(dir: &[u8], mut f: impl FnMut(&[u8], u8)) -> Result<(), i32> {
+    let fd = crate::fs::open(crate::fs::CWD, dir, crate::fs::DIRECTORY, 0)?;
+    let mut buf = vec![0; 32 << 10];
+    loop {
+        let n = getdents(fd.0, &mut buf)?;
+        if n == 0 { return Ok(()); }
+        for (_, kind, name) in entries(&buf[..n]) { f(&name[..name.len()-1], kind); }
+    }
+}
 /// A folder's raw entries; on an error, those before it.
 pub fn list(fd: i32) -> Result<Vec<u8>, (Vec<u8>, i32)> {
-    let mut l: Vec<u8> = Vec::with_capacity(32 << 10);
+    let mut l = vec![0; 4096];
+    let mut at = 0;
     loop {
-        if l.capacity() - l.len() < 8 << 10 { l.reserve(l.len()); }
-        let n = unsafe { rt::call(217, fd as usize, l.as_mut_ptr() as usize + l.len(), l.capacity() - l.len(), 0, 0, 0) }; // getdents64
-        if n == 0 { return Ok(l); }
-        if n < 0 { return Err((l, -n as i32)); }
-        unsafe { l.set_len(l.len() + n as usize) };
+        if l.len() - at < 1024 { l.resize(l.len() * 2, 0); }
+        match getdents(fd, &mut l[at..]) {
+            Ok(0) => { l.truncate(at); return Ok(l); }
+            Ok(n) => at += n,
+            Err(e) => { l.truncate(at); return Err((l, e)); }
+        }
     }
 }
 /// More than 10,000 files are taken by inode where that saves a disk work, as GNU's tools do.
@@ -384,6 +378,27 @@ pub fn perms(m: u32, known: bool, o: &mut Vec<u8>) {
         o.push(if b & 2 != 0 { b'w' } else { b'-' });
         o.push(match (b & 1 != 0, m & s != 0) { (true, true) => x, (false, true) => x.to_ascii_uppercase(), (true, false) => b'x', _ => b'-' });
     }
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct Statx {
+    pub mask: u32, pub blksize: u32, attrs: u64,
+    pub links: u32, pub uid: u32, pub gid: u32, pub mode: u16, spare: u16,
+    pub ino: u64, pub size: u64, pub blocks: u64, supported: u64,
+    pub atime: Timespec, pub birth: Timespec, pub ctime: Timespec, pub mtime: Timespec,
+    pub rdev: [u32; 2], pub dev: [u32; 2], pub mount: u64, extra: [u64; 13],
+}
+const _: () = assert!(size_of::<Statx>() == 256);
+pub fn statx_at(dir: i32, path: &[u8], flags: usize, mask: usize) -> Result<Statx, i32> {
+    let mut s = Statx::default();
+    let r = unsafe { rt::call(332, dir as usize, terminated(path).as_ptr() as usize, flags, mask, &mut s as *mut _ as usize, 0) };
+    if r < 0 { Err(-r as i32) } else { Ok(s) }
+}
+pub fn readlink_at(dir: i32, path: &[u8], buf: &mut [u8]) -> isize {
+    unsafe { rt::call(267, dir as usize, terminated(path).as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) }
+}
+pub fn getxattr(path: &[u8], follow: bool, key: &[u8], buf: &mut [u8]) -> isize {
+    unsafe { rt::call(if follow { 191 } else { 192 }, terminated(path).as_ptr() as usize, terminated(key).as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) }
 }
 /// What is at a path from an open folder, or the error.
 pub fn stat_at(dir: i32, p0: &[u8], follow: bool) -> Result<Stat, i32> {

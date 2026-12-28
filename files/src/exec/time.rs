@@ -68,7 +68,7 @@ Fields include %C command, %x exit status, %e seconds, %E elapsed,
     if verbose { format = VERBOSE; portable = false; }
     let fd = if let Some(p) = path {
         let flags = sys::O_CLOEXEC | sys::O_CREAT | sys::O_WRONLY | if append { sys::O_APPEND } else { sys::O_TRUNC };
-        let f = unsafe { sys::open(sys::cstr(p).as_ptr(), flags, 0o666) };
+        let f = sys::open(p, flags, 0o666);
         if f < 0 { cli::die(125, &[p, b": ", &sys::strerr(sys::errno())]); }
         f
     } else { 2 };

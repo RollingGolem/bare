@@ -39,7 +39,7 @@ pub fn other() -> ! {
         let Some((from, to)) = sys::pipe() else { cli::exit(128) };
         let pid = unsafe { rt::call(57, 0, 0, 0, 0, 0, 0) }; // fork
         if pid != 0 {
-            unsafe { sys::close(to) };
+            sys::close(to);
             let mut b = vec![0u8; 64 << 10];
             loop {
                 let n = unsafe { rt::call(0, from as usize, b.as_mut_ptr() as usize, b.len(), 0, 0, 0) }.max(0) as usize; // read
@@ -293,7 +293,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let (mut i, mut config) = (1, vec![]);
     while i < args.len() && args[i].first() == Some(&b'-') {
         match args[i] {
-            b"-C" => { if HOME.load(core::sync::atomic::Ordering::Relaxed) < 0 { HOME.store(unsafe { sys::open(b".\0".as_ptr(), 0o10200000 | sys::O_CLOEXEC, 0) }, core::sync::atomic::Ordering::Relaxed); } let d = args.get(i + 1).copied().unwrap_or_else(|| other()); if !d.is_empty() && unsafe { rt::call(80, sys::cstr(d).as_ptr() as usize, 0, 0, 0, 0, 0) } < 0 { other() } i += 1; } // chdir
+            b"-C" => { if HOME.load(core::sync::atomic::Ordering::Relaxed) < 0 { HOME.store(sys::open(b".\0", 0o10200000 | sys::O_CLOEXEC, 0), core::sync::atomic::Ordering::Relaxed); } let d = args.get(i + 1).copied().unwrap_or_else(|| other()); if !d.is_empty() && unsafe { rt::call(80, sys::cstr(d).as_ptr() as usize, 0, 0, 0, 0, 0) } < 0 { other() } i += 1; } // chdir
             b"-c" => { let v = args.get(i + 1).copied().unwrap_or_else(|| other()); let k = sys::find_byte(v, b'=').unwrap_or_else(|| other()); if v[..k].iter().filter(|c| **c == b'.').count() != 1 { other() } config.push((v[..k].to_ascii_lowercase(), v[k + 1..].to_vec())); i += 1; }
             b"--no-pager" | b"--no-optional-locks" | b"-P" => {}
             _ => other(),

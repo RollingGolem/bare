@@ -18,13 +18,11 @@ pub fn dir(p: &[u8]) -> &[u8] {
 
 /// A symlink need not have a useful size, particularly under /proc.
 pub fn readlink(p: &[u8]) -> Result<Vec<u8>, i32> {
-    let name = sys::cstr(p);
-    let mut out = Vec::<u8>::with_capacity(128);
+    let mut out = vec![0; 128];
     loop {
-        let n = unsafe { rt::call(89, name.as_ptr() as usize, out.as_mut_ptr() as usize, out.capacity(), 0, 0, 0) };
-        if n < 0 { return Err(-n as i32); }
-        if (n as usize) < out.capacity() { unsafe { out.set_len(n as usize); } return Ok(out); }
-        out.reserve(out.capacity() * 2);
+        let n = crate::fs::check(sys::readlink_at(crate::fs::CWD, p, &mut out))?;
+        if n < out.len() { out.truncate(n); return Ok(out); }
+        out.resize(out.len() * 2, 0);
     }
 }
 

@@ -33,7 +33,7 @@ impl Groups {
         let mut i = 0;
         while i < self.paths.len() {
             let path = [root, &self.paths[i].1, b"\0"].concat();
-            let fd = unsafe { sys::open(path.as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+            let fd = sys::open(&path, 0o200000 | sys::O_CLOEXEC, 0);
             if fd >= 0 {
                 if let Ok(list) = sys::list(fd) {
                     for (ino, kind, name) in sys::entries(&list) {
@@ -42,7 +42,7 @@ impl Groups {
                         self.paths.push((ino, [parent, b"/", &name[..name.len()-1]].concat()));
                     }
                 }
-                unsafe { sys::close(fd); }
+                sys::close(fd);
             }
             i += 1;
         }

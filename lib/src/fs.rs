@@ -116,12 +116,11 @@ pub fn privileged() -> bool {
 
 pub struct Fd(pub i32);
 impl Drop for Fd {
-    fn drop(&mut self) { if self.0 >= 0 { unsafe { sys::close(self.0); } } }
+    fn drop(&mut self) { if self.0 >= 0 { sys::close(self.0); } }
 }
 
 pub fn open(dir: i32, path: &[u8], flags: i32, mode: u32) -> Io<Fd> {
-    let p = sys::cstr(path);
-    check(unsafe { rt::call(257, dir as usize, p.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, mode as usize, 0, 0) }).map(|n| Fd(n as i32))
+    check(sys::open_at(dir, path, flags | sys::O_CLOEXEC, mode) as isize).map(|n| Fd(n as i32))
 }
 /// A complete getdents64 list for sys::entries.
 pub fn entries(path: &[u8], follow: bool) -> Io<Vec<u8>> {
@@ -160,7 +159,7 @@ pub fn root(dirs: &[&[u8]]) -> Io<Fd> {
 
 impl Fd {
     pub fn finish(mut self) -> Io<()> {
-        if unsafe { sys::close(core::mem::replace(&mut self.0, -1)) } == 0 { Ok(()) } else { Err(sys::errno()) }
+        if sys::close(core::mem::replace(&mut self.0, -1)) == 0 { Ok(()) } else { Err(sys::errno()) }
     }
     pub fn stat(&self) -> Io<Stat> { sys::do_fstat(self.0).ok_or_else(sys::errno) }
     pub fn beneath(&self, name: &[u8], flags: i32, mode: u32) -> Io<Fd> {
@@ -210,11 +209,10 @@ impl Fd {
         check(unsafe { rt::call(266, t.as_ptr() as usize, self.0 as usize, p.as_ptr() as usize, 0, 0, 0) }).map(drop)
     }
     pub fn readlink(&self, leaf: &[u8]) -> Io<Vec<u8>> {
-        let mut v = Vec::<u8>::with_capacity(4096);
-        let p = sys::cstr(leaf);
-        let n = check(unsafe { rt::call(267, self.0 as usize, p.as_ptr() as usize, v.as_mut_ptr() as usize, v.capacity(), 0, 0) })?;
-        if n == v.capacity() { return Err(36); }
-        unsafe { v.set_len(n); }
+        let mut v = vec![0; 4096];
+        let n = check(sys::readlink_at(self.0, leaf, &mut v))?;
+        if n == v.len() { return Err(36); }
+        v.truncate(n);
         Ok(v)
     }
     pub fn chmod(&self, mode: u32) -> Io<()> {

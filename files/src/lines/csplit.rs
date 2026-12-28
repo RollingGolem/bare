@@ -283,7 +283,7 @@ impl Piece<'_> {
         self.bytes = 0;
         // Do not expose a created file before its name is included in cleanup.
         let old = sys::signal_mask(0, Some(&!0)).unwrap_or_else(|e| self.fail(e));
-        self.fd = unsafe { sys::open(self.path.as_ptr(), sys::O_CREAT | sys::O_CLOEXEC | sys::O_WRONLY | sys::O_TRUNC, 0o666) };
+        self.fd = sys::open(&self.path, sys::O_CREAT | sys::O_CLOEXEC | sys::O_WRONLY | sys::O_TRUNC, 0o666);
         if self.fd >= 0 { self.files.count.store(n+1, Release); }
         if let Err(e) = sys::signal_mask(2, Some(&old)) { self.fail(e); }
         if self.fd < 0 { self.fail(sys::errno()); }
@@ -299,7 +299,7 @@ impl Piece<'_> {
         if self.fd < 0 { return; }
         self.write(&self.buf);
         self.buf.clear();
-        if unsafe { sys::close(self.fd) } < 0 { self.fail(sys::errno()); }
+        if sys::close(self.fd) < 0 { self.fail(sys::errno()); }
         self.fd = -1;
         if self.elide && self.bytes == 0 {
             let r = unlink(&self.path);

@@ -30,7 +30,7 @@ impl Input {
             self.line = 0;
             if name == b"-" { self.name = Some(b"<stdin>"); self.fd = 0; return true; }
             self.name = Some(name);
-            self.fd = unsafe { sys::open(sys::cstr(name).as_ptr(),sys::O_RDONLY | sys::O_CLOEXEC,0) };
+            self.fd = sys::open(name,sys::O_RDONLY | sys::O_CLOEXEC,0);
             if self.fd >= 0 { return true; }
             message(&[b"error: Could not open file ",name,b": ",&sys::strerr(sys::errno())]);
             self.failed = true;
@@ -59,7 +59,7 @@ impl Input {
                 0
             });
             if n == 0 {
-                if self.fd != 0 { unsafe { sys::close(self.fd); } }
+                if self.fd != 0 { sys::close(self.fd); }
                 self.fd = -1;
                 if len > 0 { self.end = len; return true; }
             }

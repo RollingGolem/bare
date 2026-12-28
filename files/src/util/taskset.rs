@@ -84,8 +84,8 @@ fn get(pid: i32, set: &mut Vec<u64>) -> Result<(), i32> {
 }
 
 fn proc_file(pid: i32, name: &core::ffi::CStr) -> (i32, i32) {
-    let dir = unsafe { sys::open(format!("/proc/{pid}\0").as_ptr(), sys::O_CLOEXEC, 0) };
-    let fd = if dir < 0 { -1 } else { unsafe { rt::call(257, dir as usize, name.as_ptr() as usize, sys::O_CLOEXEC as usize, 0, 0, 0) as i32 } };
+    let dir = sys::open(format!("/proc/{pid}\0").as_bytes(), sys::O_CLOEXEC, 0);
+    let fd = if dir < 0 { -1 } else { sys::open_at(dir, name.to_bytes_with_nul(), sys::O_CLOEXEC, 0) };
     (dir, fd)
 }
 
@@ -94,7 +94,7 @@ fn restricted(pid: i32) -> Option<bool> {
     if fd < 0 { return None; }
     let mut buf = [0; 1024];
     let n = sys::read(fd, &mut buf);
-    unsafe { sys::close(fd); }
+    sys::close(fd);
     let buf = &buf[..n.max(0) as usize];
     let status = buf.get(rt::memrchr(buf, b')')? + 2..)?;
     let mut flags = status.split(|&c| c == b' ').nth(6)?;
@@ -176,7 +176,7 @@ pub(super) fn run(args: Args) -> i32 {
                 if !apply(id as i32, &mut old, &new, as_list, &mut out) { return out.finish(1); }
             }
         }
-        unsafe { sys::close(fd); sys::close(dir); }
+        sys::close(fd); sys::close(dir);
     } else if !apply(pid, &mut old, &new, as_list, &mut out) { return out.finish(1); }
     if pid == 0 { execute(&o.free[1..], !as_list); }
     out.finish(0)

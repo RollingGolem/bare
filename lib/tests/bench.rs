@@ -11,11 +11,11 @@ bare::program!(main);
 
 fn env(key: &[u8]) -> Option<&'static str> { str::from_utf8(rt::getenv(key)?).ok() }
 fn open(path: &str, flags: i32) -> i32 {
-    let fd = unsafe { sys::open(sys::cstr(path.as_bytes()).as_ptr(), flags | sys::O_CLOEXEC, 0o600) };
+    let fd = sys::open(path.as_bytes(), flags | sys::O_CLOEXEC, 0o600);
     assert!(fd >= 0, "{path}");
     fd
 }
-fn close(fd: i32) { unsafe { sys::close(fd); } }
+fn close(fd: i32) { sys::close(fd); }
 fn mkdir(name: &str) {
     assert_eq!(unsafe { rt::call(83, sys::cstr(name.as_bytes()).as_ptr() as usize, 0o700, 0, 0, 0, 0) }, 0);
 }
@@ -26,19 +26,11 @@ fn write(path: &str, data: &[u8]) {
     close(fd);
 }
 fn cleanup(path: &str) {
-    unsafe {
-        let d = sys::opendir(sys::cstr(path.as_bytes()).as_ptr());
-        assert!(!d.is_null());
-        loop {
-            let e = sys::readdir(d);
-            if e.is_null() { break; }
-            let name = sys::from_c(ptr::addr_of!((*e).name).cast());
-            if matches!(&name[..], b"." | b"..") { continue; }
-            let p = [path.as_bytes(), b"/", &name, b"\0"].concat();
-            assert_eq!(rt::call(if (*e).typ == 4 { 84 } else { 87 }, p.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
-        }
-        sys::closedir(d);
-    }
+    sys::visit(path.as_bytes(), |name, kind| {
+        if matches!(name, b"." | b"..") { return; }
+        let p = [path.as_bytes(), b"/", name, b"\0"].concat();
+        assert_eq!(sys::unlink_at(-100, &p, kind == 4), 0);
+    }).unwrap();
 }
 fn archives(mut text: &[u8]) {
     let len = (text.len() as u32).to_le_bytes();
@@ -261,7 +253,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let original_env = &helper_env[2];
     mkdir(&dir);
     let path = sys::cstr(dir.as_bytes());
-    assert_eq!(sys::chdir(path.as_ptr()), 0);
+    assert_eq!(sys::chdir(&path), 0);
     sys::set_signal(sys::SIGPIPE, 0);
     assert_eq!(sys::setrlimit(1, &[128 << 20; 2]), 0);
     assert_eq!(sys::setrlimit(4, &[0; 2]), 0);
@@ -285,7 +277,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         let tool = words[0];
         if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
         let paths = roots.map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
-        if paths.iter().any(|p| sys::access(p.as_ptr(), 1) != 0) {
+        if paths.iter().any(|p| sys::access(&p, 1) != 0) {
             cli::say(&[b"missing ", tool.as_bytes()]);
             failed = true;
             continue;
@@ -363,7 +355,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         total += 1;
     }
     cleanup(".");
-    assert_eq!(sys::chdir(c"/".as_ptr().cast()), 0);
+    assert_eq!(sys::chdir(b"/\0"), 0);
     assert_eq!(rt::call(84, path.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
     (failed || total == 0) as i32
 }

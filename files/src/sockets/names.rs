@@ -46,7 +46,7 @@ impl Drop for File {
 impl File {
     fn services() -> Self {
         unsafe {
-            let fd = sys::open(c"/etc/services".as_ptr().cast(), sys::O_RDONLY | sys::O_CLOEXEC, 0);
+            let fd = sys::open(b"/etc/services\0", sys::O_RDONLY | sys::O_CLOEXEC, 0);
             if fd < 0 { return Self::default(); }
             let len = sys::do_fstat(fd).and_then(|s| u32::try_from(s.size).ok()).unwrap_or(0) as usize;
             let p = rt::call(9, 0, len, 1, 2, fd as usize, 0); // mmap(PROT_READ, MAP_PRIVATE)
@@ -186,14 +186,14 @@ pub(super) fn task(pid: u32) -> Option<Vec<u8>> {
 }
 
 fn ids(path: &[u8], mut visit: impl FnMut(i32, u32, &[u8])) {
-    let fd = unsafe { sys::open(path.as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+    let fd = sys::open(&path, 0o200000 | sys::O_CLOEXEC, 0);
     if fd < 0 { return; }
     if let Ok(list) = sys::list(fd) {
         for (_, _, s) in sys::entries(&list) {
             if let Some(n) = decimal(&s[..s.len()-1]) { visit(fd, n, s); }
         }
     }
-    unsafe { sys::close(fd); }
+    sys::close(fd);
 }
 
 struct Task { name: Vec<u8>, pid: u32, tid: u32 }
@@ -209,7 +209,7 @@ impl Users {
         let index = self.tasks.len();
         ids(&proc_path(tid, b"/fd\0"), |dir, fd, s| {
             let mut link = [0u8; 32];
-            let n = unsafe { rt::call(267, dir as usize, s.as_ptr() as usize, link.as_mut_ptr() as usize, link.len(), 0, 0) };
+            let n = sys::readlink_at(dir, &s, &mut link);
             if n < 10 || !link.starts_with(b"socket:[") { return; }
             let Some(ino) = decimal(&link[8..n as usize - 1]) else { return; };
             if self.tasks.len() == index {

@@ -24,10 +24,10 @@ pub(super) fn read(input: Input, mut files: Vec<Vec<u8>>) -> Vec<File> {
             let st = sys::do_stat(&path, true).unwrap_or_else(|| error(sys::errno()));
             match st.mode & sys::S_IFMT {
                 sys::S_IFDIR => {
-                    let fd = unsafe { sys::open(sys::cstr(&path).as_ptr(), sys::O_CLOEXEC | 0o200000, 0) };
+                    let fd = sys::open(&path, sys::O_CLOEXEC | 0o200000, 0);
                     if fd < 0 { error(sys::errno()); }
                     let entries = sys::list(fd).unwrap_or_default();
-                    unsafe { sys::close(fd); }
+                    sys::close(fd);
                     let mut names: Vec<_> = sys::entries(&entries).map(|(_, _, n)| &n[..n.len()-1])
                         .filter(|n| !n.starts_with(b".") && n.ends_with(b".fstab")).collect();
                     names.sort_unstable_by(|a, b| version_cmp(a, b));

@@ -82,7 +82,7 @@ impl Staged<'_> {
         let matches = |p: &[u8], s: Stat| at(p).is_ok_and(|now| version(now) == version(s));
         let d = dir.0 as usize;
         let swap = || fs::check(unsafe { rt::call(316, d, backup.as_ptr() as usize, d, path.as_ptr() as usize, 2, 0) }).map(drop);
-        let unlink = || fs::check(unsafe { rt::call(263, d, backup.as_ptr() as usize, 0, 0, 0, 0) }).map(drop);
+        let unlink = || fs::check(sys::unlink_at(d as i32, &backup, false) as isize).map(drop);
 
         // Defer termination only while the scratch name is visible.
         let mask = sys::signal_mask(0, Some(&!0))?;

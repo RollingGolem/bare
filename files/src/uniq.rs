@@ -97,8 +97,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let error = |f: &[u8], e| die(1, &[&prefix(f), b": ", &sys::strerr(e)]);
     let fd = open(f).unwrap_or_else(|e| error(f, e));
     if let Some(&dst) = p.free.get(1).filter(|s| **s != b"-") {
-        let to = unsafe { sys::open(sys::cstr(dst).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, 0o666) };
-        if to < 0 || unsafe { sys::dup2(to, 1) } < 0 { error(dst, sys::errno()); }
+        let to = sys::open(dst, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC, 0o666);
+        if to < 0 || sys::dup2(to, 1) < 0 { error(dst, sys::errno()); }
         if to != 1 { close(to); }
     }
     let utf8 = locale::cur(0).utf8;
@@ -141,6 +141,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if !first && matches!(delim, 2 | 4) { out.put(&[eol]); }
     out.flush();
     close(fd);
-    if unsafe { sys::close(1) } != 0 { die(1, &[b"write error: ", &sys::strerr(sys::errno())]); }
+    if sys::close(1) != 0 { die(1, &[b"write error: ", &sys::strerr(sys::errno())]); }
     0
 }

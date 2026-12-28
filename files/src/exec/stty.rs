@@ -62,17 +62,15 @@ impl Device {
     fn error(&self, e: i32) -> ! { self.fail(&[&self.label(), b": ", &sys::strerr(e)]) }
     fn open(&self) {
         let Some(path) = self.path else { return };
-        unsafe {
-            // A serial port may wait for carrier detect unless opened nonblocking.
-            let fd = sys::open(path.as_ptr(), 0o4000 | 0o400, 0); // O_NONBLOCK | O_NOCTTY
-            if fd < 0 { self.error(sys::errno()); }
-            if fd != 0 {
-                if sys::dup2(fd, 0) < 0 { self.error(sys::errno()); }
-                sys::close(fd);
-            }
-            let flags = sys::fcntl(0, 3, 0);
-            if flags < 0 || sys::fcntl(0, 4, flags & !0o4000) < 0 { self.error(sys::errno()); }
+        // A serial port may wait for carrier detect unless opened nonblocking.
+        let fd = sys::open(&path, 0o4000 | 0o400, 0); // O_NONBLOCK | O_NOCTTY
+        if fd < 0 { self.error(sys::errno()); }
+        if fd != 0 {
+            if sys::dup2(fd, 0) < 0 { self.error(sys::errno()); }
+            sys::close(fd);
         }
+        let flags = sys::fcntl(0, 3, 0);
+        if flags < 0 || sys::fcntl(0, 4, flags & !0o4000) < 0 { self.error(sys::errno()); }
     }
     fn request<T>(&self, op: usize, data: &mut T) {
         let r = ioctl(0, op, data);

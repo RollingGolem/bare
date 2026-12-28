@@ -1,5 +1,4 @@
 // Searches one file at a time: reading, choosing lines, and writing them the way GNU grep does.
-#![forbid(unsafe_code)]
 use crate::show::{Encoding, Rg};
 use bare::{prelude::*, rt::{self, memchr, memrchr}, scan::Scan, sys};
 

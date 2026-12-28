@@ -93,12 +93,12 @@ impl Proc {
         self.read_limit(name, buf, buf.0.capacity().min(ARG_MAX))
     }
     fn read_limit<'a>(&mut self, name: &[u8], buf: &'a mut Buf, limit: usize) -> Option<&'a mut Vec<u8>> {
-        let fd = unsafe { sys::open(self.path(name).as_ptr(), sys::O_CLOEXEC, 0) };
+        let fd = sys::open(&self.path(name), sys::O_CLOEXEC, 0);
         if fd < 0 { return None; }
         let mut ok = buf.fill(fd, limit).is_ok();
         // A long supplementary group list can span more than one read.
         if ok && buf.0.len() == limit && name == b"status" { ok = sys::read_all(fd, &mut buf.0).is_ok(); }
-        unsafe { sys::close(fd); }
+        sys::close(fd);
         ok.then_some(&mut buf.0)
     }
     fn inode(&mut self, file: &[u8]) -> u64 { sys::stat_at(-100, self.path(file), true).map_or(0, |s| s.ino) }

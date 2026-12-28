@@ -1,4 +1,5 @@
 // grep: GNU grep's options and output, on our own library. See ../README.md.
+#![forbid(unsafe_code)]
 #![no_std]
 #[macro_use]
 extern crate alloc;

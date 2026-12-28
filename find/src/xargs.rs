@@ -149,12 +149,12 @@ impl Runner {
             for (i, a) in argv[..argv.len() - 1].iter().enumerate() { if i > 0 { t.push(b' '); } quote(&unsafe { sys::from_c(*a) }, Style::ShellEscape, &mut t); }
             t.extend_from_slice(if self.ask { b"?..." } else { b"\n" });
             if self.ask {
-                let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) };
+                let fd = sys::open(b"/dev/tty\0", sys::O_CLOEXEC, 0);
                 if fd < 0 { t.truncate(t.len() - 4); let _ = sys::write_all(2, &t); let e = sys::strerr(sys::errno()); self.quit(1, &[b"failed to open /dev/tty for reading: ", &e]); }
                 let _ = sys::write_all(2, &t);
                 let (mut c, mut yes, mut n) = ([0u8], false, 0);
                 while sys::read(fd, &mut c) == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
-                unsafe { sys::close(fd) };
+                sys::close(fd);
                 if !yes { self.batch.clear(); return; }
             } else { let _ = sys::write_all(2, &t); }
         }
@@ -170,13 +170,13 @@ impl Runner {
             env.as_ptr()
         } else { rt::envp() };
         let input = if self.tty {
-            let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) };
+            let fd = sys::open(b"/dev/tty\0", sys::O_CLOEXEC, 0);
             // GNU's child aborts before exec. Preserve the exit status without crashing.
             if fd < 0 { let e = sys::strerr(sys::errno()); self.quit(125, &[&named(b"/dev/tty"), b": ", &e]); }
             fd
         } else { self.input };
         let r = proc::start(&argv, envp, -1, [input, -1]);
-        if self.tty { unsafe { sys::close(input) }; }
+        if self.tty { sys::close(input); }
         match r {
             Ok(pid) => self.running[k] = Some(pid),
             Err(e) => { let n = unsafe { sys::from_c(argv[0]) }; self.quit(if e == 2 { 127 } else { 126 }, &[b"failed to run command ", &named(&n), b": ", &sys::strerr(e)]) }
@@ -228,13 +228,13 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if end.is_some() && stop.is_some() { cli::say(&[b"warning: the -E option has no effect if -0 or -d is used.\n"]); }
     let mut input = Input { fd: 0, buf: vec![], at: 0, end, stop, warned: false, lines: by == By::Text, max: 0, first: true };
     if let Some(f) = file.filter(|f| *f != b"-") {
-        input.fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_CLOEXEC, 0) };
+        input.fd = sys::open(f, sys::O_CLOEXEC, 0);
         if input.fd < 0 { cli::die(1, &[b"Cannot open input file ", &named(f), b": ", &sys::strerr(sys::errno())]); }
     } else {
         // Commands get nothing to read, and don't take our input.
         input.fd = sys::dup_high(0);
         if input.fd < 0 { input.fd = 0; }
-        r.input = unsafe { sys::open(b"/dev/null\0".as_ptr(), sys::O_CLOEXEC, 0) };
+        r.input = sys::open(b"/dev/null\0", sys::O_CLOEXEC, 0);
     }
     if let Some(slot) = &r.slot {
         let k = [slot, &b"="[..]].concat();

@@ -16,7 +16,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"tee" => tee(args),
         _ => cli::original(args),
     };
-    if unsafe { sys::close(1) } < 0 && sys::errno() != 9 { die(1, &[b"write error: ", &sys::strerr(sys::errno())]); }
+    if sys::close(1) < 0 && sys::errno() != 9 { die(1, &[b"write error: ", &sys::strerr(sys::errno())]); }
     status
 }
 
@@ -65,17 +65,17 @@ fn sync(args: &[&'static [u8]]) -> i32 {
         let p = sys::cstr(name);
         let mut error = |msg: &[u8], e| { say(&[msg, &named(name), b": ", &sys::strerr(e)]); status = 1; };
         // Don't wait for a writer when the file is a FIFO. Try write-only files too.
-        let mut fd = unsafe { sys::open(p.as_ptr(), NONBLOCK, 0) };
+        let mut fd = sys::open(&p, NONBLOCK, 0);
         if fd < 0 {
             let e = sys::errno();
-            fd = unsafe { sys::open(p.as_ptr(), sys::O_WRONLY | NONBLOCK, 0) };
+            fd = sys::open(&p, sys::O_WRONLY | NONBLOCK, 0);
             if fd < 0 { error(b"error opening ", e); continue; }
         }
         let flags = sys::fcntl(fd, 3, 0);
         if flags < 0 || sys::fcntl(fd, 4, flags & !NONBLOCK) < 0 {
             error(b"couldn't reset non-blocking mode ", sys::errno());
         } else if let Err(e) = flush_fd(fd, how) { error(b"error syncing ", e); }
-        if unsafe { sys::close(fd) } < 0 { error(b"failed to close ", sys::errno()); }
+        if sys::close(fd) < 0 { error(b"failed to close ", sys::errno()); }
     }
     status
 }
@@ -110,11 +110,11 @@ fn tee(args: &[&'static [u8]]) -> i32 {
     outputs.push((1, &b"standard output"[..], fifo(1)));
     let flags = sys::O_WRONLY | sys::O_CREAT | if append { sys::O_APPEND } else { sys::O_TRUNC };
     for name in o.free {
-        let mut fd = unsafe { sys::open(sys::cstr(name).as_ptr(), flags, 0o666) };
+        let mut fd = sys::open(name, flags, 0o666);
         if (0..3).contains(&fd) {
             let low = fd;
             fd = sys::fcntl(low, sys::F_DUPFD, 3);
-            unsafe { sys::close(low); }
+            sys::close(low);
         }
         if fd < 0 { fail(name, sys::errno()); } else { outputs.push((fd, name, fifo(fd))); }
     }
@@ -144,11 +144,11 @@ fn tee(args: &[&'static [u8]]) -> i32 {
         });
     }
     for (fd, name, _) in outputs {
-        if fd != 1 && unsafe { sys::close(fd) } < 0 {
+        if fd != 1 && sys::close(fd) < 0 {
             say(&[&prefix(name), b": ", &sys::strerr(sys::errno())]); status = 1;
         }
     }
-    if unsafe { sys::close(0) } < 0 { say(&[b"standard input: ", &sys::strerr(sys::errno())]); status = 1; }
+    if sys::close(0) < 0 { say(&[b"standard input: ", &sys::strerr(sys::errno())]); status = 1; }
     status
 }
 

@@ -104,7 +104,7 @@ pub fn on_disk(r: &Repo, path: &[u8], mode: u32) -> Option<Vec<u8>> {
 pub fn changed(r: &Repo, ix: &Index, want: &Paths) -> (Vec<(usize, u32)>, usize) {
     if ix.files.iter().any(|f| f.mode & 0o170000 == 0o160000) { other() } // submodules
     let (exec, links) = (r.is("core.filemode", true), r.is("core.symlinks", true));
-    let root = unsafe { sys::open(sys::cstr(&r.root).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+    let root = sys::open(&r.root, 0o200000 | sys::O_CLOEXEC, 0);
     // Folders that have become links hold none of our files.
     let (mut last, mut away): (&[u8], Vec<&[u8]>) = (b"", vec![]);
     for f in &ix.files {
@@ -136,7 +136,7 @@ pub fn changed(r: &Repo, ix: &Index, want: &Paths) -> (Vec<(usize, u32)>, usize)
     };
     let mut v: Vec<(usize, (u32, bool, bool))> = (0..ix.files.len()).map(|i| (i, (0, false, false))).collect();
     thread::each(&mut v, 800, &|x| x.1 = one(x.0));
-    unsafe { sys::close(root) };
+    sys::close(root);
     (v.iter().filter(|x| x.1.1).map(|x| (x.0, x.1.0)).collect(), v.iter().filter(|x| x.1.2).count())
 }
 const EMPTY: Oid = [0xe6, 0x9d, 0xe2, 0x9b, 0xb2, 0xd1, 0xd6, 0x43, 0x4b, 0x8b, 0x29, 0xae, 0x77, 0x5a, 0xd8, 0xc2, 0xe4, 0x8c, 0x53, 0x91];

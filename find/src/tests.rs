@@ -1,6 +1,6 @@
 // Decides whether an expression is true of a file, and does what it says.
 use crate::{named, walk::*, Cmp, Field, Time, E};
-use bare::{cli, pattern::Pat, prelude::*, rt, sys};
+use bare::{cli, pattern::Pat, prelude::*, sys};
 use alloc::sync::Arc;
 
 pub fn since(t: (i64, i64)) -> i128 { t.0 as i128 * 1_000_000_000 + t.1 as i128 }
@@ -11,22 +11,24 @@ pub fn time(f: &File, s: &sys::Stat, t: Time) -> Option<(i64, i64)> {
         Time::B => return birth(f.dir.fd, f.name0, f.follow),
     })
 }
-pub fn birth(dir: i32, name0: &[u8], follow: bool) -> Option<(i64, i64)> { let x = statx(dir, name0, follow, 0x800)?; Some((x[10] as i64, x[11] as u32 as i64)) }
-fn statx(dir: i32, name0: &[u8], follow: bool, want: u32) -> Option<[u64; 32]> { let mut x = [0u64; 32]; (unsafe { rt::call(332, dir as usize, name0.as_ptr() as usize, if follow { 0 } else { 0x100 }, want as usize, x.as_mut_ptr() as usize, 0) } == 0 && x[0] as u32 & want != 0).then_some(x) }
+pub fn birth(dir: i32, name0: &[u8], follow: bool) -> Option<(i64, i64)> { let x = statx(dir, name0, follow, 0x800)?; Some((x.birth.sec, x.birth.nsec)) }
+fn statx(dir: i32, name: &[u8], follow: bool, want: u32) -> Option<sys::Statx> {
+    sys::statx_at(dir, name, if follow { 0 } else { 0x100 }, want as usize).ok().filter(|s| s.mask & want != 0)
+}
 /// The part of a path that -name looks at.
 pub fn base(p: &[u8]) -> &[u8] { let mut n = p.len(); while n > 1 && p[n - 1] == b'/' { n -= 1; } if n == 1 { &p[..1] } else { cli::base(&p[..n]) } }
 
 impl Find {
     pub fn target(&self, f: &File) -> Option<Vec<u8>> {
         let mut b = [0u8; 4096];
-        let n = unsafe { rt::call(267, f.dir.fd as usize, f.name0.as_ptr() as usize, b.as_mut_ptr() as usize, 4096, 0, 0) }; // readlinkat
+        let n = sys::readlink_at(f.dir.fd, f.name0, &mut b); // readlinkat
         if n < 0 { None } else { Some(b[..n as usize].to_vec()) }
     }
     pub fn context(&self, f: &File) -> Result<Vec<u8>, i32> {
         // Attributes go by path only.
         let p = [&f.dir.path[..], f.name0].concat();
         let mut b = [0u8; 1024];
-        let n = unsafe { rt::call(if f.follow { 191 } else { 192 }, p.as_ptr() as usize, b"security.selinux\0".as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0) }; // (l)getxattr
+        let n = sys::getxattr(&p, f.follow, b"security.selinux\0", &mut b); // (l)getxattr
         if n < 0 { return Err(-n as i32); }
         let t = &b[..n as usize];
         Ok(t.strip_suffix(b"\0").unwrap_or(t).to_vec())
@@ -34,7 +36,7 @@ impl Find {
     /// The type of file system, by what is mounted where the file is.
     pub fn fs(&self, f: &File) -> Vec<u8> {
         let Some(x) = statx(f.dir.fd, f.name0, f.follow, 0x1000) else { return b"unknown".to_vec() }; // MNT_ID
-        let id = x[18].to_string();
+        let id = x.mount.to_string();
         let t = sys::read_file(b"/proc/self/mountinfo").unwrap_or_default();
         let r = t.split(|c| *c == b'\n').find(|l| l.split(|c| *c == b' ').next() == Some(id.as_bytes())).and_then(|l| { let k = sys::find(l, b" - ")?; l[k + 3..].split(|c| *c == b' ').next() });
         r.unwrap_or(b"unknown").to_vec()
@@ -77,21 +79,26 @@ impl Find {
             E::Empty => match f.kind(self, w) {
                 8 => f.stat(self, w).map_or(false, |s| s.size == 0),
                 4 => {
-                    let fd = unsafe { rt::call(257, f.dir.fd as usize, f.name0.as_ptr() as usize, (0o200000 | sys::O_CLOEXEC) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY
+                    let fd = sys::open_at(f.dir.fd, f.name0, 0o200000 | sys::O_CLOEXEC, 0); // openat, O_DIRECTORY
                     if fd < 0 { self.fail(w, &f.path(), -fd); return false; }
                     let mut b = [0u8; 1024];
-                    let n = unsafe { rt::call(217, fd as usize, b.as_mut_ptr() as usize, 1024, 0, 0, 0) }; // getdents64
-                    unsafe { sys::close(fd) };
-                    if n < 0 { self.fail(w, &f.path(), -n as i32); return false; }
-                    // Nothing after . and .. unless they come later.
-                    let none = sys::entries(&b[..n as usize]).all(|e| matches!(e.2, b".\0" | b"..\0")); none
+                    let empty = loop {
+                        match sys::getdents(fd, &mut b) {
+                            Ok(0) => break true,
+                            Ok(n) if sys::entries(&b[..n]).all(|e| matches!(e.2, b".\0" | b"..\0")) => (),
+                            Ok(_) => break false,
+                            Err(e) => { self.fail(w, &f.path(), e); break false; }
+                        }
+                    };
+                    sys::close(fd);
+                    empty
                 }
                 _ => false,
             },
             E::Same(dev, ino) => (f.kind(self, w) == 4 || f.follow || f.ino(self, w) == *ino) && f.stat(self, w).map_or(false, |s| (s.dev, s.ino) == (*dev, *ino)),
             E::NoUser => f.stat(self, w).map_or(false, |s| !w.ids.named(false, s.uid)),
             E::NoGroup => f.stat(self, w).map_or(false, |s| !w.ids.named(true, s.gid)),
-            E::Access(m) => unsafe { rt::call(269, f.dir.fd as usize, f.name0.as_ptr() as usize, *m as usize, 0, 0, 0) == 0 }, // faccessat
+            E::Access(m) => sys::faccessat(f.dir.fd, f.name0, *m as i32, 0) == 0, // faccessat
             E::Fs(t) => self.fs(f) == *t,
             E::Print(0, end) if !self.o.tty => { w.out.extend_from_slice(&f.dir.path); w.out.extend_from_slice(f.name()); w.out.push(*end); true }
             E::Print(..) | E::Printf(..) | E::Ls(_) => {
@@ -110,7 +117,7 @@ impl Find {
             E::Delete => {
                 if f.name() == b"." || f.name() == b"./" { return true; }
                 self.now(w);
-                let r = unsafe { rt::call(263, f.dir.fd as usize, f.name0.as_ptr() as usize, if f.kind(self, w) == 4 { 0x200 } else { 0 }, 0, 0, 0) }; // unlinkat, AT_REMOVEDIR
+                let r = sys::unlink_at(f.dir.fd, f.name0, f.kind(self, w) == 4); // unlinkat, AT_REMOVEDIR
                 if r < 0 && !(r == -2 && self.o.race) { self.wrong(w, &[b"cannot delete ", &named(&f.path()), b": ", &sys::strerr(-r as i32)]); return false; }
                 true
             }
@@ -130,13 +137,13 @@ impl Find {
                     let (mut c, mut yes, mut n) = ([0u8], false, 0);
                     while sys::read(0, &mut c) == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
                     if !yes { return false; }
-                    input = unsafe { sys::open(b"/dev/null\0".as_ptr(), sys::O_CLOEXEC, 0) };
+                    input = sys::open(b"/dev/null\0", sys::O_CLOEXEC, 0);
                 }
                 self.now(w);
                 let a: Vec<Vec<u8>> = args.iter().map(|a| { let (mut o, mut r) = (vec![], *a); while let Some(k) = sys::find(r, b"{}") { o.extend_from_slice(&r[..k]); o.extend_from_slice(&path); r = &r[k + 2..]; } o.extend_from_slice(r); o.push(0); o }).collect();
                 let argv: Vec<*const u8> = a.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
                 let r = self.exec(&argv, d.map_or(-1, |d| d.fd), input);
-                if input >= 0 { unsafe { sys::close(input) }; }
+                if input >= 0 { sys::close(input); }
                 r
             }
         }
@@ -164,4 +171,4 @@ impl Find {
         (Arc::new(Dir::new(&p[..n])), [b"./", &p[n..]].concat())
     }
 }
-impl Dir { fn new(p: &[u8]) -> Dir { let mut d = Dir::top(); if !p.is_empty() { d.fd = unsafe { sys::open(sys::cstr(p).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) }; } d.path = p.to_vec(); d } }
+impl Dir { fn new(p: &[u8]) -> Dir { let mut d = Dir::top(); if !p.is_empty() { d.fd = sys::open(p, 0o200000 | sys::O_CLOEXEC, 0); } d.path = p.to_vec(); d } }

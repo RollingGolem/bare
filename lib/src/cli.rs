@@ -1,10 +1,10 @@
 // What every command line program needs: its name, messages, options the way getopt_long reads them, and output.
 use crate::{prelude::*, rt, sys};
 
-static mut NAME: &[u8] = b"";
+static NAME: crate::thread::Lock<&'static [u8]> = crate::thread::Lock::new(b"");
 /// The name the program was called by, for messages.
-pub fn name() -> &'static [u8] { unsafe { NAME } }
-pub fn set_name(n: &'static [u8]) { unsafe { NAME = n } }
+pub fn name() -> &'static [u8] { NAME.with(|n| *n) }
+pub fn set_name(n: &'static [u8]) { NAME.with(|v| *v = n) }
 pub fn base(p: &[u8]) -> &[u8] { &p[rt::memrchr(p, b'/').map_or(0, |k| k + 1)..] }
 /// The arguments, which last as long as the program.
 pub unsafe fn args(argc: i32, argv: *const *const u8) -> Vec<&'static [u8]> { (0..argc as usize).map(|i| { let p = *argv.add(i); core::slice::from_raw_parts(p, sys::strlen(p)) }).collect() }

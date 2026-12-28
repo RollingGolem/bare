@@ -66,7 +66,7 @@ impl Entry {
         let m = self.meta.get_or_insert_default();
         self.linked = true;
         let mut buf = [0u8; 4096];
-        let n = unsafe { rt::call(267, fd as usize, name.as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) }; // readlinkat
+        let n = sys::readlink_at(fd, &name, &mut buf); // readlinkat
         if n > 0 { m.link.extend_from_slice(&buf[..n as usize]); }
         if let Ok(s) = sys::stat_at(fd, name, true) {
             self.target = s.mode;
@@ -207,7 +207,7 @@ impl<'a> Tree<'a> {
 
     fn list(&mut self, path: &mut Vec<u8>, matched: bool) -> List {
         let o = self.o;
-        let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+        let fd = sys::open(path, 0o200000 | sys::O_CLOEXEC, 0);
         if fd < 0 { return List { error: Issue::Open, ..List::default() }; }
         let raw = sys::list(fd).unwrap_or_else(|(v,_)| v);
         let mut entries = Vec::with_capacity((raw.len() / 40).min(4096));
@@ -240,7 +240,7 @@ impl<'a> Tree<'a> {
                 entries.push(e);
             }
         }
-        unsafe { sys::close(fd); }
+        sys::close(fd);
         if o.limit != 0 && entries.len() > o.limit {
             return List { error: Issue::Limit(entries.len()), entries: vec![] };
         }
@@ -403,7 +403,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let o = Options::parse(args);
     let mut tree = Tree::new(&o);
     let fd = if let Some(file) = o.output {
-        let fd = unsafe { sys::open(sys::cstr(file).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666) };
+        let fd = sys::open(file, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666);
         if fd < 0 { fail(&[b"invalid filename '", file, b"'\n"]); }
         fd
     } else { o.fd };
@@ -411,6 +411,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut out = Output::new(&o, fd);
     for (i, &name) in o.roots.iter().enumerate() { tree.root(&mut out, name, i+1 == o.roots.len()); }
     out.finish(tree.folded);
-    if o.output.is_some() { unsafe { sys::close(fd); } }
+    if o.output.is_some() { sys::close(fd); }
     if tree.failed { 2 } else { 0 }
 }

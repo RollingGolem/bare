@@ -63,7 +63,7 @@ impl Search {
         let mut buf;
         let prefix = if let (0, Some((dir, name, _))) = (key.1, fd) {
             buf = [0u8; 4096];
-            let n = unsafe { rt::call(267, dir as usize, name.as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) };
+            let n = sys::readlink_at(dir, &name, &mut buf);
             Some(&buf[..n.max(0) as usize])
         } else { None };
         let owner = self.owners.len();

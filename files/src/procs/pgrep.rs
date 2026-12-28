@@ -126,7 +126,7 @@ fn numbers(a: Arg, kind: u8, args: Args) -> Vec<u32> {
 fn accepts(list: &[u32], n: u32) -> bool { list.is_empty() || list.binary_search(&n).is_ok() }
 
 fn pidfile(file: Arg) -> u32 {
-    let fd = if file == b"-" { 0 } else { unsafe { sys::open(sys::cstr(file).as_ptr(), sys::O_CLOEXEC, 0) } };
+    let fd = if file == b"-" { 0 } else { sys::open(file, sys::O_CLOEXEC, 0) };
     if fd < 0 { die(1, &[b"Unable to open pidfile: ", &sys::strerr(sys::errno())]); }
     let mut b = [0; 255];
     let mut end = 0;
@@ -136,7 +136,7 @@ fn pidfile(file: Arg) -> u32 {
         end += n as usize;
         if b[..end].contains(&b'\n') { break; }
     }
-    if file != b"-" { unsafe { sys::close(fd); } }
+    if file != b"-" { sys::close(fd); }
     let line = b[..end].split(|&c| matches!(c, b'\n' | 0)).next().unwrap();
     let word = words(line).next();
     word.and_then(|w| core::str::from_utf8(w).ok()?.parse::<i64>().ok())

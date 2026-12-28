@@ -77,7 +77,7 @@ pub(super) fn run(args: Args) -> i32 {
             dict = true;
             fold = true;
             let file = if alt { b"/usr/share/dict/web2" } else {
-                rt::getenv(b"WORDLIST").filter(|p| unsafe { sys::access(p.as_ptr(), 4) == 0 }).unwrap_or(b"/usr/share/dict/words")
+                rt::getenv(b"WORDLIST").filter(|p| sys::access(&p, 4) == 0).unwrap_or(b"/usr/share/dict/words")
             };
             (*word, file)
         }
@@ -93,7 +93,7 @@ pub(super) fn run(args: Args) -> i32 {
         key = &normalized;
     }
     let fail = |e| die(1, &[path, b": ", &sys::strerr(e)]);
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY, 0) };
+    let fd = sys::open(path, sys::O_RDONLY, 0);
     if fd < 0 { fail(sys::errno()); }
     let len = sys::do_fstat(fd).unwrap_or_else(|| fail(sys::errno())).size as usize;
     let p = unsafe { rt::call(9, 0, len, 1, 1, fd as usize, 0) }; // mmap(PROT_READ, MAP_SHARED)

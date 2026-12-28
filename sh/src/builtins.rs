@@ -160,15 +160,15 @@ fn lookup(sh: &mut Shell, n: &[u8], all: bool, path_only: bool, nofunc: bool) ->
         if sh.slot(y).builtin.is_some() && !v.iter().any(|x| x.0 == b'b') { v.push((b'b', B::new())); }
         if !v.is_empty() && !all { v.truncate(1); return v; }
     }
-    if n.contains(&b'/') { if unsafe { sys::access(sys::cstr(n).as_ptr(), 1) } == 0 && !sys::is_dir(n) { v.push((b'p', n.to_vec())); } return v; }
+    if n.contains(&b'/') { if sys::access(n, 1) == 0 && !sys::is_dir(n) { v.push((b'p', n.to_vec())); } return v; }
     if all {
         let p = sh.get_str(s::PATH);
         for d in p.split(|&c| c == b':') {
             let f = [if d.is_empty() { b"." } else { d }, b"/", n].concat();
-            if unsafe { sys::access(sys::cstr(&f).as_ptr(), 1) } == 0 && !sys::is_dir(&f) { v.push((b'p', f)); }
+            if sys::access(&f, 1) == 0 && !sys::is_dir(&f) { v.push((b'p', f)); }
         }
     } else if let Some((h, _)) = sh.slot(y).hash.as_mut().map(|h| { h.1 = h.1.wrapping_add(1); h.clone() }) { v.push((b'h', h[..h.len() - 1].to_vec())); }
-    else if let Some(p) = sh.search(n, true) { if unsafe { sys::access(sys::cstr(&p).as_ptr(), 1) } == 0 { v.push((b'p', p)); } }
+    else if let Some(p) = sh.search(n, true) { if sys::access(&p, 1) == 0 { v.push((b'p', p)); } }
     v
 }
 fn command(sh: &mut Shell, a: &[B]) -> i32 {
@@ -335,7 +335,7 @@ fn compgen(sh: &mut Shell, a: &[B]) -> i32 {
                 l.extend(syms(sh, &|c| c.func.is_some() || c.builtin.is_some() || c.alias.is_some()));
                 l.extend("if then else elif fi case esac for select while until do done in function time { } ! [[ ]] coproc".split(' ').map(|x| x.as_bytes().to_vec()));
                 let p = sh.get_str(s::PATH);
-                for d in p.split(|&c| c == b':') { l.extend(crate::pattern::glob(&[d, b"/*"].concat(), crate::pattern::GO { po: Default::default(), dot: true, star2: false, dots: false }).into_iter().filter(|f| unsafe { sys::access(sys::cstr(f).as_ptr(), 1) } == 0).map(|f| f[d.len() + 1..].to_vec())); }
+                for d in p.split(|&c| c == b':') { l.extend(crate::pattern::glob(&[d, b"/*"].concat(), crate::pattern::GO { po: Default::default(), dot: true, star2: false, dots: false }).into_iter().filter(|f| sys::access(f, 1) == 0).map(|f| f[d.len() + 1..].to_vec())); }
             }
             b"file" => { l.extend(files(sh, a, false)) }
             b"directory" => { l.extend(files(sh, a, true)) }
@@ -364,9 +364,9 @@ fn chdir(sh: &mut Shell, d: &[u8], phys: bool) -> Result<(), i32> {
     let full = if d.first() == Some(&b'/') { d.to_vec() } else { [&pwd[..], b"/", d].concat() };
     sh.flush();
     let target = if phys { full.clone() } else { normalize(&full).unwrap_or(full.clone()) };
-    if unsafe { sys::chdir(sys::cstr(&target).as_ptr()) } != 0 {
+    if sys::chdir(&target) != 0 {
         let e = sys::errno();
-        if phys || unsafe { sys::chdir(sys::cstr(d).as_ptr()) } != 0 { return Err(e); }
+        if phys || sys::chdir(d) != 0 { return Err(e); }
         let now = sys::cwd().unwrap_or(target);
         let _ = sh.set_var(s::OLDPWD, pwd);
         let _ = sh.set_var(s::PWD, now);

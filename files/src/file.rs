@@ -311,7 +311,7 @@ fn describe(p: &[u8], o: &Opt, buf: &mut Vec<u8>, d: &mut Vec<u8>) -> Option<boo
             "inode/symlink"
         }
         sys::S_IFDIR if silent => {
-            if unsafe { sys::access(sys::cstr(p).as_ptr(), 4) } != 0 { return None; }
+            if sys::access(p, 4) != 0 { return None; }
             d.extend(b"cannot read `"); d.extend(p); d.extend(b"' (Is a directory)");
             return Some(true);
         }
@@ -339,8 +339,8 @@ fn describe(p: &[u8], o: &Opt, buf: &mut Vec<u8>, d: &mut Vec<u8>) -> Option<boo
                 }
                 Err(13) => {
                     let path = sys::cstr(p);
-                    if unsafe { sys::access(path.as_ptr(), 2) } == 0 { d.extend(b"writable, "); }
-                    if unsafe { sys::access(path.as_ptr(), 1) } == 0 { d.extend(b"executable, "); }
+                    if sys::access(&path, 2) == 0 { d.extend(b"writable, "); }
+                    if sys::access(&path, 1) == 0 { d.extend(b"executable, "); }
                     d.extend(b"regular file, no read permission");
                 }
                 Err(_) => return None,

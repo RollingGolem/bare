@@ -17,7 +17,7 @@ fn write_error(fd: i32, name: &[u8], count: usize, e: i32) -> ! {
     cli::die(4, &[b"couldn't write ", bare::num::digits(count as u64, &mut [0; 20]), items, name, b": ", &sys::strerr(e)])
 }
 fn close_file(fd: i32, name: &[u8]) {
-    if unsafe { sys::close(fd) } < 0 { cli::die(4, &[b"couldn't close ", name, b": ", &sys::strerr(sys::errno())]) }
+    if sys::close(fd) < 0 { cli::die(4, &[b"couldn't close ", name, b": ", &sys::strerr(sys::errno())]) }
 }
 impl Dest {
     fn new(fd: i32, eol: u8) -> Self { Self { fd, buf: vec![], short: false, eol, edit: None } }
@@ -153,7 +153,7 @@ impl Run {
     pub fn new(o: Opts, s: Script, files: Vec<&'static [u8]>) -> Run {
         let mut outs = vec![Dest::new(1, o.eol)];
         for f in &s.files {
-            let fd = match &f[..] { b"/dev/stdout" => 1, b"/dev/stderr" => 2, f => { let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666) }; if fd < 0 { cli::die(4, &[b"couldn't open file ", f, b": ", &sys::strerr(sys::errno())]) } fd } };
+            let fd = match &f[..] { b"/dev/stdout" => 1, b"/dev/stderr" => 2, f => { let fd = sys::open(f, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666); if fd < 0 { cli::die(4, &[b"couldn't open file ", f, b": ", &sys::strerr(sys::errno())]) } fd } };
             outs.push(Dest::new(fd, o.eol));
         }
         let leap = Run::plan(&o, &s);
@@ -263,7 +263,7 @@ impl Run {
                     (fd, sys::S_IFREG)
                 })
             } else {
-                let fd = if std { 0 } else { unsafe { sys::open(sys::cstr(name).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) } };
+                let fd = if std { 0 } else { sys::open(name, sys::O_RDONLY | sys::O_CLOEXEC, 0) };
                 if fd < 0 { Err(sys::errno()) } else { Ok((fd, sys::do_fstat(fd).map_or(0, |s| s.mode & sys::S_IFMT))) }
             };
             let (fd, kind) = match opened { Ok(f) => f, Err(e) => {
@@ -305,7 +305,7 @@ impl Run {
             self.outs[0].fd = 1;
             if let Err(msg) = edit.finish(&self.i.name, self.o.in_place.unwrap()) { cli::die(4, &[&msg]); }
         } else if fd > 0 {
-            if unsafe { sys::close(fd) } < 0 {
+            if sys::close(fd) < 0 {
                 let e = sys::errno();
                 for d in &mut self.outs { d.flush(); }
                 cli::die(4, &[b"couldn't close ", &self.i.name, b": ", &sys::strerr(e)])

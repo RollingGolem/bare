@@ -2,15 +2,15 @@
 // Other language_TERRITORY locales behave like en_US.
 use crate::prelude::*;
 use crate::tables as t;
-use core::{ptr::null_mut, sync::atomic::{AtomicPtr, Ordering::*}};
+use core::{ptr::null_mut, sync::atomic::{AtomicU8, AtomicPtr, Ordering::*}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Coll { Code, Iso }
 #[derive(Clone, Copy, PartialEq)]
 pub struct Loc { pub utf8: bool, pub iso: bool }
 /// Current locale per category: ctype, collate, time.
-pub static mut CUR: [Loc; 3] = [Loc { utf8: false, iso: false }; 3];
-pub fn cur(k: usize) -> Loc { unsafe { CUR[k] } }
+static CUR: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
+pub fn cur(k: usize) -> Loc { let b = CUR[k].load(Relaxed); Loc { utf8: b & 1 != 0, iso: b & 2 != 0 } }
 
 fn parse(n: &[u8]) -> Option<Loc> {
     if n == b"C" || n == b"POSIX" { return Some(Loc { utf8: false, iso: false }); }
@@ -26,7 +26,7 @@ fn parse(n: &[u8]) -> Option<Loc> {
     Some(Loc { utf8, iso: true })
 }
 /// Selects a locale for 0 ctype, 1 collate or 2 time. False, changing nothing, if there is no such locale.
-pub fn set(k: usize, n: &[u8]) -> bool { match parse(n) { Some(l) => { unsafe { CUR[k] = l }; true } None => false } }
+pub fn set(k: usize, n: &[u8]) -> bool { match parse(n) { Some(l) => { CUR[k].store(l.utf8 as u8 | ((l.iso as u8) << 1), Relaxed); true } None => false } }
 
 /// Decodes one character; undecodable bytes map to a private value so they match only themselves.
 pub fn decode(s: &[u8], i: usize, utf8: bool) -> (u32, usize) {

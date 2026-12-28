@@ -144,7 +144,7 @@ impl Record {
 
 pub struct Reader { fd: i32, data: Rc<Vec<u8>>, pos: usize, eof: bool }
 impl Drop for Reader {
-    fn drop(&mut self) { if self.fd > 0 { unsafe { sys::close(self.fd); } } }
+    fn drop(&mut self) { if self.fd > 0 { sys::close(self.fd); } }
 }
 impl Reader {
     pub fn new(fd: i32, eof: bool) -> Self { Self { fd, data: Rc::new(vec![]), pos: 0, eof } }

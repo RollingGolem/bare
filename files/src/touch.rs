@@ -104,10 +104,10 @@ fn touch(f: &[u8], times: usize, skip: bool, link: bool) -> bool {
     let mut r = if stdout { set(1, 0, 0) } else { set(-100, path.as_ptr() as usize, if link { 0x100 } else { 0 }) };
     if r == 0 || skip && (r == -2 || stdout && r == -9) { return true; }
     if !stdout && !skip && !link {
-        let fd = unsafe { sys::open(path.as_ptr(), sys::O_WRONLY | sys::O_CREAT | 0o4400, 0o666) }; // O_NONBLOCK | O_NOCTTY
+        let fd = sys::open(&path, sys::O_WRONLY | sys::O_CREAT | 0o4400, 0o666); // O_NONBLOCK | O_NOCTTY
         if fd >= 0 {
             r = set(fd, 0, 0);
-            if unsafe { sys::close(fd) } < 0 { say(&[b"closing ", &named(f), b": ", &sys::strerr(sys::errno())]); return false; }
+            if sys::close(fd) < 0 { say(&[b"closing ", &named(f), b": ", &sys::strerr(sys::errno())]); return false; }
             if r == 0 { return true; }
         } else {
             let err = sys::errno();

@@ -15,11 +15,11 @@ type Result<T = ()> = core::result::Result<T, Error>;
 struct Fd(i32);
 impl Drop for Fd {
     fn drop(&mut self) {
-        if self.0 > 2 { unsafe { sys::close(self.0); } }
+        if self.0 > 2 { sys::close(self.0); }
     }
 }
 fn open(path: &[u8], flags: i32) -> Option<Fd> {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), flags | sys::O_CLOEXEC, 0o666) };
+    let fd = sys::open(path, flags | sys::O_CLOEXEC, 0o666);
     (fd >= 0).then_some(Fd(fd))
 }
 fn output(path: Option<Arg>) -> Option<Fd> {

@@ -12,7 +12,7 @@ impl Kind { pub fn name(self) -> &'static str { match self { Kind::Commit => "co
 /// A file in memory for as long as the program runs.
 pub fn map(path: &[u8]) -> Option<&'static [u8]> {
     unsafe {
-        let fd = sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0);
+        let fd = sys::open(path, sys::O_RDONLY | sys::O_CLOEXEC, 0);
         if fd < 0 { return None; }
         let n = sys::do_fstat(fd).map_or(0, |s| s.size as usize);
         let p = if n == 0 { 0 } else { rt::call(9, 0, n, 1, 2, fd as usize, 0) }; // mmap, PROT_READ, MAP_PRIVATE
@@ -242,10 +242,10 @@ impl Store {
         let (mut packs, mut count) = (vec![], 0);
         for d in &dirs {
             let p = [&d[..], b"/pack"].concat();
-            let fd = unsafe { sys::open(sys::cstr(&p).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) };
+            let fd = sys::open(&p, sys::O_RDONLY | sys::O_CLOEXEC, 0);
             if fd < 0 { continue; }
             let list = sys::list(fd).ok()?;
-            unsafe { sys::close(fd) };
+            sys::close(fd);
             let (mut names, mut matched) = (vec![], 0);
             for (_, _, n) in sys::entries(&list) {
                 if n == b"multi-pack-index.d\0" { return None; }
@@ -361,10 +361,10 @@ impl Store {
         self.loose.with(|l| f(l[b as usize].get_or_insert_with(|| {
             let mut v = vec![];
             for d in &self.dirs {
-                let fd = unsafe { sys::open(sys::cstr(&[&d[..], b"/", &hex(&[b])].concat()).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) };
+                let fd = sys::open(&[&d[..], b"/", &hex(&[b])].concat(), sys::O_RDONLY | sys::O_CLOEXEC, 0);
                 if fd < 0 { continue; }
                 if let Ok(l) = sys::list(fd) { for (_, _, n) in sys::entries(&l) { if let Some(o) = unhex(&[&hex(&[b]), &n[..n.len() - 1]].concat()) { v.push(o); } } }
-                unsafe { sys::close(fd) };
+                sys::close(fd);
             }
             v
         })))

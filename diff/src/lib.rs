@@ -73,7 +73,7 @@ struct Input(i32);
 impl Input {
     fn open(name: &[u8]) -> Result<Self, i32> {
         if name == b"-" { return Ok(Input(0)); }
-        let fd = unsafe { sys::open(sys::cstr(name).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) };
+        let fd = sys::open(name, sys::O_RDONLY | sys::O_CLOEXEC, 0);
         if fd < 0 { Err(sys::errno()) } else { Ok(Input(fd)) }
     }
     /// Append up to n bytes, stopping only at EOF.
@@ -86,7 +86,7 @@ impl Input {
         Ok(())
     }
 }
-impl Drop for Input { fn drop(&mut self) { if self.0 > 0 { unsafe { sys::close(self.0); } } } }
+impl Drop for Input { fn drop(&mut self) { if self.0 > 0 { sys::close(self.0); } } }
 
 fn prefix(a: &[u8], b: &[u8]) -> usize {
     let n = a.len().min(b.len());

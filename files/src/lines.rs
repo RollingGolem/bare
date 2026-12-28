@@ -58,14 +58,14 @@ fn field_width(v: &[u8], what: &[u8], max: i64) -> usize {
     n.filter(|&n| (0..=max).contains(&n)).unwrap_or_else(|| invalid(what, v, if integer_syntax(v, true) { LARGE } else { b"" })) as usize
 }
 fn file(path: &[u8], flags: i32) -> i32 {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), flags | sys::O_CLOEXEC, 0o666) };
+    let fd = sys::open(path, flags | sys::O_CLOEXEC, 0o666);
     if fd < 0 { die(1, &[&prefix(path), b": ", &sys::strerr(sys::errno())]); }
     fd
 }
 fn redirect(path: &[u8]) {
     let fd = file(path, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC);
     if fd != 1 {
-        if unsafe { sys::dup2(fd, 1) } < 0 { die(1, &[&prefix(path), b": ", &sys::strerr(sys::errno())]); }
+        if sys::dup2(fd, 1) < 0 { die(1, &[&prefix(path), b": ", &sys::strerr(sys::errno())]); }
         close(fd);
     }
 }
@@ -205,7 +205,7 @@ fn spool(fd: i32, buf: &mut Vec<u8>, size_limit: usize, regular: Option<usize>) 
             if buf.len() < size_limit { continue; }
             if let Some(n) = regular.filter(|&n| n >= size) { return Ok(Some((fd, n))); }
             for path in [rt::getenv(b"TMPDIR").unwrap_or(b"/tmp"), b"/tmp"] {
-                tmp = unsafe { sys::open(sys::cstr(path).as_ptr(), 0o20200000 | sys::O_RDWR | sys::O_CLOEXEC, 0o600) }; // O_TMPFILE
+                tmp = sys::open(path, 0o20200000 | sys::O_RDWR | sys::O_CLOEXEC, 0o600); // O_TMPFILE
                 if tmp >= 0 { break; }
             }
             if tmp < 0 { return Err(sys::errno()); }

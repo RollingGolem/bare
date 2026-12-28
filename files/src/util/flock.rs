@@ -137,9 +137,9 @@ fn arm(t: Timespec) -> i32 {
 
 fn open(path: Arg, mode: i32) -> (i32, i32) {
     const NOCTTY: i32 = 0o400;
-    let mut fd = unsafe { sys::open(path.as_ptr(), mode | NOCTTY | sys::O_CREAT, 0o666) };
+    let mut fd = sys::open(&path, mode | NOCTTY | sys::O_CREAT, 0o666);
     if fd < 0 && sys::errno() == 21 {
-        fd = unsafe { sys::open(path.as_ptr(), NOCTTY, 0) };
+        fd = sys::open(&path, NOCTTY, 0);
         if fd >= 0 { return (fd, sys::O_RDONLY); }
     }
     if fd < 0 {
@@ -234,8 +234,8 @@ pub(super) fn run(args: Args) -> i32 {
             }
             // NFS can require write access for an exclusive flock.
             5 | 9 if mode != sys::O_RDWR && lock.op != SHARED && !cmd.is_empty() => {
-                if unsafe { sys::access(target.as_ptr(), 6) } == 0 {
-                    unsafe { sys::close(fd); }
+                if sys::access(&target, 6) == 0 {
+                    sys::close(fd);
                     (fd, mode) = open(target, sys::O_RDWR);
                     if mode == sys::O_RDWR { continue; }
                 }
@@ -264,7 +264,7 @@ pub(super) fn run(args: Args) -> i32 {
         if replace { execute(cmd, false); }
         let pid = unsafe { sys::fork() };
         if pid == 0 {
-            if close { unsafe { sys::close(fd); } }
+            if close { sys::close(fd); }
             execute(cmd, false);
         }
         if pid < 0 { status = warn(71, &[b"fork failed: ", &sys::strerr(sys::errno())]); }

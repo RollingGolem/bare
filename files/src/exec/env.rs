@@ -173,7 +173,7 @@ pub(super) fn run(args: Args) -> i32 {
     signals.apply(verbose);
     if let Some(d) = dir {
         if verbose { debug(&[b"chdir:    ", &named(d)]); }
-        if unsafe { sys::chdir(d.as_ptr()) } < 0 { die(125, &[b"cannot change directory to ", &named(d), b": ", &sys::strerr(sys::errno())]); }
+        if sys::chdir(&d) < 0 { die(125, &[b"cannot change directory to ", &named(d), b": ", &sys::strerr(sys::errno())]); }
     }
     if verbose {
         if let Some(a) = first { debug(&[b"argv0:     ", &named(a)]); }

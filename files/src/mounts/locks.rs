@@ -173,7 +173,7 @@ impl Process {
             if let Ok(st) = sys::stat_at(dir, name, true) {
                 if let Some(slot @ None) = self.files.get_mut(&st.ino) {
                     let mut s = [0; 4096];
-                    let n = unsafe { rt::call(267, dir as usize, name.as_ptr() as usize, s.as_mut_ptr() as usize, s.len()-1, 0, 0) };
+                    let n = sys::readlink_at(dir, &name, &mut s[..4095]);
                     if n > 0 {
                         *slot = Some((s[..n as usize].to_vec(), st.size as u64));
                         left -= 1;
@@ -186,7 +186,7 @@ impl Process {
 }
 
 fn directory(path: &[u8], mut visit: impl FnMut(i32, &[u8], u32) -> bool) -> Result<(), i32> {
-    let dir = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC | 0o200000, 0) };
+    let dir = sys::open(path, sys::O_CLOEXEC | 0o200000, 0);
     if dir < 0 { return Err(sys::errno()); }
     if let Ok(entries) = sys::list(dir) {
         for (_, _, name) in sys::entries(&entries) {
@@ -195,7 +195,7 @@ fn directory(path: &[u8], mut visit: impl FnMut(i32, &[u8], u32) -> bool) -> Res
             }
         }
     }
-    unsafe { sys::close(dir); }
+    sys::close(dir);
     Ok(())
 }
 

@@ -215,13 +215,13 @@ impl Config {
             }
             let mut open = |flags| loop {
                 stats.check();
-                let f = unsafe { sys::open(name.as_ptr(), flags, 0o666) };
+                let f = sys::open(&name, flags, 0o666);
                 if f >= 0 || sys::errno() != sys::EINTR { break f; }
             };
             let mut new = open(flags);
             if new < 0 && flags & sys::O_RDWR != 0 { new = open(flags & !sys::O_RDWR | sys::O_WRONLY); }
-            if new < 0 || new != fd && unsafe { sys::dup2(new, fd) } < 0 { self.report(fd, b"failed to open ", sys::errno()); cli::exit(1); }
-            if new != fd { unsafe { sys::close(new); } }
+            if new < 0 || new != fd && sys::dup2(new, fd) < 0 { self.report(fd, b"failed to open ", sys::errno()); cli::exit(1); }
+            if new != fd { sys::close(new); }
         } else if flags & OPEN_FLAGS != 0 {
             let old = sys::fcntl(fd, 3, 0);
             let flags = old | (flags & OPEN_FLAGS);
@@ -462,7 +462,7 @@ impl Transfer<'_> {
                     if discard_all { cfg.report(fd, b"failed to discard cache for: ", e); ok = false; }
                 }
             }
-            if unsafe { sys::close(fd) } < 0 {
+            if sys::close(fd) < 0 {
                 cfg.report(fd, if fd == 0 { b"closing input file " } else { b"closing output file " }, sys::errno());
                 cli::exit(1);
             }

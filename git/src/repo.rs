@@ -253,9 +253,9 @@ fn convert(from: &[u8], d: &[u8]) -> Option<Vec<u8>> {
     let a = [b"iconv\0".to_vec(), b"-f\0".to_vec(), sys::cstr(from), b"-t\0UTF-8\0".to_vec()];
     let pid = proc::start(&[a[0].as_ptr(), a[1].as_ptr(), a[2].as_ptr(), a[3].as_ptr(), unsafe { a[3].as_ptr().add(3) }, core::ptr::null()], rt::envp(), -1, [r, w2]).ok()?;
     let mut o = vec![];
-    unsafe { for f in [r, w, w2] { sys::close(f); } }
+    for f in [r, w, w2] { sys::close(f); }
     let ok = sys::read_all(r2, &mut o).is_ok();
-    unsafe { sys::close(r2) };
+    sys::close(r2);
     if ok && proc::wait(pid).1 == 0 { Some(o) } else { None }
 }
 pub struct Person<'a> { pub name: &'a [u8], pub mail: &'a [u8], pub time: i64, /** As written: -600 is six hours behind. */ pub zone: i64 }

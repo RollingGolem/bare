@@ -64,28 +64,34 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if !p.action { e = and(vec![e, E::Print(0, b'\n')]); }
     if p.prune && p.delete && !p.given { die(&[b"The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option."]); }
     let e = tidy(e);
+    let mut bad = false;
     if let Some(l) = p.list {
         if let Some(r) = roots.first() { cli::say(&[b"extra operand ", &named(r)]); die(&[b"file operands cannot be combined with -files0-from"]); }
         let t = if l == b"-" { let mut v = vec![]; sys::read_all(0, &mut v).map(|_| v) } else { sys::read_file(l) }.unwrap_or_else(|e| die(&[b"cannot open ", &named(l), b" for reading: ", &sys::strerr(e)]));
-        roots = names(t.leak(), if l == b"-" { b"(standard input)" } else { l });
-        if roots.is_empty() { return unsafe { BAD as i32 }; }
+        (roots, bad) = names(t.leak(), if l == b"-" { b"(standard input)" } else { l });
+        if roots.is_empty() { return bad as i32; }
     } else if roots.is_empty() { roots.push(b"."); }
     p.o.serial = e.any(&|e| matches!(e, E::Ls(_) | E::Delete | E::Exec(..)) || matches!(e, E::Batch(b) if p.batches[*b].2));
     p.o.plain = !e.any(&|e| !e.acts() && e.cost() > 10 && !matches!(e, E::Not(_) | E::And(_) | E::Or(_) | E::List(_)) || matches!(e, E::Printf(..)));
     // Read before there are threads.
     if !p.o.plain { clock::local(0); }
     let f: &'static Find = Box::leak(Box::new(Find::new(e, p.o, p.files, p.batches, p.regs, thread::cpus())));
-    if unsafe { BAD } { f.failed.store(true, core::sync::atomic::Ordering::Relaxed); }
+    if bad { f.failed.store(true, core::sync::atomic::Ordering::Relaxed); }
     f.run(&roots)
 }
-/// A list of starting points had an empty one.
-static mut BAD: bool = false;
-fn names(t: &'static [u8], from: &[u8]) -> Vec<&'static [u8]> {
+fn names(t: &'static [u8], from: &[u8]) -> (Vec<&'static [u8]>, bool) {
     let mut v: Vec<&'static [u8]> = t.split(|c| *c == 0).collect();
     if v.last() == Some(&&b""[..]) { v.pop(); }
-    for (k, n) in v.iter().enumerate() { if n.is_empty() { cli::say(&[&named(from), format!(":{}: invalid zero-length file name", k + 1).as_bytes()]); unsafe { BAD = true; } } }
-    v.retain(|n| !n.is_empty());
-    v
+    let mut index = 0;
+    let mut bad = false;
+    v.retain(|n| {
+        index += 1;
+        if !n.is_empty() { return true; }
+        cli::say(&[&named(from), format!(":{index}: invalid zero-length file name").as_bytes()]);
+        bad = true;
+        false
+    });
+    (v, bad)
 }
 fn and(v: Vec<E>) -> E { let mut o = vec![]; for e in v { match e { E::And(x) => o.extend(x), E::True => {} e => o.push(e) } } match o.len() { 0 => E::True, 1 => o.pop().unwrap(), _ => E::And(o) } }
 /// Puts quick tests before slow ones, wherever that changes nothing.
@@ -162,7 +168,7 @@ impl Parser {
         let f = self.arg(a);
         if f == b"/dev/stdout" { return 0; }
         if let Some(k) = self.files.iter().position(|x| x.0 == f) { return k; }
-        let fd = if f == b"/dev/stderr" { 2 } else { unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666) } };
+        let fd = if f == b"/dev/stderr" { 2 } else { sys::open(f, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC | sys::O_CLOEXEC, 0o666) };
         if fd < 0 { die(&[&named(f), b": ", &sys::strerr(sys::errno())]); }
         self.files.push((f.to_vec(), fd, vec![]));
         self.files.len() - 1

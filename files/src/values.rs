@@ -106,7 +106,7 @@ fn yes(args: &[Word]) -> i32 {
                     if rem != 0 { write(&b[rem..line]); }
                 }
             }
-            unsafe { sys::close(r); sys::close(w); }
+            sys::close(r); sys::close(w);
         }
     }
     loop { write(&b); }

@@ -165,7 +165,7 @@ impl File<'_> {
     }
     fn open(&self, flags: i32) -> Result<Fd, i32> {
         let flags = flags | sys::O_CLOEXEC | if self.flags & NOFOLLOW != 0 { 0o400000 } else { 0 };
-        let r = unsafe { rt::call(257, self.fd as usize, self.name.as_ptr() as usize, flags as usize, 0, 0, 0) }; // openat
+        let r = sys::open_at(self.fd, &self.name, flags, 0); // openat
         if r < 0 { Err(-r as i32) } else { Ok(Fd(r as i32)) }
     }
     fn checked(&self, flags: i32, expected: Id) -> Result<Fd, i32> {

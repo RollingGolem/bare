@@ -43,16 +43,16 @@ fn one(file: &[u8], vars: &[*const u8]) -> bool {
     let Some(st) = sys::do_stat(file, true) else { say(&[file, b": No such file or directory"]); return false; };
     if fs::kind(&st) != sys::S_IFREG { say(&[file, b": not regular file"]); return false; }
     let path = sys::cstr(file);
-    if unsafe { sys::access(path.as_ptr(), 4) } != 0 {
+    if sys::access(&path, 4) != 0 {
         say(&[b"error: you do not have read permission for \x60", file, b"'"]);
         return false;
     }
-    if unsafe { sys::access(path.as_ptr(), 1) } != 0 {
+    if sys::access(&path, 1) != 0 {
         say(&[b"warning: you do not have execution permission for \x60", file, b"'"]);
     }
     let mut status = 1;
     for ld in LOADERS {
-        if unsafe { sys::access(ld.as_ptr(), 1) } != 0 { continue; }
+        if sys::access(&ld, 1) != 0 { continue; }
         status = loader(ld, &path, None);
         if matches!(status, 0 | 2) { return loader(ld, &path, Some(vars)) == 0; }
     }

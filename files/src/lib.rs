@@ -123,8 +123,8 @@ fn info(text: &[u8], help: bool) {
 }
 fn about() -> i32 { info(&[cli::base(cli::name()), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat(), false); 0 }
 /// Opens for reading; standard input for "-".
-fn open(f: &[u8]) -> Result<i32, i32> { if f == b"-" { return Ok(0); } let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) }; if fd < 0 { Err(sys::errno()) } else { Ok(fd) } }
-fn close(fd: i32) { if fd > 0 { unsafe { sys::close(fd) }; } }
+fn open(f: &[u8]) -> Result<i32, i32> { if f == b"-" { return Ok(0); } let fd = sys::open(f, sys::O_RDONLY | sys::O_CLOEXEC, 0); if fd < 0 { Err(sys::errno()) } else { Ok(fd) } }
+fn close(fd: i32) { if fd > 0 { sys::close(fd); } }
 /// A name in messages: quoted for a shell, as needed.
 fn named(f: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(f, Style::ShellEscapeAlways, &mut o); o }
 /// The same before a colon: only quoted if it needs to be.

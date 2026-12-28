@@ -1,4 +1,5 @@
 // du: how much space folders take. Every folder is a task; their sizes are added up in the order of the output, by one thread at a time.
+#![forbid(unsafe_code)]
 use crate::{die, say, about, ls::{human, stamp, unit, word, Unit}, named, number, prefix, usage1};
 use alloc::sync::Arc;
 use bare::{cli::{self, Long, Options, Out}, crew::{self, Crew, Job}, pattern::Pat, prelude::*, rt, sys::{self, Stat}, thread::{self, Lock}};
@@ -224,13 +225,13 @@ impl Du {
         self.crew.queue(tasks, own);
         Piece::default()
     }
-    fn open(&'static self, w: &mut Vec<u64>, up: Arc<Dir>, name0: &[u8], before: Part, own: &mut Slot) -> Piece {
+    fn open(&'static self, w: &mut Vec<u8>, up: Arc<Dir>, name0: &[u8], before: Part, own: &mut Slot) -> Piece {
         let name = &name0[..name0.len() - 1];
         let depth = up.depth.wrapping_add(1);
         let mut path = [&up.path[..], name].concat();
         let mut p = Piece { depth, before, ..Piece::default() };
         let follow = self.follow || depth == 0 && self.follow_args;
-        let fd = unsafe { rt::call(257, up.fd as usize, name0.as_ptr() as usize, (0o204000 | sys::O_CLOEXEC | if follow { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
+        let fd = sys::open_at(up.fd, name0, 0o204000 | sys::O_CLOEXEC | if follow { 0 } else { 0o400000 }, 0); // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
         let s = if fd < 0 { sys::stat_at(up.fd, name0, follow) } else { sys::do_fstat(fd).ok_or(5) };
         let s = match s { Ok(s) => s, Err(e) => { p.before.access(&path, up.fd, name0, follow, e); return p; } };
         let id = (s.dev, s.ino);
@@ -256,17 +257,17 @@ impl Du {
     }
 fn unread(&self, path: &[u8], e: i32, p: &mut Part) { p.note(&[b"cannot read directory ", &named(if path.len() > 1 { path.strip_suffix(b"/").unwrap_or(path) } else { path }), b": ", &sys::strerr(e)]); }
     /// As much of a folder as there is room for. What comes after it is left to another thread.
-    fn read(&'static self, w: &mut Vec<u64>, d: &Arc<Dir>, own: &mut Slot, p: &mut Part) {
-        let room = unsafe { core::slice::from_raw_parts_mut(w.as_mut_ptr() as *mut u8, w.len() * 8) };
+    fn read(&'static self, w: &mut Vec<u8>, d: &Arc<Dir>, own: &mut Slot, p: &mut Part) {
         let mut n = 0;
-        while n <= room.len() / 2 {
-            let r = unsafe { rt::call(217, d.fd as usize, room.as_mut_ptr().add(n) as usize, room.len() - n, 0, 0, 0) }; // getdents64
-            if r < 0 { self.unread(&d.path, -r as i32, p); }
-            if r <= 0 { return self.scan(d, &room[..n], own, p); }
-            n += r as usize;
+        while n <= w.len() / 2 {
+            match sys::getdents(d.fd, &mut w[n..]) {
+                Ok(0) => return self.scan(d, &w[..n], own, p),
+                Ok(k) => n += k,
+                Err(e) => { self.unread(&d.path, e, p); return self.scan(d, &w[..n], own, p); }
+            }
         }
         self.crew.queue(vec![Task::Read(d.clone())], own);
-        self.scan(d, &room[..n], own, p);
+        self.scan(d, &w[..n], own, p);
     }
     fn scan(&'static self, d: &Arc<Dir>, list: &[u8], own: &mut Slot, p: &mut Part) {
         let depth = d.depth + 1;
@@ -334,10 +335,10 @@ impl Job for Du {
     type Task = Task;
     type Piece = Piece;
     /// Room to read folders into.
-    type Worker = Vec<u64>;
+    type Worker = Vec<u8>;
     fn crew(&self) -> &Crew<Self> { &self.crew }
-    fn hire(&self) -> Vec<u64> { vec![0; 4 << 10] }
-    fn run(&'static self, w: &mut Vec<u64>, t: Task, s: &mut Slot) -> Piece {
+    fn hire(&self) -> Vec<u8> { vec![0; 32 << 10] }
+    fn run(&'static self, w: &mut Vec<u8>, t: Task, s: &mut Slot) -> Piece {
         let mut p = match t {
             Task::Args(n) => self.args(n, s),
             Task::Rest(p) => p,

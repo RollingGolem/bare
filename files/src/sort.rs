@@ -133,7 +133,7 @@ fn limit(opt: &[u8], arg: &[u8]) -> usize {
 fn seed(file: Option<Arg>) -> [u8; 16] {
     let mut bytes = [0; 16];
     if let Some(f) = file {
-        let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) };
+        let fd = sys::open(f, sys::O_RDONLY | sys::O_CLOEXEC, 0);
         if fd < 0 { error(b"open failed", f, sys::errno()); }
         let mut at = 0;
         while at < bytes.len() {

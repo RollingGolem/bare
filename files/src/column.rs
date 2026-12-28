@@ -58,7 +58,7 @@ fn inputs(files: &[&[u8]], rev: bool, mut process: impl FnMut(&mut paste::Input)
     for i in 0..files.len().max(1) {
         let fd = if let Some(f) = files.get(i) {
             // A dash is a literal file name in both tools.
-            let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) };
+            let fd = sys::open(f, sys::O_RDONLY | sys::O_CLOEXEC, 0);
             if fd < 0 {
                 say(&[if rev { b"cannot open " } else { b"" }, f, b": ", &sys::strerr(sys::errno())]);
                 status = if rev { 1 } else { status + 1 };
@@ -67,7 +67,7 @@ fn inputs(files: &[&[u8]], rev: bool, mut process: impl FnMut(&mut paste::Input)
             fd
         } else { 0 };
         let result = process(&mut paste::Input::new(fd, 64 << 10));
-        if fd == 0 && !files.is_empty() { unsafe { sys::close(fd); } }
+        if fd == 0 && !files.is_empty() { sys::close(fd); }
         if let Err(e) = result {
             say(&[if rev { b"fgetwc() failed: " } else { b"read failed: " }, &sys::strerr(e)]);
             if rev { return 1; }

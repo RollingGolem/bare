@@ -14,7 +14,7 @@ pub(super) fn actions(s: Arg) -> Vec<Arg> {
 }
 
 pub(super) fn run(f: &Flags, path: &[u8], initial: Vec<Mount>, cols: Vec<Col>, actions: &[Arg], timeout: i32) -> i32 {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC, 0) };
+    let fd = sys::open(path, sys::O_CLOEXEC, 0);
     if fd < 0 { die(1, &[b"cannot open ", path, b": ", &sys::strerr(sys::errno())]); }
     let mut p = sys::Pollfd { fd, events: 2, revents: 0 };
     let mut read = || {
@@ -59,7 +59,7 @@ pub(super) fn run(f: &Flags, path: &[u8], initial: Vec<Mount>, cols: Vec<Col>, a
         previous = mountinfo::parse(Input::Kernel, &mut backing);
         if report(&current, &previous) { break; }
     }
-    unsafe { sys::close(fd); }
+    sys::close(fd);
     0
 }
 

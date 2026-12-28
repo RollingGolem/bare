@@ -312,10 +312,10 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
 }
 
 fn points_to(d: i32, path: &[u8], target: &[u8]) -> bool {
-    let mut buf = core::mem::MaybeUninit::<[u8; PATH_MAX]>::uninit();
-    let p = buf.as_mut_ptr().cast::<u8>();
-    let n = unsafe { rt::call(267, d as usize, path.as_ptr() as usize, p as usize, (target.len() + 1).min(PATH_MAX), 0, 0) };
-    n > 0 && (n as usize) < PATH_MAX && n as usize == target.len() && unsafe { core::slice::from_raw_parts(p, n as usize) } == target
+    if target.is_empty() || target.len() >= PATH_MAX { return false; }
+    let mut buf = [0u8; PATH_MAX];
+    let n = sys::readlink_at(d, path, &mut buf[..=target.len()]);
+    n as usize == target.len() && &buf[..target.len()] == target
 }
 struct Relative { cwd: Vec<u8>, dir: Vec<u8> }
 impl Relative {

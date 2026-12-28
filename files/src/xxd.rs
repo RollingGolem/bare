@@ -147,7 +147,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let fd = open(input).unwrap_or_else(|e| die(2, &[input, b": ", &sys::strerr(e)]));
     let dest = if output == b"-" { 1 } else {
         let flags = sys::O_WRONLY | sys::O_CREAT | if fmt.reverse { 0 } else { sys::O_TRUNC };
-        let f = unsafe { sys::open(sys::cstr(output).as_ptr(), flags, 0o666) };
+        let f = sys::open(output, flags, 0o666);
         if f < 0 { die(3, &[output, b": ", &sys::strerr(sys::errno())]); }
         f
     };
@@ -155,7 +155,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if fmt.reverse { reverse::run(fd, &fmt, &mut out); }
     else { dump::run(fd, &fmt, &mut out); }
     out.flush();
-    if unsafe { sys::close(dest) } < 0 { die(3, &[&sys::strerr(sys::errno())]); }
+    if sys::close(dest) < 0 { die(3, &[&sys::strerr(sys::errno())]); }
     close(fd);
     0
 }

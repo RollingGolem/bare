@@ -169,7 +169,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     for file in o.free {
         ok &= if run.f.check { run.verify(file, &mut fmt) } else { run.print(file, named, digest) };
     }
-    if run.stdin && unsafe { sys::close(0) } < 0 {
+    if run.stdin && sys::close(0) < 0 {
         let e = sys::errno();
         run.flush_pending();
         say(&[b"standard input: ", &sys::strerr(e)]);
@@ -190,12 +190,10 @@ impl Run {
         let fd = open(name)?;
         if fd >= 3 { return Ok(fd); }
         // A named file must never take the place of a closed standard stream.
-        unsafe {
-            let n = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, 3);
-            let e = sys::errno();
-            sys::close(fd);
-            if n < 0 { Err(e) } else { Ok(n) }
-        }
+        let n = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, 3);
+        let e = sys::errno();
+        sys::close(fd);
+        if n < 0 { Err(e) } else { Ok(n) }
     }
     // Diagnostics flush pending output. Legacy sums defer the write error to exit.
     fn flush_pending(&mut self) {
@@ -210,7 +208,7 @@ impl Run {
             if d.kind == Crc { self.f.debug = false; }
         }
         let result = self.input.hash(fd, d);
-        if fd != 0 && unsafe { sys::close(fd) } < 0 && result.is_ok() { return Err(sys::errno()); }
+        if fd != 0 && sys::close(fd) < 0 && result.is_ok() { return Err(sys::errno()); }
         result
     }
     fn error(&mut self, file: &[u8], e: i32) { self.flush_pending(); say(&[&prefix(file), b": ", &sys::strerr(e)]); }

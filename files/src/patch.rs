@@ -164,7 +164,7 @@ fn run(args: &[Arg]) -> Option<Io<()>> {
     if [b"POSIXLY_CORRECT".as_slice(), b"QUOTING_STYLE", b"PATCH_GET", b"PATCH_VERSION_CONTROL", b"VERSION_CONTROL"]
         .iter().any(|k| rt::getenv(k).is_some()) || !sys::stdio_open() { return None; }
     if let Some(dir) = rt::getenv(b"TMPDIR").or_else(|| rt::getenv(b"TMP")).or_else(|| rt::getenv(b"TEMP")) {
-        if !sys::is_dir(dir) || unsafe { sys::access(sys::cstr(dir).as_ptr(), 3) } != 0 { return None; }
+        if !sys::is_dir(dir) || sys::access(dir, 3) != 0 { return None; }
     }
     let root = if let Some(d) = f.dir { directory(&Fd(CWD), d)? } else { Fd(CWD) };
     let input = Input::read(&root, f.input)?;

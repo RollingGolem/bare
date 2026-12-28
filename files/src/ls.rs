@@ -186,17 +186,20 @@ impl Opts {
     fn look(&self, e: &mut Entry, dir: i32, path: &[u8]) {
         let p = sys::cstr(path);
         let follow = self.deref == 3 || e.given && self.deref >= 1;
-        let mut s = unsafe { core::mem::zeroed::<sys::Stat>() };
+        let mut s = sys::Stat::default();
         let mut why = 0;
-        let mut get = |s: &mut sys::Stat, nofollow: usize| { why = -unsafe { rt::call(262, dir as usize, p.as_ptr() as usize, s as *mut _ as usize, nofollow, 0, 0) } as i32; why == 0 }; // newfstatat
-        let ok = if !follow { get(&mut s, 0x100) } else if !e.given { get(&mut s, 0) } else if get(&mut s, 0) {
+        let mut get = |s: &mut sys::Stat, follow| match sys::stat_at(dir, &p, follow) {
+            Ok(v) => { *s = v; true }
+            Err(e) => { why = e; false }
+        };
+        let ok = if !follow { get(&mut s, false) } else if !e.given { get(&mut s, true) } else if get(&mut s, true) {
             // Without -H and -L, a link given by name is only followed to a folder.
-            self.deref > 1 || s.mode & sys::S_IFMT == sys::S_IFDIR || get(&mut s, 0x100)
-        } else { self.deref == 1 && get(&mut s, 0x100) };
+            self.deref > 1 || s.mode & sys::S_IFMT == sys::S_IFDIR || get(&mut s, false)
+        } else { self.deref == 1 && get(&mut s, false) };
         if !ok { e.error = why; return; }
         let (time, ns) = match self.time {
             1 => (s.atime, s.atimensec), 2 => (s.ctime, s.ctimensec), 0 => (s.mtime, s.mtimensec),
-            _ => { let mut x = [0u64; 32]; if unsafe { rt::call(332, dir as usize, p.as_ptr() as usize, if follow { 0 } else { 0x100 }, 0x800, x.as_mut_ptr() as usize, 0) } == 0 && x[0] as u32 & 0x800 != 0 { (x[10] as i64, x[11] as u32 as i64) } else { (-1, -1) } } // statx, BTIME
+            _ => sys::statx_at(dir, &p, if follow { 0 } else { 0x100 }, 0x800).ok().filter(|s| s.mask & 0x800 != 0).map_or((-1, -1), |s| (s.birth.sec, s.birth.nsec)),
         };
         e.st = Info { mode: s.mode, uid: s.uid, gid: s.gid, ns: ns as i32, nlink: s.nlink, rdev: s.rdev, size: s.size, blocks: s.blocks, time };
         (e.known, e.kind, e.ino) = (true, s.mode & sys::S_IFMT, s.ino);
@@ -208,11 +211,11 @@ impl Opts {
             let p = sys::cstr(path);
             if long {
                 let mut b = [0u8; 4096];
-                let n = unsafe { rt::call(267, dir as usize, p.as_ptr() as usize, b.as_mut_ptr() as usize, 4096, 0, 0) }; // readlinkat
+                let n = sys::readlink_at(dir, &p, &mut b); // readlinkat
                 let m = e.more.get_or_insert_default();
                 if n >= 0 { m.link = Some(b[..n as usize].to_vec()); } else { m.link_error = -n as i32; }
             }
-            if self.mark > 1 || self.first || self.colors.as_ref().map_or(false, |c| c.follows()) { let mut s = unsafe { core::mem::zeroed::<sys::Stat>() }; if unsafe { rt::call(262, dir as usize, p.as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0) } == 0 { e.to = Some(s.mode); } }
+            if self.mark > 1 || self.first || self.colors.as_ref().map_or(false, |c| c.follows()) { e.to = sys::stat_at(dir, &p, true).ok().map(|s| s.mode); }
         }
         if long && !e.known { e.acl = b'?'; }
         if (long || self.context) && e.known {
@@ -255,7 +258,7 @@ impl Ls {
     fn link_error(&mut self, e: &Entry, path: &[u8]) { if let Some(m) = &e.more { if m.link_error != 0 { self.fail(if e.given { 2 } else { 1 }, &[b"cannot read symbolic link ", &named(path), b": ", &sys::strerr(m.link_error)]); } } }
     fn folder(&mut self, path: &[u8], heads: bool, first: &mut bool, given: bool) {
         let bad = if given { 2 } else { 1 };
-        let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+        let fd = sys::open(path, 0o200000 | sys::O_CLOEXEC, 0);
         if fd < 0 { return self.fail(bad, &[b"cannot open directory ", &named(path), b": ", &sys::strerr(sys::errno())]); }
         let mut id = (0, 0);
         if self.o.recurse { if let Some(s) = sys::do_fstat(fd) { id = (s.dev, s.ino); if self.seen.contains(&id) { close(fd); return self.fail(2, &[path, b": not listing already-listed directory"]); } } }

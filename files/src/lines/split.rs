@@ -165,10 +165,10 @@ impl Names {
         if let Some(reports) = &mut self.reports { reports.send(&[&b"creating file "[..], &named(&name), b"\n"].concat()); }
         let path = sys::cstr(&name);
         let flags = sys::O_CREAT | sys::O_CLOEXEC | sys::O_WRONLY;
-        let mut fd = unsafe { sys::open(path.as_ptr(), flags | sys::O_EXCL, 0o666) };
+        let mut fd = sys::open(&path, flags | sys::O_EXCL, 0o666);
         if fd < 0 && sys::errno() == 17 {
             // Check the opened inode before truncating, even through links.
-            fd = unsafe { sys::open(path.as_ptr(), flags, 0o666) };
+            fd = sys::open(&path, flags, 0o666);
             if fd >= 0 {
                 let s = sys::do_fstat(fd).unwrap_or_else(|| file_error(&name, sys::errno()));
                 if self.input == Some((s.dev, s.ino)) { die(1, &[&named(&name), b" would overwrite input; aborting"]); }
@@ -198,7 +198,7 @@ impl Part {
     }
     fn close(self) -> Result<(), (Vec<u8>, i32)> {
         let mut r = sys::write_all(self.fd, &self.buf);
-        if unsafe { sys::close(self.fd) } < 0 && r.is_ok() { r = Err(sys::errno()); }
+        if sys::close(self.fd) < 0 && r.is_ok() { r = Err(sys::errno()); }
         r.map_err(|e| (self.name, e))
     }
     fn finish(self) { self.close().unwrap_or_else(|(name, e)| file_error(&name, e)); }

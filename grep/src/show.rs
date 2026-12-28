@@ -1,5 +1,4 @@
 // ripgrep's output: lines, with headings, columns, replacements and colours, and JSON.
-#![forbid(unsafe_code)]
 use crate::search::{put_number, Flush, Found, Opts, Searcher};
 use bare::{prelude::*, regex::Caps, rt::{self, memchr, memrchr}, sys};
 

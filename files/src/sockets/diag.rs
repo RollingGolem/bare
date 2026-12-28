@@ -106,7 +106,7 @@ fn record(c: &Config, filter: &Filter, out: &mut Output, db: u32, r: &[u8]) -> O
 
 // One NETLINK_SOCK_DIAG descriptor for all the read-only family dumps.
 struct Diag { fd: usize, buf: Vec<u8>, request: Vec<u32> }
-impl Drop for Diag { fn drop(&mut self) { unsafe { sys::close(self.fd as i32); } } }
+impl Drop for Diag { fn drop(&mut self) { sys::close(self.fd as i32); } }
 
 impl Diag {
     fn dump(&mut self, c: &Config, f: &Filter, out: &mut Output, db: u32, af: u8, proto: u32) -> Option<()> {

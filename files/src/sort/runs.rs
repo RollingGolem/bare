@@ -8,7 +8,7 @@ struct Output<'a> { fd: i32, name: &'a [u8], temp: bool, bytes: u64, buf: Vec<u8
 impl<'a> Output<'a> {
     fn new(path: Option<&'a [u8]>) -> Self {
         let fd = if let Some(p) = path {
-            let fd = unsafe { sys::open(sys::cstr(p).as_ptr(), sys::O_WRONLY | sys::O_CREAT | sys::O_CLOEXEC, 0o666) };
+            let fd = sys::open(p, sys::O_WRONLY | sys::O_CREAT | sys::O_CLOEXEC, 0o666);
             if fd < 0 { error(b"open failed", p, sys::errno()); }
             fd
         } else { 1 };
@@ -43,7 +43,7 @@ impl<'a> Output<'a> {
     }
     fn finish(mut self) {
         self.flush();
-        if unsafe { sys::close(self.fd) } < 0 { self.fail(b"close failed", sys::errno()); }
+        if sys::close(self.fd) < 0 { self.fail(b"close failed", sys::errno()); }
     }
 }
 
@@ -73,14 +73,14 @@ impl<'a> Temps<'a> {
     fn file(dir: &[u8]) -> i32 {
         let path = if dir.is_empty() { &b"/"[..] } else { dir };
         let flags = sys::O_RDWR | sys::O_CLOEXEC;
-        let mut fd = unsafe { sys::open(sys::cstr(path).as_ptr(), flags | (1 << 22) | (1 << 16), 0o600) }; // O_TMPFILE
+        let mut fd = sys::open(path, flags | (1 << 22) | (1 << 16), 0o600); // O_TMPFILE
         if fd < 0 && matches!(sys::errno(), 22 | 95 | 21) {
             for _ in 0..32 {
                 let mut id = [0; 8];
                 if sys::getrandom(&mut id) != 8 { break; }
                 let id = u64::from_ne_bytes(id);
                 let tmp = [path, format!("/sort{:016x}\0", id).as_bytes()].concat();
-                fd = unsafe { sys::open(tmp.as_ptr(), flags | sys::O_CREAT | sys::O_EXCL, 0o600) };
+                fd = sys::open(&tmp, flags | sys::O_CREAT | sys::O_EXCL, 0o600);
                 if fd >= 0 {
                     let r = unsafe { rt::call(87, tmp.as_ptr() as usize, 0, 0, 0, 0, 0) };
                     if r < 0 { error(b"cannot remove", &tmp[..tmp.len() - 1], -r as i32); }
@@ -386,7 +386,7 @@ impl Sort {
         let mut temps = Temps::new(self, self.compress);
         let mut inputs = vec![];
         for &f in files {
-            if f != b"-" && unsafe { sys::access(sys::cstr(f).as_ptr(), 4) } < 0 { error(b"cannot read", f, sys::errno()); }
+            if f != b"-" && sys::access(f, 4) < 0 { error(b"cannot read", f, sys::errno()); }
             if merge { inputs.push(Input::File(f)); }
         }
         let mut out = Output::new(self.out);

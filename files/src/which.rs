@@ -188,9 +188,9 @@ impl Which {
         if !buf.is_empty() && !buf.ends_with(b"/") { buf.push(b'/'); }
         buf.extend_from_slice(cmd);
         buf.push(0);
-        if unsafe { sys::access(buf.as_ptr(), 1) } != 0 { return false; }
-        let mut st = unsafe { core::mem::zeroed::<sys::Stat>() };
-        if unsafe { sys::stat(buf.as_ptr(), &mut st) } != 0 || st.mode & sys::S_IFMT == sys::S_IFDIR { return false; }
+        if sys::access(&buf, 1) != 0 { return false; }
+        let Some(st) = sys::do_stat(&buf, true) else { return false };
+        if st.mode & sys::S_IFMT == sys::S_IFDIR { return false; }
         buf.pop();
         if !buf.starts_with(b"/") { self.cwd(); }
         let p = clean(&self.cwd, &self.candidate);

@@ -14,7 +14,7 @@ pub struct Opts {
 /// An open folder; or, at the top, the arguments.
 pub struct Dir { pub fd: i32, /** Ends in a slash, or is empty. */ pub path: Vec<u8>, /** Links lead here. */ linked: bool, /** The argument it's from. */ pub root: &'static [u8], /** of its files */ pub depth: usize, dev: u64, ino: u64, up: Option<Arc<Dir>> }
 impl Dir { pub fn top() -> Dir { Dir { fd: CWD, path: vec![], linked: false, root: b"", depth: 0, dev: 0, ino: 0, up: None } } }
-impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { unsafe { sys::close(self.fd) }; } } }
+impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { sys::close(self.fd); } } }
 pub struct File<'a> { pub dir: &'a Arc<Dir>, /** Ends in a 0 byte. */ pub name0: &'a [u8], pub follow: bool, kind: Cell<u8>, d_ino: u64, st: Cell<Option<sys::Stat>>, bad: Cell<bool> }
 impl File<'_> {
     pub fn name(&self) -> &[u8] { &self.name0[..self.name0.len() - 1] }
@@ -187,7 +187,7 @@ impl Find {
     fn open(&'static self, w: &mut Worker, up: &Arc<Dir>, name0: &[u8], linked: bool, own: &mut Slot) {
         let top = up.depth == 0;
         let o = &self.o;
-        let fd = unsafe { rt::call(257, up.fd as usize, name0.as_ptr() as usize, (0o204000 | sys::O_CLOEXEC | if o.follow > !top as u8 { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
+        let fd = sys::open_at(up.fd, name0, 0o204000 | sys::O_CLOEXEC | if o.follow > !top as u8 { 0 } else { 0o400000 }, 0); // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
         let mut path = [&up.path[..], &name0[..name0.len() - 1]].concat();
         if fd < 0 { if fd != -2 || !o.race { self.fail(w, &path, -fd); } return; }
         let s = if o.xdev || o.follow > 1 { sys::do_fstat(fd) } else { None };

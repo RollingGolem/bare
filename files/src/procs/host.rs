@@ -38,7 +38,7 @@ fn quota(mut limit: u64) -> u64 {
     let Ok(groups) = sys::read_file(b"/proc/self/cgroup") else { return limit; };
     let Some(group) = field(&groups, b"0::/") else { return limit; };
     let mut mount = b"/sys/fs/cgroup".to_vec();
-    if unsafe { sys::access(c"/sys/fs/cgroup/cgroup.controllers".as_ptr().cast(), 0) } != 0 {
+    if sys::access(b"/sys/fs/cgroup/cgroup.controllers\0", 0) != 0 {
         let Ok(mounts) = sys::read_file(b"/proc/mounts") else { return limit; };
         let Some(dir) = mounts.split(|&c| c == b'\n').find_map(|l| {
             let mut fields = words(l).skip(1);
@@ -54,7 +54,7 @@ fn quota(mut limit: u64) -> u64 {
     loop {
         let len = mount.len();
         mount.extend(b"/cpu.max\0");
-        let fd = unsafe { sys::open(mount.as_ptr(), sys::O_CLOEXEC, 0) };
+        let fd = sys::open(&mount, sys::O_CLOEXEC, 0);
         if fd >= 0 {
             if let Ok(s) = buf.fill(fd, 64) {
                 let mut it = words(s);
@@ -62,7 +62,7 @@ fn quota(mut limit: u64) -> u64 {
                     if let Some(n) = (q + period / 2).checked_div(period) { limit = limit.min(n.max(1)); }
                 }
             }
-            unsafe { sys::close(fd); }
+            sys::close(fd);
         }
         if limit == 1 || len == root { break; }
         mount.truncate(rt::memrchr(&mount[..len], b'/').unwrap_or(root));

@@ -4,11 +4,10 @@ use crate::Buf;
 const MAX_CPUS: usize = 1 << 20;
 
 struct Dir(i32);
-impl Drop for Dir { fn drop(&mut self) { unsafe { sys::close(self.0); } } }
+impl Drop for Dir { fn drop(&mut self) { sys::close(self.0); } }
 impl Dir {
     fn open(fd: i32, path: &[u8], flags: i32) -> Result<Self, i32> {
-        let p = sys::cstr(path);
-        let r = unsafe { rt::call(257, fd as usize, p.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, 0, 0, 0) };
+        let r = sys::open_at(fd, path, flags | sys::O_CLOEXEC, 0);
         if r < 0 { Err(-r as i32) } else { Ok(Self(r as i32)) }
     }
     fn sub(&self, name: &[u8]) -> Result<Self, i32> { Self::open(self.0, name, 0o200000) }
@@ -355,7 +354,7 @@ pub(super) fn render(o: &mut Opt, args: &[Arg], out: &mut Bytes) {
     if o.summary() {
         // Leave firmware tables and foreign guests to the architecture-specific probes.
         if o.root.is_empty() {
-            if unsafe { sys::access(c"/sys/firmware/dmi/tables/DMI".as_ptr().cast(), 4) } == 0
+            if sys::access(b"/sys/firmware/dmi/tables/DMI\0", 4) == 0
                 || core::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0 { cli::original(args); }
         } else if [b"/proc/device-tree".as_slice(), b"/proc/sysinfo"].iter().any(|p| sys::do_stat(&path(p), true).is_some()) {
             cli::original(args);

@@ -83,7 +83,7 @@ pub(super) fn run(args: &[&'static [u8]]) -> i32 {
     if code == Base58 { base58::run(fd, decoding, ignore, width); }
     else if decoding { decode(fd, code, ignore, name); }
     else { encode(fd, code, width); }
-    if unsafe { sys::close(fd) } < 0 {
+    if sys::close(fd) < 0 {
         let e = sys::errno();
         if file == b"-" { die(1, &[b"closing standard input: ", &sys::strerr(e)]); }
         die(1, &[&prefix(file), b": ", &sys::strerr(e)]);

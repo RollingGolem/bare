@@ -122,7 +122,7 @@ impl Temp {
     }
     fn remove(&mut self) -> Io<()> {
         if !self.current() { return Err(116); }
-        fs::check(unsafe { rt::call(263, self.dir.0 as usize, sys::cstr(self.leaf()).as_ptr() as usize, 0, 0, 0, 0) })?;
+        fs::check(sys::unlink_at(self.dir.0, self.leaf(), false) as isize)?;
         self.linked = None;
         Ok(())
     }

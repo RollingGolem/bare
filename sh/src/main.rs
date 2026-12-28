@@ -214,11 +214,11 @@ pub unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) ->
         sh.so[so::login_shell] = true;
         let h = sh.get_str(s::HOME);
         let mut files = vec![b"/etc/profile".to_vec()];
-        if let Some(f) = [&b"/.bash_profile"[..], b"/.bash_login", b"/.profile"].iter().map(|f| [&h[..], f].concat()).find(|f| sys::access(sys::cstr(f).as_ptr(), 4) == 0) { files.push(f); }
-        for f in files { if sys::access(sys::cstr(&f).as_ptr(), 4) == 0 { run_file(&mut sh, f); } }
+        if let Some(f) = [&b"/.bash_profile"[..], b"/.bash_login", b"/.profile"].iter().map(|f| [&h[..], f].concat()).find(|f| sys::access(f, 4) == 0) { files.push(f); }
+        for f in files { if sys::access(&f, 4) == 0 { run_file(&mut sh, f); } }
         sh.status = 0;
     }
-    if let Some(e) = sh.get_var(s::BASH_ENV).map(|s| s.to_vec()) { if !e.is_empty() && !noexec { if let Ok(f) = sh.expand_dq_text(&e) { if sys::access(sys::cstr(&f).as_ptr(), 4) == 0 { run_file(&mut sh, f); } } } }
+    if let Some(e) = sh.get_var(s::BASH_ENV).map(|s| s.to_vec()) { if !e.is_empty() && !noexec { if let Ok(f) = sh.expand_dq_text(&e) { if sys::access(&f, 4) == 0 { run_file(&mut sh, f); } } } }
     sh.o.noexec = noexec;
     if sh.uw != Uw::None { let c = sh.exit_code; sh.finish(c); }
     if command {

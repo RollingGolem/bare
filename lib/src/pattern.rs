@@ -395,18 +395,9 @@ pub fn glob(p: &[u8], o: GO) -> Vec<B> {
     out
 }
 fn list_dir(dir: &[u8], dots: bool, mut f: impl FnMut(&[u8], u8)) {
-    unsafe {
-        let d = sys::opendir(sys::cstr(if dir.is_empty() { b"." } else { dir }).as_ptr());
-        if d.is_null() { return; }
-        loop {
-            let e = sys::readdir(d);
-            if e.is_null() { break; }
-            let p = core::ptr::addr_of!((*e).name) as *const u8;
-            let n = core::slice::from_raw_parts(p, sys::strlen(p));
-            if dots || n != b"." && n != b".." { f(n, (*e).typ); }
-        }
-        sys::closedir(d);
-    }
+    let _ = sys::visit(if dir.is_empty() { b"." } else { dir }, |name, kind| {
+        if dots || name != b"." && name != b".." { f(name, kind); }
+    });
 }
 fn walk(pre: B, comps: &[Comp], out: &mut Vec<B>, o: GO) {
     let last = comps.len() == 1;

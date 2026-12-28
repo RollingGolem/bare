@@ -79,13 +79,13 @@ pub(super) fn read(tree: &mut Tree, root: &mut Entry) {
         return;
     }
     let stdin = &*root.name == b".";
-    let fd = if stdin { 0 } else { unsafe { sys::open(sys::cstr(&root.name).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) } };
+    let fd = if stdin { 0 } else { sys::open(&root.name, sys::O_RDONLY | sys::O_CLOEXEC, 0) };
     if fd < 0 {
         let _ = sys::write_all(2, &[b"tree: Error opening ", &*root.name, b" for reading.\n"].concat());
         return;
     }
     let _ = sys::read_all(fd, &mut data);
-    if !stdin { unsafe { sys::close(fd); } }
+    if !stdin { sys::close(fd); }
     let mut paths = Paths::default();
     paths.nodes.push(Node::default());
     let mut stack = vec![0];

@@ -30,7 +30,7 @@ impl Output<'_> {
             let base = open(-100, root, DIRECTORY, false);
             if base < 0 { bad(); }
             let dir = open(base, rel.strip_prefix(b"/").unwrap_or(rel), DIRECTORY, true);
-            unsafe { sys::close(base); }
+            sys::close(base);
             if dir < 0 { bad(); }
             let Some(s) = sys::do_fstat(dir) else { bad() };
             if self.scope.ancestors.contains(&(s.dev, s.ino)) { bad(); }
@@ -41,7 +41,7 @@ impl Output<'_> {
         let flags = sys::O_WRONLY | 0o4000 | if existing.is_none() { sys::O_CREAT | sys::O_EXCL } else { 0 };
         if existing.is_some_and(|s| s.mode & sys::S_IFMT != FILE || s.nlink != 1) { bad(); }
         let fd = open(dir, INDEX, flags, true);
-        unsafe { sys::close(dir); }
+        sys::close(dir);
         if fd < 0 { bad(); }
         if let Some(mut st) = existing {
             let id = (st.dev, st.ino);
@@ -63,6 +63,6 @@ impl Output<'_> {
         self.root_len = out.root_len;
         self.indexed = true;
         out.finish(tree.folded);
-        unsafe { sys::close(fd); }
+        sys::close(fd);
     }
 }

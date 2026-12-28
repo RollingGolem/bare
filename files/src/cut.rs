@@ -82,16 +82,14 @@ fn ranges(mut s: &[u8], fields: bool, complement: bool) -> Vec<(usize, usize)> {
 pub(super) fn source(f: &[u8]) -> Result<i32, i32> {
     let fd = open(f)?;
     if fd > 2 || f == b"-" { return Ok(fd); }
-    unsafe {
-        let n = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, 3);
-        let e = sys::errno();
-        sys::close(fd);
-        if n < 0 { Err(e) } else { Ok(n) }
-    }
+    let n = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, 3);
+    let e = sys::errno();
+    sys::close(fd);
+    if n < 0 { Err(e) } else { Ok(n) }
 }
 
 pub(super) fn finish_stdin(used: bool) -> i32 {
-    if used && unsafe { sys::close(0) } < 0 { say(&[b"-: ", &sys::strerr(sys::errno())]); 1 } else { 0 }
+    if used && sys::close(0) < 0 { say(&[b"-: ", &sys::strerr(sys::errno())]); 1 } else { 0 }
 }
 
 pub(super) fn read_files(files: &[&[u8]], mut process: impl FnMut(i32) -> Result<(), i32>) -> i32 {

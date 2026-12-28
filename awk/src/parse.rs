@@ -24,7 +24,7 @@ fn script(file: B, left: usize) -> R<B> {
             let slash = if dir.is_empty() || dir.ends_with(b"/") { &b""[..] } else { b"/" };
             let path = [dir, slash, file, suffix, b"\0"].concat();
             check(![&b"/dev/"[..], b"/proc/", b"/sys/"].iter().any(|p| path.starts_with(p)))?;
-            let pin = unsafe { sys::open(path.as_ptr(), 0o10000000 | sys::O_CLOEXEC, 0) }; // O_PATH
+            let pin = sys::open(&path, 0o10000000 | sys::O_CLOEXEC, 0); // O_PATH
             if pin < 0 {
                 check(matches!(sys::errno(), sys::ENOENT | 20))?;
                 continue;
@@ -32,14 +32,14 @@ fn script(file: B, left: usize) -> R<B> {
             let st = sys::do_fstat(pin).filter(|s| s.mode & sys::S_IFMT == sys::S_IFREG && (1..=left as i64).contains(&s.size));
             let fd = if st.is_some() {
                 let path = format!("/proc/self/fd/{pin}\0");
-                unsafe { sys::open(path.as_ptr(), sys::O_CLOEXEC | 0o4400, 0) }
+                sys::open(path.as_bytes(), sys::O_CLOEXEC | 0o4400, 0)
             } else { -1 };
-            unsafe { sys::close(pin); }
+            sys::close(pin);
             check(fd >= 0)?;
             let size = st.ok_or(())?.size as usize;
             let mut data = vec![0; size + 1];
             let n = sys::read(fd, &mut data);
-            unsafe { sys::close(fd); }
+            sys::close(fd);
             check(n == size as isize && !data[..size].contains(&0))?;
             data.pop();
             return Ok(data.leak());

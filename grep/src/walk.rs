@@ -11,7 +11,7 @@ const FULL: usize = 256 << 10;
 /// An open folder. Its path ends in a slash, or is empty.
 pub struct Dir { fd: i32, path: Vec<u8>, /** The same from the root on, if there are ignore files to follow. */ abs: Vec<u8>, level: Option<Arc<Level>>, depth: usize, up: Option<Arc<Dir>>, /** Device and inode, if they matter. */ id: (u64, u64) }
 impl Dir { fn here() -> Dir { Dir { fd: CWD, path: vec![], abs: vec![], level: None, depth: 0, up: None, id: (0, 0) } } }
-impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { unsafe { sys::close(self.fd) }; } } }
+impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { sys::close(self.fd); } } }
 /// The output of one task.
 #[derive(Default)]
 pub struct Piece { out: Vec<u8>, group: Option<usize>, notes: Vec<(usize, Vec<u8>)>, part: Option<Part> }
@@ -20,7 +20,7 @@ use crew::Slot;
 pub enum Task { Files(Arc<Dir>, Vec<u8>), Folder(Arc<Dir>, Vec<u8>), Part(Arc<Big>, usize), All(Vec<Task>) }
 /// A file that several threads search in parts. `sum` is for whoever writes the output.
 pub struct Big { fd: i32, path: Vec<u8>, size: usize, bin: Bin, lazy: bool, /** One match was enough. */ hit: AtomicBool, sum: Lock<Found> }
-impl Drop for Big { fn drop(&mut self) { unsafe { sys::close(self.fd) }; } }
+impl Drop for Big { fn drop(&mut self) { sys::close(self.fd); } }
 pub struct Part { big: Arc<Big>, found: Found, marks: Vec<(usize, usize)>, last: bool }
 const PART: usize = 1 << 20;
 
@@ -103,16 +103,20 @@ impl Walk {
         else if let (true, Some(c)) = (g.zip, if ends(&[b".gz", b".tgz"]) { Some("gzip -d -c") } else if ends(&[b".bz2", b".tbz2"]) { Some("bzip2 -d -c") } else if ends(&[b".xz", b".txz"]) { Some("xz -d -c") } else if ends(&[b".lz4"]) { Some("lz4 -d -c") } else if ends(&[b".lzma"]) { Some("xz --format=lzma -d -c") } else if ends(&[b".br"]) { Some("brotli -d -c") } else if ends(&[b".zst", b".zstd"]) { Some("zstd -q -d -c") } else if ends(&[b".Z"]) { Some("uncompress -c") } else { None }) { (c.split(' ').map(|a| sys::cstr(a.as_bytes())).collect(), true) }
         else if let crate::show::Encoding::Other(e) = g.encoding { (["iconv", "-c", "-f", e, "-t", "UTF-8"].iter().map(|a| sys::cstr(a.as_bytes())).collect(), true) }
         else { return Ok(None) };
-        let input = if name == b"-\0" { sys::dup_high(0) } else if read { let fd = unsafe { rt::call(257, dir as usize, name.as_ptr() as usize, sys::O_CLOEXEC as usize, 0, 0, 0) as i32 }; if fd < 0 { self.fail(w, path, &self.why(-fd)); return Err(()); } fd } else { -1 };
+        let input = if name == b"-\0" { sys::dup_high(0) } else if read { let fd = sys::open_at(dir, name, sys::O_CLOEXEC, 0); if fd < 0 { self.fail(w, path, &self.why(-fd)); return Err(()); } fd } else { -1 };
         let argv: Vec<*const u8> = args.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
         let mut p = [0i32; 2];
-        sys::pipe2(&mut p, sys::O_CLOEXEC);
+        if sys::pipe2(&mut p, sys::O_CLOEXEC) < 0 {
+            self.fail(w, path, &self.why(sys::errno()));
+            if input >= 0 { sys::close(input); }
+            return Err(());
+        }
         let r = proc::start(&argv, rt::envp(), -1, [input, p[1]]);
-        unsafe { sys::close(p[1]); if input >= 0 { sys::close(input); } }
+        sys::close(p[1]); if input >= 0 { sys::close(input); }
         match r {
             Ok(pid) => Ok(Some((p[0], pid))),
             Err(e) => {
-                unsafe { sys::close(p[0]) };
+                sys::close(p[0]);
                 // Without the program a compressed file is searched as it is.
                 if g.zip { return Ok(None); }
                 self.fail(w, path, &if read { [b"could not run iconv: ", &sys::strerr(e)[..]].concat() } else { [b"preprocessor command could not start: '\"", &args[0][..args[0].len() - 1], b"\" \"", path, b"\"': ", &os_error(e)].concat() });
@@ -132,9 +136,9 @@ impl Walk {
             if g.files && (!given || sys::stat_at(dir, name, true).is_ok()) { self.found.store(true, Relaxed); if o.quiet { cli::exit(0) } g.linked(&mut w.out, path); w.out.push(if o.null { 0 } else { b'\n' }); return; }
         }
         let program = if stdin && !matches!(o.rg.as_ref().map(|g| &g.encoding), Some(crate::show::Encoding::Other(_))) { None } else { match self.source(w, dir, name, path) { Ok(p) => p, Err(_) => return } };
-        let fd = if let Some(p) = program { p.0 } else if stdin { 0 } else { unsafe { rt::call(257, dir as usize, name.as_ptr() as usize, (0o400 | sys::O_CLOEXEC | if self.rules.devices == Some(false) { 0o4000 } else { 0 }) as usize, 0, 0, 0) as i32 } }; // openat, O_NOCTTY, O_NONBLOCK
+        let fd = if let Some(p) = program { p.0 } else if stdin { 0 } else { sys::open_at(dir, name, 0o400 | sys::O_CLOEXEC | if self.rules.devices == Some(false) { 0o4000 } else { 0 }, 0) }; // openat, O_NOCTTY, O_NONBLOCK
         if fd < 0 { return self.fail(w, path, &self.why(-fd)); }
-        let close = || if !stdin { unsafe { sys::close(fd) }; };
+        let close = || if !stdin { sys::close(fd); };
         let mut src = Source { fd, stdin, regular: false, split: false, part: None, bin: o.bin, lazy: false };
         src.regular = !given && self.rules.devices != Some(true) && program.is_none();
         if let Some(g) = &o.rg { if o.bin == Bin::Report && !given && !g.binary { src.bin = Bin::Skip; } }
@@ -260,12 +264,12 @@ impl Walk {
     fn folder(&'static self, w: &mut Searcher, up: &Arc<Dir>, name: &[u8], own: &mut Slot) {
         let o = &self.o;
         let top = up.fd < 0;
-        let fd = unsafe { rt::call(257, if top { CWD } else { up.fd } as usize, name.as_ptr() as usize, (0o200000 | sys::O_CLOEXEC | if top || self.follow { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NOFOLLOW
+        let fd = sys::open_at(if top { CWD } else { up.fd }, name, 0o200000 | sys::O_CLOEXEC | if top || self.follow { 0 } else { 0o400000 }, 0); // openat, O_DIRECTORY, O_NOFOLLOW
         let mut path = if top && self.dot { vec![] } else { [if top { b"" } else { &up.path[..] }, &name[..name.len() - 1]].concat() };
         if fd < 0 { return self.fail(w, &path, &self.why(-fd)); }
         let far = o.rg.as_ref().map_or(usize::MAX, |g| g.depth);
         let one = o.rg.as_ref().map_or(false, |g| g.one_fs);
-        if top && far == 0 { unsafe { sys::close(fd) }; return; }
+        if top && far == 0 { sys::close(fd); return; }
         let id = if self.follow || one { sys::do_fstat(fd).map_or((0, 0), |s| (s.dev, s.ino)) } else { (0, 0) };
         let mut d = Dir { fd, path: vec![], abs: vec![], level: up.level.clone(), depth: up.depth + 1, up: if self.follow { Some(up.clone()) } else { None }, id };
         if one && !top && id.0 != up.id.0 { return; }

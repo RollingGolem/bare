@@ -1,22 +1,12 @@
 // Linux statx and statfs, and the mount namespace shared by stat and df.
 use alloc::borrow::Cow;
-use bare::{prelude::*, rt, sys::{self, Timespec}};
+use bare::{prelude::*, rt, sys};
 
-#[repr(C)]
-pub struct File {
-    pub mask: u32, pub blksize: u32, attrs: u64,
-    pub links: u32, pub uid: u32, pub gid: u32, pub mode: u16, spare: u16,
-    pub ino: u64, pub size: u64, pub blocks: u64, supported: u64,
-    pub atime: Timespec, pub birth: Timespec, pub ctime: Timespec, pub mtime: Timespec,
-    pub rdev: [u32; 2], pub dev: [u32; 2], pub mount: u64, extra: [u64; 13],
-}
-pub use sys::{Fs, statfs};
+pub use sys::{Fs, Statx as File, statfs};
 
 pub fn statx(path: &[u8], stdin: bool, flags: usize, mask: usize) -> Result<File, i32> {
     let (fd, path, flags) = if stdin { (0, &b"\0"[..], flags | 0x1000) } else { (-100i32, path, flags) };
-    let mut s: File = unsafe { core::mem::zeroed() };
-    let r = unsafe { rt::call(332, fd as usize, path.as_ptr() as usize, flags, mask, &mut s as *mut _ as usize, 0) };
-    if r < 0 { Err(-r as i32) } else { Ok(s) }
+    sys::statx_at(fd, path, flags, mask)
 }
 pub fn device([a, b]: [u32; 2]) -> u64 {
     let (a, b) = (a as u64, b as u64);
@@ -92,11 +82,11 @@ impl Mount<'_> {
 
 /// Find the first device boundary above an unlisted subvolume.
 pub fn boundary(path: &[u8], follow: bool, dev: u64) -> Option<Vec<u8>> {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), 1 << 21 | if follow { 0 } else { 1 << 17 }, 0) }; // O_PATH | O_NOFOLLOW
+    let fd = sys::open(path, 1 << 21 | if follow { 0 } else { 1 << 17 }, 0); // O_PATH | O_NOFOLLOW
     if fd < 0 { return None; }
     let mut buf = [0u8; 4096];
-    let n = unsafe { rt::call(89, format!("/proc/self/fd/{fd}\0").as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) };
-    unsafe { sys::close(fd); }
+    let n = sys::readlink_at(-100, format!("/proc/self/fd/{fd}\0").as_bytes(), &mut buf);
+    sys::close(fd);
     if n <= 0 { return None; }
     let mut p = &buf[..n as usize];
     while p != b"/" {

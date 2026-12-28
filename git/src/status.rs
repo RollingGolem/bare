@@ -83,10 +83,10 @@ struct Seek<'a> { r: &'a Repo, ix: &'a Index, want: &'a Paths, /** Every file, n
 struct Folder { path: Vec<u8>, rules: Arc<Rules>, /** Has files that Git knows. */ known: bool, found: Vec<Vec<u8>>, more: Vec<Folder> }
 impl Seek<'_> {
     fn list(&self, d: &[u8]) -> Option<Vec<u8>> {
-        let fd = unsafe { rt::call(257, self.root as usize, if d.is_empty() { b".\0".to_vec() } else { sys::cstr(d) }.as_ptr() as usize, 0o200000 | sys::O_CLOEXEC as usize, 0, 0, 0) as i32 }; // openat
+        let fd = sys::open_at(self.root, if d.is_empty() { b".\0" } else { d }, 0o200000 | sys::O_CLOEXEC, 0); // openat
         if fd < 0 { return None; }
         let l = sys::list(fd).ok();
-        unsafe { sys::close(fd) };
+        sys::close(fd);
         l
     }
     fn rules_in(&self, d: &[u8], list: &[u8], up: &Arc<Rules>) -> Arc<Rules> {
@@ -147,7 +147,7 @@ pub fn unknown(r: &Repo, ix: &Index, want: &Paths, all: bool) -> Vec<Vec<u8>> {
     let file = match r.get("core.excludesfile") { Some(f) => match f.strip_prefix(b"~/") { Some(f) => [home, b"/", f].concat(), None => f.to_vec() }, None => match rt::getenv(b"XDG_CONFIG_HOME").filter(|x| !x.is_empty()) { Some(x) => [x, b"/git/ignore"].concat(), None => [home, b"/.config/git/ignore"].concat() } };
     let a = rules(&sys::read_file(&file).unwrap_or_default(), 0, None);
     let b = rules(&sys::read_file(&[&r.common[..], b"/info/exclude"].concat()).unwrap_or_default(), 0, Some(a));
-    let root = unsafe { sys::open(sys::cstr(&r.root).as_ptr(), 0o200000 | sys::O_CLOEXEC, 0) };
+    let root = sys::open(&r.root, 0o200000 | sys::O_CLOEXEC, 0);
     let s = Seek { r, ix, want, all, fold: r.is("core.ignorecase", false), root };
     let mut out = vec![];
     let mut now = vec![Folder { path: vec![], rules: b, known: true, found: vec![], more: vec![] }];
@@ -157,7 +157,7 @@ pub fn unknown(r: &Repo, ix: &Index, want: &Paths, all: bool) -> Vec<Vec<u8>> {
         for f in now { out.extend(f.found); next.extend(f.more); }
         now = next;
     }
-    unsafe { sys::close(root) };
+    sys::close(root);
     out.sort();
     out
 }

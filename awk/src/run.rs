@@ -123,7 +123,7 @@ impl Vm<'_> {
             self.vars[FILENAME] = Value::input(path);
             let stdin = matches!(path, b"-" | b"/dev/stdin");
             let fd = if stdin { 0 }
-                else { unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) } };
+                else { sys::open(path, sys::O_RDONLY | sys::O_CLOEXEC, 0) };
             let error = if fd < 0 { Some(sys::errno()) }
                 else if sys::do_fstat(fd).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFDIR) { Some(21) }
                 else { None };
@@ -135,7 +135,7 @@ impl Vm<'_> {
             let flow = self.block(before);
             if flow == Flow::Exit { return Some(flow); }
             if let Some(e) = error {
-                if fd > 0 { unsafe { sys::close(fd); } }
+                if fd > 0 { sys::close(fd); }
                 if flow == Flow::NextFile { continue; }
                 if e != 21 { self.fatal(&[b"cannot open file \x60", path, b"' for reading: ", &sys::strerr(e)]); }
                 self.report(false, &[b"command line argument \x60", path, b"' is a directory: skipped"]);

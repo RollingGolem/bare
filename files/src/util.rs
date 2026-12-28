@@ -47,7 +47,7 @@ fn options<'a>(args: Args<'a>, needs: Arg, long: &'static [Long]) -> Options<'a>
 fn finish(status: i32) -> i32 {
     for fd in [1, 2] {
         let copy = sys::fcntl(fd, sys::F_DUPFD, 0);
-        if copy < 0 || unsafe { sys::close(copy) } < 0 {
+        if copy < 0 || sys::close(copy) < 0 {
             let e = sys::errno();
             if e == 9 { continue; }
             if fd == 2 { return 1; }
