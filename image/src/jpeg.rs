@@ -5,6 +5,8 @@ use alloc::collections::BinaryHeap;
 use core::cmp::Reverse;
 use transform::Image;
 
+pub enum Input { File(png::Png,[usize;4]), Pixels(Image) }
+
 const ORDER: [usize;64] = [
     0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,
     35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63,
@@ -149,12 +151,12 @@ impl Scan {
 }
 
 #[target_feature(enable = "avx2")]
-fn planes<const N: usize>(image: &Image, x: usize, y: usize, gray: bool) -> [[i16;64];6] {
+fn planes<const N: usize>(band: &[Pixel], w: usize, h: usize, x: usize, gray: bool) -> [[i16;64];6] {
     let mut blocks = [[0;64];6];
     let last = N/8*(N/8);
     for j in 0..N {
-        let start = (j+y).min(image.h-1)*image.w+x;
-        let row = &image.pixels[start..start+(image.w-x).min(N)];
+        let start = j.min(h-1)*w+x;
+        let row = &band[start..start+(w-x).min(N)];
         let mut short;
         let values = if row.len() == N { row } else {
             short = [row[row.len()-1];N];
@@ -173,7 +175,7 @@ fn planes<const N: usize>(image: &Image, x: usize, y: usize, gray: bool) -> [[i1
         }
     }
     if N == 16 {
-        let rows = (image.h-y).min(16).div_ceil(2);
+        let rows = h.div_ceil(2);
         for plane in &mut blocks[4..] {
             for (i,v) in plane.iter_mut().enumerate() { *v = (*v+1+(i&1) as i16)>>2; }
             for j in rows..8 { plane.copy_within((j-1)*8..j*8,j*8); }
@@ -182,17 +184,20 @@ fn planes<const N: usize>(image: &Image, x: usize, y: usize, gray: bool) -> [[i1
     blocks
 }
 
-fn scan<const N: usize, const FAST: bool>(image: &Image, gray: bool, q: &[Quant;2]) -> Option<Scan> {
+fn scan<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gray: bool, q: &[Quant;2]) -> Option<(Scan,bool)> {
     if !rt::has(1) { return None; }
     let count = if gray { 1 } else if N == 8 { 3 } else { 6 };
     let mut scan = Scan { freq: [[0;257];4], tokens: Vec::new(), prev: [0;3] };
-    scan.tokens.try_reserve_exact(image.w.div_ceil(N)*image.h.div_ceil(N)*count*64).ok()?;
-    for y in (0..image.h).step_by(N) {
-        for x in (0..image.w).step_by(N) {
-            let blocks = unsafe { planes::<N>(image,x,y,gray) };
+    scan.tokens.try_reserve_exact(w.div_ceil(N)*h.div_ceil(N)*count*64).ok()?;
+    let mut color = false;
+    let mut feed = |band: &[Pixel]| {
+        let rows = band.len()/w;
+        if !gray && !color { color = !band.iter().all(encode::gray); }
+        for x in (0..w).step_by(N) {
+            let blocks = unsafe { planes::<N>(band,w,rows,x,gray) };
             for (k,src) in blocks[..count].iter().enumerate() {
                 let c = k.saturating_sub(if N == 16 { 3 } else { 0 });
-                if c == 0 && (x+8*(k%2) >= image.w || y+8*(k/2) >= image.h) {
+                if c == 0 && (x+8*(k%2) >= w || 8*(k/2) >= rows) {
                     scan.symbol(0,0,0);
                     scan.symbol(1,0,0);
                 } else if src.iter().all(|p| *p == src[0]) {
@@ -203,8 +208,15 @@ fn scan<const N: usize, const FAST: bool>(image: &Image, gray: bool, q: &[Quant;
                 }
             }
         }
+    };
+    match input {
+        Input::Pixels(image) => for band in image.pixels.chunks(w*N) { feed(band); },
+        Input::File(p,area) => {
+            let mut buf = transform::allocate(w,N,[0;4])?;
+            p.bands(*area,&mut buf,w,&mut feed)?;
+        }
     }
-    Some(scan)
+    Some((scan,color))
 }
 
 fn segment(out: &mut Vec<u8>, marker: u8, data: &[u8]) {
@@ -284,14 +296,26 @@ fn density(phys: Option<[u8;9]>) -> [u8;5] {
     data
 }
 
-pub fn encode(image: Image, quality: usize) -> Option<Vec<u8>> {
-    let gray = image.pixels.iter().all(|p| p[0] == p[1] && p[1] == p[2]);
-    let sub = !gray && quality < 90;
-    let tables = if gray { 1 } else { 2 };
+pub fn encode(input: Input, quality: usize) -> Option<Vec<u8>> {
+    let (w,h,phys,mut gray) = match &input {
+        Input::File(p,[_,_,w,h]) => (*w,*h,p.phys,p.gray()),
+        Input::Pixels(p) => (p.w,p.h,p.phys,p.pixels.iter().all(encode::gray)),
+    };
     let q = [Quant::new(0,quality),Quant::new(1,quality)];
+    // Only an RGB file with no colored pixels needs another pass.
+    let (mut scan,sub) = loop {
+        let sub = !gray && quality < 90;
+        let (scan,color) = if sub { scan::<16,true>(&input,w,h,gray,&q) }
+            else if quality <= 90 { scan::<8,true>(&input,w,h,gray,&q) }
+            else { scan::<8,false>(&input,w,h,gray,&q) }?;
+        if gray || color { break (scan,sub); }
+        gray = true;
+    };
+    drop(input);
+    let tables = if gray { 1 } else { 2 };
     let mut out = vec![255,216];
     let mut jfif = *b"JFIF\0\x01\x01\0\0\0\0\0\0\0";
-    jfif[7..12].copy_from_slice(&density(image.phys));
+    jfif[7..12].copy_from_slice(&density(phys));
     segment(&mut out,224,&jfif);
     for (i,t) in q[..tables].iter().enumerate() {
         let mut data = [0;65];
@@ -300,13 +324,9 @@ pub fn encode(image: Image, quality: usize) -> Option<Vec<u8>> {
         segment(&mut out,219,&data);
     }
     let mut frame = [8,0,0,0,0,if gray { 1 } else { 3 },1,if sub { 34 } else { 17 },0,2,17,1,3,17,1];
-    frame[1..3].copy_from_slice(&(image.h as u16).to_be_bytes());
-    frame[3..5].copy_from_slice(&(image.w as u16).to_be_bytes());
+    frame[1..3].copy_from_slice(&(h as u16).to_be_bytes());
+    frame[3..5].copy_from_slice(&(w as u16).to_be_bytes());
     segment(&mut out,192,&frame[..if gray { 9 } else { 15 }]);
-    let mut scan = if sub { scan::<16,true>(&image,gray,&q) }
-        else if quality <= 90 { scan::<8,true>(&image,gray,&q) }
-        else { scan::<8,false>(&image,gray,&q) }?;
-    drop(image);
     let mut codes = [(0,0);1024];
     for i in 0..tables*2 { huffman(&mut out,i,&mut scan.freq[i],&mut codes[i*256..])?; }
     segment(&mut out,218,if gray { &[1,1,0,0,63,0] } else { &[3,1,0,2,17,3,17,0,63,0] });

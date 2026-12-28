@@ -72,7 +72,7 @@ pub fn read(files: Args, crc: crc::Mode) -> Option<Vec<Png>> {
     Some(inputs)
 }
 
-fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
+fn render(mut args: Args, quality: Option<usize>, crc: crc::Mode) -> Option<Vec<u8>> {
     let strip = args.last().copied() == Some(b"-strip");
     if strip { args = &args[..args.len()-1]; }
     let reset = args.last().copied() == Some(b"+repage");
@@ -111,6 +111,11 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         h = ch.min(h.checked_sub(y)?);
         page = [first.w,first.h,x,y];
     }
+    if let Some(q) = quality.filter(|_| inputs.len() == 1 && resize.is_none()) {
+        if w*h == 0 { return None; }
+        let area = [page[2],page[3],w,h];
+        return jpeg::encode(jpeg::Input::File(inputs.into_iter().next()?,area),q);
+    }
     if reset || resize.is_some() { page = [w,h,0,0]; }
     let bg = color.unwrap_or(first.bg);
     let wide = inputs.iter().any(|p| p.bits == 16);
@@ -128,7 +133,7 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         at += if side { p.w } else { p.h*w };
     }
     if let Some(geo) = resize { resize::apply(&mut image,geo,indexed)?; }
-    Some(image)
+    if let Some(q) = quality { jpeg::encode(jpeg::Input::Pixels(image),q) } else { encode::png(&mut image,crc) }
 }
 
 // Keep output unnamed until the complete operation succeeds. Never replace a name.
@@ -148,8 +153,8 @@ pub fn run(words: Args, montage: bool, crc: crc::Mode) -> Option<()> {
     let base = fs::root(&[if dir.starts_with(b"/") { b"/" } else { b"." }]).ok()?;
     let dir = if matches!(dir,b"/" | b".") { base } else { base.source_dir(dir.strip_prefix(b"/").unwrap_or(dir),fs::PATH).ok()? };
     if !matches!(sys::stat_at(dir.0,&sys::cstr(leaf),false), Err(sys::ENOENT)) { return None; }
-    let mut image = if montage { montage::render(args,crc)? } else { render(args,crc)? };
-    let data = if jpeg { jpeg::encode(image,quality)? } else { encode::png(&mut image,crc)? };
+    let data = if montage { encode::png(&mut montage::render(args,crc)?,crc)? }
+        else { render(args,jpeg.then_some(quality),crc)? };
     if !limits(1, data.len() as u64) { return None; }
     let tmp = fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_RDWR, 0o666).ok()?;
     sys::write_all(tmp.0,&data).ok()?;

@@ -232,7 +232,12 @@ impl Png {
     }
 
     // An empty rectangle checks the stream without allocating an image.
-    pub fn decode(&self, [x,y,w,h]: [usize;4], dst: &mut [Pixel], stride: usize) -> Option<()> {
+    pub fn decode(&self, area: [usize;4], dst: &mut [Pixel], stride: usize) -> Option<()> {
+        self.bands(area,dst,stride,&mut |_| {})
+    }
+
+    pub fn bands(&self, [x,y,w,h]: [usize;4], dst: &mut [Pixel], stride: usize, emit: &mut dyn FnMut(&[Pixel])) -> Option<()> {
+        let mut start = 0;
         let bpp = self.bits as usize * channels(self.kind);
         let width = (self.w*bpp).div_ceil(8);
         let indexed = self.kind == 3 && self.palette.len() < 1 << self.bits;
@@ -262,8 +267,12 @@ impl Png {
                     unfilter(&mut row, &prev[1..], bpp.div_ceil(8));
                     if indexed && (0..self.w).any(|i| self.sample(&row[1..],i) >= self.palette.len()) { return None; }
                     if j >= y && j < y+h {
-                        let start = (j-y)*stride;
                         self.pixels(&row[1..], x, &mut dst[start..start+w]);
+                        start += stride;
+                        if start >= dst.len() || j+1 == y+h {
+                            emit(&dst[..start.min(dst.len())]);
+                            start = 0;
+                        }
                     }
                     core::mem::swap(&mut prev,&mut row);
                 }
