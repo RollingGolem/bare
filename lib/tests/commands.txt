@@ -147,6 +147,8 @@ tar -cf - text
 tar -tf text.tar
 tar -tzf text.tgz
 tar -xOzf text.tgz
+tar --zstd -tf text.tzst
+tar --zstd -xOf text.tzst
 taskset -pc 1
 tee work/copy <text
 test -f small
@@ -169,6 +171,7 @@ unlink work/f
 unzip -l text.zip
 unzip -p text.zip
 unzip -tqq text.zip
+unzstd -c text.zst
 uptime
 users
 vdir text
@@ -188,3 +191,7 @@ xxd -p text
 yes
 zcat text.gz
 zipinfo -1 text.zip
+zstd -dc text.zst
+zstd -t text.zst
+zstdcat text.zst
+zstdmt -tq text.zst

@@ -208,6 +208,8 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut total = 0;
     let mut tar_ready = false;
     let mut cpio_ready = false;
+    let mut zstd_ready = false;
+    let zstd = sys::cstr(format!("{reference}/zstd").as_bytes());
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
         let words: Vec<_> = expanded.split_ascii_whitespace().collect();
@@ -223,7 +225,12 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             for (flags, name) in [("-cf", "text.tar"), ("-czf", "text.tgz")] {
                 assert_eq!(run(&paths[1], &["tar", flags, name, "text"], &original_env, 1).0, 0);
             }
+            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text.tar", "-o", "text.tzst"], &original_env, 1).0, 0);
             tar_ready = true;
+        }
+        if !zstd_ready && matches!(tool, "zstd" | "zstdcat" | "zstdmt" | "unzstd") {
+            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text"], &original_env, 1).0, 0);
+            zstd_ready = true;
         }
         if tool == "cpio" && !cpio_ready {
             assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);

@@ -40,9 +40,18 @@ impl Input<'_> {
 
 /// Decode one complete frame, verifying its size and checksum before returning any bytes.
 pub fn from_slice(src: &[u8], limit: usize) -> Option<Vec<u8>> {
+    collect(Input::Bytes(src), 0, src.len(), src, limit)
+}
+
+/// Like from_slice, reading the selected file range without changing its offset.
+pub fn from_file(fd: i32, start: usize, len: usize, header: &[u8], limit: usize) -> Option<Vec<u8>> {
+    collect(Input::File(fd), start, len, header, limit)
+}
+
+fn collect(input: Input, start: usize, len: usize, header: &[u8], limit: usize) -> Option<Vec<u8>> {
     let limit = limit.min(MAX_FRAME);
-    let mut d = Decoder::open(0, src.len(), src, limit, limit)?;
-    while !d.last { d.more(Input::Bytes(src), limit)?; }
+    let mut d = Decoder::open(start, len, header, limit, limit)?;
+    while !d.last { d.more(input, Some(limit))?; }
     d.into_bytes()
 }
 
@@ -102,12 +111,12 @@ impl Decoder {
             self.hash = checksum::SEED;
         }
         while !self.last {
-            let (offset, bytes) = self.more(Input::File(fd), MAX_FRAME)?;
+            let (offset, bytes) = self.more(Input::File(fd), None)?;
             emit(offset, bytes)?;
         }
         Some(self.base + self.data.len())
     }
-    fn more(&mut self, input: Input, limit: usize) -> Option<(usize, &[u8])> {
+    fn more(&mut self, input: Input, collect: Option<usize>) -> Option<(usize, &[u8])> {
         if self.last || self.end - self.pos < 3 { return None; }
         let head = input.read(self.pos, 3, &mut self.block)?;
         let h = u32::from_le_bytes([head[0],head[1],head[2],0]) as usize;
@@ -119,10 +128,10 @@ impl Decoder {
         let block = input.read(self.pos, packed, &mut self.block)?;
         self.pos += packed;
         let total = self.base + self.data.len();
-        let limit = self.size.unwrap_or(limit);
+        let limit = self.size.or(collect).unwrap_or(MAX_FRAME);
         let space = (limit - total).min(max);
         let keep = self.window.max(BUFFER);
-        if matches!(input, Input::Bytes(_)) {
+        if collect.is_some() {
             self.data.try_reserve(space + 16).ok()?;
         } else if self.data.len() + space + 16 > self.data.capacity() && self.data.len() > keep {
             let discard = self.data.len() - keep;

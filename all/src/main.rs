@@ -155,6 +155,7 @@ static TOOLS: &[Tool] = &[
     ("uniq", "coreutils", files::uniq::main),
     ("unlink", "coreutils", files::paths::main),
     ("unzip", "unzip", archive::main),
+    ("unzstd", "alias", archive::main),
     ("uptime", "procps-ng", files::procs::main),
     ("users", "coreutils", files::sessions::main),
     ("vdir", "coreutils", files::ls::main),
@@ -169,6 +170,9 @@ static TOOLS: &[Tool] = &[
     ("yes", "coreutils", files::values::main),
     ("zcat", "gzip", archive::main),
     ("zipinfo", "unzip", archive::main),
+    ("zstd", "zstd", archive::main),
+    ("zstdcat", "alias", archive::main),
+    ("zstdmt", "alias", archive::main),
 ];
 
 fn tool(name: &[u8]) -> Option<&'static Tool> {

@@ -8,6 +8,7 @@ use zip::Input;
 mod gzip;
 mod output;
 mod unzip;
+mod zst;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
@@ -17,6 +18,7 @@ pub fn main(args: Args) -> i32 {
     match tool {
         b"unzip" | b"zipinfo" => unzip::run(args, tool == b"zipinfo"),
         b"gzip" | b"gunzip" | b"zcat" => gzip::run(args, tool),
+        b"zstd" | b"unzstd" | b"zstdcat" | b"zstdmt" => zst::run(args, tool),
         _ => None,
     }.unwrap_or_else(|| cli::original(args))
 }

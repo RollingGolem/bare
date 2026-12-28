@@ -1,31 +1,5 @@
 use super::*;
 
-// A private mirror sees only the bytes already buffered by the producer.
-// Never enlarge the caller's pipe: an oversized stream must still be handed off intact.
-fn peek() -> Option<(Vec<u8>, bool)> {
-    let capacity = unsafe { sys::fcntl(0, 1032, 0) }; // F_GETPIPE_SZ
-    if !(1..=1 << 20).contains(&capacity) { return None; }
-    let mut p = sys::Pollfd { fd: 0, events: 1, revents: 0 };
-    if unsafe { sys::poll(&mut p, 1, -1) } != 1 { return None; }
-    if p.revents & 16 == 0 {
-        // A full pipe can block its writer. Otherwise allow a short burst to finish.
-        let mut buffered = 0i32;
-        unsafe { rt::call(16, 0, 0x541b, &mut buffered as *mut i32 as usize, 0, 0, 0); } // FIONREAD
-        p.events = 0;
-        if buffered < capacity && unsafe { sys::poll(&mut p, 1, 2) } < 0 { return None; }
-    }
-    let mut pair = [0; 2];
-    if unsafe { sys::pipe2(pair.as_mut_ptr(), sys::O_CLOEXEC) } != 0 { return None; }
-    let (r, w) = (Fd(pair[0]), Fd(pair[1]));
-    if unsafe { sys::fcntl(w.0, 1032, 0) < capacity && sys::fcntl(w.0, 1031, capacity) < capacity } { return None; }
-    let n = unsafe { sys::tee(0, w.0, capacity as usize, 2) };
-    if n < 0 { return None; }
-    drop(w);
-    let mut data = vec![0; n as usize];
-    if n > 0 && unsafe { sys::read(r.0, data.as_mut_ptr(), data.len()) } != n { return None; }
-    Some((data, p.revents & 16 != 0))
-}
-
 pub(super) struct Input {
     file: Fd, stat: sys::Stat, stdin: bool, eof: bool,
     start: usize, pub len: usize, base: usize, buf: Vec<u8>,
@@ -42,8 +16,8 @@ impl Input {
                 s.len = usize::try_from(stat.size).ok()?.checked_sub(s.start)?;
                 if s.len == 0 && unsafe { rt::call(17, s.file.0 as usize, &mut 0u8 as *mut _ as usize, 1, s.start, 0, 0) } != 0 { return None; }
             }
-            FIFO if stdin && unsafe { sys::fcntl(0, 3, 0) } & 0o4000 == 0 => {
-                (s.buf, s.eof) = peek()?;
+            FIFO if stdin => {
+                (s.buf, s.eof) = fs::peek_stdin()?;
                 s.len = s.buf.len();
             }
             0o020000 if stdin && format::device(stat.rdev) == (1, 3) => {} // /dev/null
@@ -83,14 +57,7 @@ impl Input {
         if fs::kind(&self.stat) == REG {
             if unsafe { sys::lseek(0, (self.start + size) as i64, 0) } < 0 { return Err(sys::errno()); }
         } else {
-            let mut buf = [0u8; 8192];
-            let mut at = 0;
-            while at < size {
-                let n = unsafe { sys::read(0, buf.as_mut_ptr(), (size - at).min(buf.len())) };
-                if n < 0 && sys::errno() == sys::EINTR { continue; }
-                if n <= 0 || buf[..n as usize] != self.buf[at..at + n as usize] { return Err(5); }
-                at += n as usize;
-            }
+            fs::consume_stdin(&self.buf[..size])?;
         }
         Ok(())
     }

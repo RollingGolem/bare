@@ -18,7 +18,10 @@ pub fn die(st: i32, m: &[&[u8]]) -> ! { say(m); exit(st) }
 #[cold]
 pub fn original(args: &[&[u8]]) -> ! {
     if rt::getenv(b"BARE_ONLY").is_some() { die(125, &[b"not done here"]); }
-    let tool: &[u8] = match base(name()) { b"awk" => b"gawk", b"pstree.x11" => b"pstree", n => n };
+    let tool: &[u8] = match base(name()) {
+        b"awk" => b"gawk", b"pstree.x11" => b"pstree",
+        b"unzstd" | b"zstdcat" | b"zstdmt" => b"zstd", n => n,
+    };
     let words: Vec<_> = args.iter().map(|a| sys::cstr(a)).collect();
     let mut argv: Vec<_> = words.iter().map(|a| a.as_ptr()).collect();
     argv.push(core::ptr::null());

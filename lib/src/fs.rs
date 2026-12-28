@@ -14,6 +14,49 @@ pub fn id(s: &Stat) -> Id { (s.dev, s.ino) }
 pub fn kind(s: &Stat) -> u32 { s.mode & sys::S_IFMT }
 pub fn check(r: isize) -> Io<usize> { if r < 0 { Err(-r as i32) } else { Ok(r as usize) } }
 
+/// Mirror a buffered pipe without consuming or resizing it. The flag records EOF.
+pub fn peek_stdin() -> Option<(Vec<u8>, bool)> {
+    if unsafe { sys::fcntl(0, 3, 0) } & 0o4000 != 0 { return None; }
+    let capacity = unsafe { sys::fcntl(0, 1032, 0) }; // F_GETPIPE_SZ
+    if !(1..=1 << 20).contains(&capacity) { return None; }
+    let buffered = || {
+        let mut n = 0i32;
+        let rc = unsafe { rt::call(16, 0, 0x541b, &mut n as *mut i32 as usize, 0, 0, 0) }; // FIONREAD
+        (rc == 0).then_some(n)
+    };
+    let mut p = sys::Pollfd { fd: 0, events: 1, revents: 0 };
+    if unsafe { sys::poll(&mut p, 1, -1) } != 1 { return None; }
+    if p.revents & 16 == 0 {
+        // A full pipe can block its writer. Otherwise allow a short burst to finish.
+        p.events = 0;
+        if buffered()? < capacity && unsafe { sys::poll(&mut p, 1, 2) } < 0 { return None; }
+    }
+    let mut pair = [0; 2];
+    if unsafe { sys::pipe2(pair.as_mut_ptr(), sys::O_CLOEXEC) } != 0 { return None; }
+    let (r, w) = (Fd(pair[0]), Fd(pair[1]));
+    if unsafe { sys::fcntl(w.0, 1032, 0) < capacity && sys::fcntl(w.0, 1031, capacity) < capacity } { return None; }
+    let n = unsafe { sys::tee(0, w.0, capacity as usize, 2) };
+    if n < 0 { return None; }
+    drop(w);
+    let mut data = vec![0; n as usize];
+    if n > 0 && unsafe { sys::read(r.0, data.as_mut_ptr(), data.len()) } != n { return None; }
+    let eof = p.revents & 16 != 0 && buffered()? as isize == n;
+    Some((data, eof))
+}
+
+/// Commit a previous pipe read only while the buffered data still agrees.
+pub fn consume_stdin(expected: &[u8]) -> Io<()> {
+    let mut buf = [0u8; 8192];
+    let mut at = 0;
+    while at < expected.len() {
+        let n = unsafe { sys::read(0, buf.as_mut_ptr(), (expected.len() - at).min(buf.len())) };
+        if n < 0 && sys::errno() == sys::EINTR { continue; }
+        if n <= 0 || buf[..n as usize] != expected[at..at + n as usize] { return Err(5); }
+        at += n as usize;
+    }
+    Ok(())
+}
+
 pub fn privileged() -> bool {
     let mut h = [0x20080522u32, 0];
     let mut cap = [0u32; 6];
