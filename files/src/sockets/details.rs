@@ -23,8 +23,7 @@ impl Groups {
             return;
         };
         self.missing = b"Failed to open cgroup2 by ID\n";
-        let mut fs = [0u64; 15];
-        if unsafe { rt::call(137, sys::cstr(root).as_ptr() as usize, fs.as_mut_ptr() as usize, 0, 0, 0, 0) } != 0 || fs[0] != 0x63677270 {
+        if !sys::statfs(root).is_ok_and(|s| s.kind == 0x63677270) {
             self.messages.extend(b"Failed to get cgroup2 ID: No such file or directory\n");
             return;
         }

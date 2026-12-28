@@ -87,7 +87,7 @@ impl File {
         if size >= 131072 && tx.opt.timeout == 0 && count >= 131072 {
             if let Some(fd) = tx.destination() {
                 while count != 0 {
-                    let n = unsafe { rt::call(40, fd as usize, input.0 as usize, 0, count.min(0x7ffff000) as usize, 0, 0) };
+                    let n = bare::fs::sendfile(input.0, fd, None, count as usize);
                     if n < 0 { break; }
                     if n == 0 { return Ok(()); }
                     count -= n as u64;

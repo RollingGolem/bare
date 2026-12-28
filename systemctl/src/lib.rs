@@ -1,5 +1,6 @@
 //! Non-interactive reads of public state on the local systemd bus.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use] extern crate alloc;
 use bare::{cli, fs, locale, num::digits, prelude::*, rt, sys};
 

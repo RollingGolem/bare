@@ -105,8 +105,7 @@ fn record(c: &Config, filter: &Filter, out: &mut Output, db: u32, r: &[u8]) -> O
 }
 
 // One NETLINK_SOCK_DIAG descriptor for all the read-only family dumps.
-struct Diag { fd: usize, buf: Vec<u8>, request: Vec<u32> }
-impl Drop for Diag { fn drop(&mut self) { sys::close(self.fd as i32); } }
+struct Diag { fd: fs::Fd, buf: Vec<u8>, request: Vec<u32> }
 
 impl Diag {
     fn dump(&mut self, c: &Config, f: &Filter, out: &mut Output, db: u32, af: u8, proto: u32) -> Option<()> {
@@ -148,18 +147,13 @@ impl Diag {
             AF_XDP => req.extend([0, 0x1f, 0, 0]),
             _ => return None,
         }
-        let len = req.len() * 4;
-        req[0] = len as u32;
-        if unsafe { rt::call(44, self.fd, req.as_ptr() as usize, len, 0, 0, 0) } != len as isize { return None; }
+        req[0] = (req.len() * 4) as u32;
+        socket::request(self.fd.0, req).ok()?;
         loop {
-            let mut sender = [0u32; 3];
-            let mut size = 12u32;
-            let n = unsafe { rt::call(45, self.fd, self.buf.as_mut_ptr() as usize, self.buf.capacity(), 0x20,
-                sender.as_mut_ptr() as usize, &mut size as *mut _ as usize) }; // recvfrom, MSG_TRUNC
-            if n == -4 { continue; }
-            if n < 16 || n as usize > self.buf.capacity() || size != 12 || sender[1] != 0 { return None; }
-            unsafe { self.buf.set_len(n as usize); }
-            let mut bytes = &self.buf[..];
+            let mut bytes = match socket::reply(self.fd.0, &mut self.buf, false) {
+                Err(sys::EINTR) => continue,
+                result => result.ok()?,
+            };
             while !bytes.is_empty() {
                 let len = word(bytes, 0) as usize;
                 let kind = word(bytes, 4);
@@ -182,14 +176,11 @@ impl Diag {
 }
 
 pub(super) fn collect(c: &Config, f: &Filter, out: &mut Output) -> Option<()> {
-    let fd = unsafe { rt::call(41, NL as usize, 3 | sys::O_CLOEXEC as usize, 4, 0, 0, 0) };
-    if fd < 0 { return None; }
-    let mut diag = Diag { fd: fd as usize, buf: Vec::with_capacity(32768), request: Vec::with_capacity(20 + f.code.len()) };
+    let fd = fs::Fd(socket::open(NL, 3, 4).ok()?);
+    let mut diag = Diag { fd, buf: vec![0; 32768], request: Vec::with_capacity(20 + f.code.len()) };
     // With -pm the netlink table includes the buffers on this socket itself.
     if c.memory && c.processes && c.tables & NETLINK != 0 && c.states & UNCONN != 0 {
-        for (key, bytes) in [(7, 32768i32), (8, 1048576)] {
-            if unsafe { rt::call(54, diag.fd, 1, key, &bytes as *const _ as usize, 4, 0) } != 0 { return None; }
-        }
+        socket::buffer_sizes(diag.fd.0, 32768, 1048576).ok()?;
     }
     for (db, af, proto) in [(NETLINK, NL, 255), (PACKET, LINK, 0), (UNIX, LOCAL, 0),
         (RAW, V4, 255), (UDP, V4, 17), (TCP, V4, 6), (DCCP, V4, 33), (SCTP, V4, 132),

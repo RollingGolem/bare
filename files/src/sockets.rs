@@ -1,5 +1,6 @@
 // Socket statistics from Linux SOCK_DIAG and /proc/net.
-use bare::{cli::{self, Long, Options}, num::digits, prelude::*, rt, sys};
+#![forbid(unsafe_code)]
+use bare::{fs, sys::socket, cli::{self, Long, Options}, num::digits, prelude::*, rt, sys};
 
 mod diag;
 mod details;

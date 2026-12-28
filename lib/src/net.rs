@@ -1,6 +1,7 @@
 // Host and service resolution and socket connections for /dev/tcp and /dev/udp.
+#![forbid(unsafe_code)]
 use crate::prelude::*;
-use crate::rt::{call, ret};
+use crate::{fs::Fd, sys::socket};
 use crate::sys::{self, read_file, strerr};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,24 +70,25 @@ pub fn socket_address(host: &[u8], port: u16) -> Option<Vec<u8>> {
     };
     Some(sockaddr(ip, port))
 }
-unsafe fn dial(ip: Ip, port: u16, kind: usize) -> Result<i32, i32> {
+fn dial(ip: Ip, port: u16, kind: i32) -> Result<i32, i32> {
     let a = sockaddr(ip, port);
-    let fd = ret(call(41, a[0] as usize, kind | 0o2000000, 0, 0, 0, 0));
-    if fd < 0 { return Err(sys::errno()); }
-    let mut r = ret(call(42, fd as usize, a.as_ptr() as usize, a.len(), 0, 0, 0));
-    if r < 0 && sys::errno() == sys::EINTR {
-        // The connection carries on by itself: wait for it, then ask how it went.
-        let mut p = sys::Pollfd { fd: fd as i32, events: 4, revents: 0 };
-        while p.poll(-1) < 0 {}
-        let (mut e, mut l) = (0i32, 4u32);
-        call(55, fd as usize, 1, 4, &mut e as *mut _ as usize, &mut l as *mut _ as usize, 0);
-        if e == 0 { r = 0; } else { crate::sys::set_errno(e); }
-    }
-    if r < 0 { let e = sys::errno(); sys::close(fd as i32); return Err(e); }
-    Ok(fd as i32)
+    let fd = socket::open(a[0], kind, 0)?;
+    let result = match socket::connect(fd, &a) {
+        Err(sys::EINTR) => {
+            // The connection continues after EINTR.
+            let mut p = sys::Pollfd { fd, events: 4, revents: 0 };
+            loop {
+                if p.poll(-1) > 0 { break socket::connected(fd); }
+                if sys::errno() != sys::EINTR { break Err(sys::errno()); }
+            }
+        }
+        result => result,
+    };
+    if let Err(e) = result { sys::close(fd); return Err(e); }
+    Ok(fd)
 }
 /// Asks one server for A (1) or AAAA (28) records. None: no usable answer; an empty list: no such name or records.
-unsafe fn ask(server: Ip, name: &[u8], kind: u8, ms: i32) -> Option<Vec<Ip>> {
+fn ask(server: Ip, name: &[u8], kind: u8, ms: i32) -> Option<Vec<Ip>> {
     let mut id = [0u8; 2];
     sys::getrandom(&mut id);
     let mut q = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -152,7 +154,7 @@ fn resolve(host: &[u8]) -> Result<Vec<Ip>, &'static [u8]> {
     let mut answered = false;
     for n in &names {
         for kind in [28, 1] {
-            'q: for _ in 0..tries { for &s in &servers { if let Some(mut r) = unsafe { ask(s, n, kind, wait * 1000) } { answered = true; v.append(&mut r); break 'q; } } }
+            'q: for _ in 0..tries { for &s in &servers { if let Some(mut r) = ask(s, n, kind, wait * 1000) { answered = true; v.append(&mut r); break 'q; } } }
             if !answered { return Err(b"Temporary failure in name resolution"); }
         }
         if !v.is_empty() { return Ok(v); }
@@ -170,7 +172,7 @@ pub fn connect_to(host: &[u8], port: &[u8], tcp: bool) -> Result<i32, Vec<u8>> {
     };
     let list = resolve(host).map_err(|e| e.to_vec())?;
     let mut err = vec![];
-    for ip in list { match unsafe { dial(ip, port, if tcp { 1 } else { 2 }) } { Ok(fd) => return Ok(fd), Err(e) => err = strerr(e) } }
+    for ip in list { match dial(ip, port, if tcp { 1 } else { 2 }) { Ok(fd) => return Ok(fd), Err(e) => err = strerr(e) } }
     Err(err)
 }
 pub fn show(s: &[u8]) -> Vec<u8> { match numeric(s) { Some(Ip::V4(a)) => format!("{:?}", a).into_bytes(), Some(Ip::V6(a, _)) => format!("{:?}", a).into_bytes(), None => b"none".to_vec() } }
@@ -190,40 +192,32 @@ pub fn host_ipv4(host: &[u8]) -> Option<[u8; 4]> {
     if matches!(host, b"localhost" | b"localhost.localdomain") { return Some([127,0,0,1]); }
     if host.is_empty() || host.starts_with(b"_") || host.ends_with(b".localhost") || host.ends_with(b".localhost.localdomain") { return None; }
     // Netlink RTM_GETADDR. Sort global addresses first, then by link number.
-    unsafe {
-        let fd = call(41, 16, 3 | sys::O_CLOEXEC as usize, 0, 0, 0, 0);
-        if fd < 0 { return None; }
-        let result = local_address(fd as usize);
-        sys::close(fd as i32);
-        result
-    }
-}
-unsafe fn local_address(fd: usize) -> Option<[u8; 4]> {
-    let query = [24u32, 22 | 0x301 << 16, 1, 0, 2, 0];
-    if call(44, fd, query.as_ptr() as usize, 24, 0, 0, 0) != 24 { return None; }
-    let mut buf = [0u32; 8192];
+    let fd = Fd(socket::open(16, 3, 0).ok()?);
+    socket::request(fd.0, &[24, 22 | 0x301 << 16, 1, 0, 2, 0]).ok()?;
+    let mut buf = [0; 32768];
     let mut best = (255u8, u32::MAX, [127,0,0,2]);
     loop {
-        let n = call(45, fd, buf.as_mut_ptr() as usize, core::mem::size_of_val(&buf), 0x40, 0, 0);
-        if n <= 0 { return None; }
-        let mut msg = &buf[..n as usize / 4];
+        let bytes = socket::reply(fd.0, &mut buf, true).ok()?;
+        let mut msg = bytes.as_chunks::<4>().0;
         while msg.len() >= 4 {
-            let size = (msg[0] as usize).div_ceil(4);
-            if size < 4 || size > msg.len() || msg[1] >> 16 & 16 != 0 { return None; }
-            let (record, rest) = msg.split_at(size);
-            msg = rest;
-            match record[1] & 65535 {
+            let size = (u32::from_ne_bytes(msg[0]) as usize).div_ceil(4);
+            let kind = u32::from_ne_bytes(msg[1]);
+            if size < 4 || size > msg.len() || kind >> 16 & 16 != 0 || u32::from_ne_bytes(msg[2]) != 1 { return None; }
+            let record;
+            (record, msg) = msg.split_at(size);
+            match kind & 65535 {
                 3 => return Some(best.2),
                 20 if size >= 6 => (),
                 _ => return None,
             }
-            let [family, _, flags, scope] = record[4].to_ne_bytes();
+            let [family, _, flags, scope] = record[4];
             if family != 2 || scope >= 254 || flags & 0x68 != 0 { continue; }
             let mut attrs = &record[6..];
             while let Some(&tag) = attrs.first() {
+                let tag = u32::from_ne_bytes(tag);
                 let len = (tag as usize & 65535).div_ceil(4);
                 if len == 0 || len > attrs.len() { return None; }
-                if tag == 2 << 16 | 8 { best = best.min((scope, record[5], attrs[1].to_ne_bytes())); }
+                if tag == 2 << 16 | 8 { best = best.min((scope, u32::from_ne_bytes(record[5]), attrs[1])); }
                 attrs = &attrs[len..];
             }
         }

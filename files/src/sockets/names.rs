@@ -35,30 +35,17 @@ fn service(line: &[u8]) -> Option<(&[u8], u16, u32)> {
     Some((name, port, db))
 }
 
-#[derive(Default)]
-struct File { ptr: usize, len: usize }
-impl Drop for File {
-    fn drop(&mut self) {
-        if self.len != 0 { unsafe { rt::call(11, self.ptr, self.len, 0, 0, 0, 0); } }
+fn services() -> Option<Vec<u8>> {
+    let fd = fs::open(fs::CWD, b"/etc/services", sys::O_RDONLY | 0o4000, 0).ok()?;
+    let st = fd.stat().ok()?;
+    if fs::kind(&st) != sys::S_IFREG { return None; }
+    let len = u32::try_from(st.size).ok()? as usize;
+    let mut data = Vec::with_capacity(len);
+    while data.len() < len {
+        let left = len - data.len();
+        if sys::read_more(fd.0, &mut data, left).ok()? == 0 { return None; }
     }
-}
-
-impl File {
-    fn services() -> Self {
-        unsafe {
-            let fd = sys::open(b"/etc/services\0", sys::O_RDONLY | sys::O_CLOEXEC, 0);
-            if fd < 0 { return Self::default(); }
-            let len = sys::do_fstat(fd).and_then(|s| u32::try_from(s.size).ok()).unwrap_or(0) as usize;
-            let p = rt::call(9, 0, len, 1, 2, fd as usize, 0); // mmap(PROT_READ, MAP_PRIVATE)
-            sys::close(fd);
-            if p <= 0 { Self::default() } else { Self { ptr: p as usize, len } }
-        }
-    }
-
-    fn bytes(&self) -> &[u8] {
-        if self.len == 0 { return &[]; }
-        unsafe { core::slice::from_raw_parts(self.ptr as *const u8, self.len) }
-    }
+    Some(data)
 }
 
 // Only parse lines that contain the requested service or port.
@@ -74,9 +61,9 @@ fn candidates<'a>(mut data: &'a [u8], key: &'a [u8]) -> impl Iterator<Item=&'a [
 }
 
 pub(super) fn port(name: &[u8], tables: u32) -> Option<i64> {
-    let file = File::services();
+    let file = services()?;
     let mut found = None;
-    for line in candidates(file.bytes(), name) {
+    for line in candidates(&file, name) {
         let Some((s, n, db)) = service(line) else { continue; };
         if tables & db == 0 || s != name && !words(line).skip(2).any(|w| w == name) { continue; }
         if db == TCP || tables & TCP == 0 { return Some(n as i64); }
@@ -87,7 +74,7 @@ pub(super) fn port(name: &[u8], tables: u32) -> Option<i64> {
 
 #[derive(Default)]
 pub(super) struct Services {
-    range: Option<(u32, u32)>, file: File, by_port: Vec<u32>, probes: usize, protocols: Vec<Vec<u8>>,
+    range: Option<(u32, u32)>, file: Vec<u8>, by_port: Vec<u32>, probes: usize, protocols: Vec<Vec<u8>>,
 }
 
 impl Services {
@@ -111,10 +98,10 @@ impl Services {
         let &(lo, hi) = &*self.range.get_or_insert_with(ephemeral);
         if (lo..=hi).contains(&port) { return None; }
         if self.by_port.is_empty() {
-            self.file = File::services();
+            self.file = services().unwrap_or_default();
             self.by_port = vec![0; 3 * 65536];
         }
-        let data = self.file.bytes();
+        let data = self.file.as_slice();
         // The three slots for a port are any protocol, TCP and UDP.
         let slot = |n: u32, db: u32| n as usize * 3 + db as usize;
         let i = slot(port, db);
@@ -146,28 +133,18 @@ impl Services {
     }
 }
 
-fn ifreq(mut req: [u8; 40], command: usize) -> Option<[u8; 40]> {
-    unsafe {
-        let fd = rt::call(41, V4 as usize, 2 | sys::O_CLOEXEC as usize, 0, 0, 0, 0);
-        if fd < 0 { return None; }
-        let ok = rt::call(16, fd as usize, command, req.as_mut_ptr() as usize, 0, 0, 0) == 0;
-        sys::close(fd as i32);
-        ok.then_some(req)
-    }
-}
-
 pub(super) fn index(name: &[u8]) -> Option<u32> {
     if name.len() >= 16 { return None; }
     let mut req = [0u8; 40];
     req[..name.len()].copy_from_slice(name);
-    let result = ifreq(req, 0x8933)?; // SIOCGIFINDEX
+    let result = socket::interface(req, false).ok()?;
     Some(u32::from_ne_bytes(result[16..20].try_into().unwrap()))
 }
 
 pub(super) fn device(index: u32) -> Vec<u8> {
     let mut req = [0u8; 40];
     req[16..20].copy_from_slice(&index.to_ne_bytes());
-    if let Some(found) = ifreq(req, 0x8910) { // SIOCGIFNAME
+    if let Ok(found) = socket::interface(req, true) {
         return found[..rt::memchr(&found, 0).unwrap_or(16)].to_vec();
     }
     let mut name = b"if".to_vec();

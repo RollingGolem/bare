@@ -41,15 +41,10 @@ fn connect(user: bool, uid: u32) -> Option<Fd> {
 
     // Connect to the inode checked above, then verify SO_PEERCRED before sending anything.
     let addr = format!("\x01\0/proc/self/fd/{}\0", node.0);
-    unsafe {
-        let n = fs::check(rt::call(41, 1, (1 | 0o4000 | sys::O_CLOEXEC) as usize, 0, 0, 0, 0)).ok()?;
-        let fd = Fd(n as i32);
-        if n < 3 || rt::call(42, n, addr.as_ptr() as usize, addr.len(), 0, 0, 0) != 0 { return None; }
-        let (mut cred, mut size) = ([0u32; 3], 12u32);
-        if rt::call(55, n, 1, 17, cred.as_mut_ptr() as usize, &mut size as *mut _ as usize, 0) != 0
-            || size != 12 || cred[1] != owner { return None; }
-        Some(fd)
-    }
+    let fd = Fd(sys::socket::open(1, 1 | 0o4000, 0).ok()?);
+    if fd.0 < 3 { return None; }
+    sys::socket::connect(fd.0, addr.as_bytes()).ok()?;
+    (sys::socket::peer_uid(fd.0).ok()? == owner).then_some(fd)
 }
 
 fn now() -> Option<i64> {
@@ -67,26 +62,21 @@ impl Socket {
             if left <= 0 { return None; }
             match op(pos) {
                 n if n > 0 => pos += n as usize,
-                -11 => {
+                -1 if sys::errno() == 11 => {
                     let mut p = sys::Pollfd { fd: self.fd.0, events, revents: 0 };
                     if p.poll(left as i32) <= 0 { return None; }
                 }
-                -4 => (),
+                -1 if sys::errno() == sys::EINTR => (),
                 _ => return None,
             }
         }
         Some(())
     }
     fn send(&self, data: &[u8]) -> Option<()> {
-        self.transfer(data.len(), 4, |i| unsafe {
-            rt::call(44, self.fd.0 as usize, data[i..].as_ptr() as usize, data.len() - i, 0x4000, 0, 0) // MSG_NOSIGNAL
-        })
+        self.transfer(data.len(), 4, |i| sys::socket::send(self.fd.0, &data[i..]))
     }
     fn read(&self, data: &mut [u8]) -> Option<()> {
-        let len = data.len();
-        self.transfer(len, 1, |i| unsafe {
-            rt::call(0, self.fd.0 as usize, data[i..].as_mut_ptr() as usize, len - i, 0, 0, 0)
-        })
+        self.transfer(data.len(), 1, |i| sys::read(self.fd.0, &mut data[i..]))
     }
     fn auth(&self, uid: u32) -> Option<()> {
         let mut auth = b"\0AUTH EXTERNAL ".to_vec();

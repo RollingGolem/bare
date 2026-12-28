@@ -283,11 +283,16 @@ pub fn discard(fd: i32, start: usize, size: usize) -> Io<()> {
     check(unsafe { rt::call(221, fd as usize, start, size, 4, 0, 0) }).map(drop) // POSIX_FADV_DONTNEED
 }
 
+/// An explicit offset leaves the input cursor untouched and receives the new position.
+pub fn sendfile(src: i32, dst: i32, offset: Option<&mut usize>, size: usize) -> isize {
+    let at = offset.map_or(0, |p| p as *mut _ as usize);
+    unsafe { rt::call(40, dst as usize, src as usize, at, size.min(0x7ffff000), 0, 0) }
+}
 /// Return the prefix sent in-kernel. The caller copies the rest on unsupported filesystems.
 pub fn send(src: i32, dst: i32, mut offset: usize, size: usize) -> Io<usize> {
     let mut done = 0;
     while done < size {
-        let n = unsafe { rt::call(40, dst as usize, src as usize, &mut offset as *mut _ as usize, (size - done).min(1 << 30), 0, 0) };
+        let n = sendfile(src, dst, Some(&mut offset), (size - done).min(1 << 30));
         if n == -4 { continue; }
         if matches!(n, -22 | -38 | -95) { break; }
         if n == 0 { return Err(5); }

@@ -2,6 +2,7 @@
 use crate::prelude::*;
 use crate::{rt, time};
 pub use crate::net::connect_to;
+pub mod socket;
 use core::ffi::{c_void, CStr};
 pub type CStr0 = *const u8;
 

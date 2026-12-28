@@ -12,21 +12,13 @@ fn wait(fd: i32, events: i16, until: i64) -> bool {
 }
 
 pub fn connect(addr: &[u8], until: i64) -> Option<Fd> {
-    unsafe {
-        let fd = rt::call(41, addr[0] as usize, 1 | 0o4000 | sys::O_CLOEXEC as usize, 0, 0, 0, 0);
-        if fd < 0 { return None; }
-        let sock = Fd(fd as i32);
-        let fd = fd as usize;
-        match rt::call(42, fd, addr.as_ptr() as usize, addr.len(), 0, 0, 0) {
-            0 => (),
-            -115 | -4 if wait(sock.0, 4, until) => {
-                let (mut err, mut size) = (0i32, 4u32);
-                if rt::call(55, fd, 1, 4, &mut err as *mut _ as usize, &mut size as *mut _ as usize, 0) != 0 || err != 0 { return None; }
-            }
-            _ => return None,
-        }
-        Some(sock)
+    let sock = Fd(sys::socket::open(*addr.first()?, 1 | 0o4000, 0).ok()?);
+    match sys::socket::connect(sock.0, addr) {
+        Ok(()) => (),
+        Err(115 | sys::EINTR) if wait(sock.0, 4, until) => sys::socket::connected(sock.0).ok()?,
+        _ => return None,
     }
+    Some(sock)
 }
 
 pub struct Socket {
