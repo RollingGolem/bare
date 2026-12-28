@@ -7,3 +7,4 @@ date -d '2021-01-01 00:00:00 9223372036854775807 hours'
 date -r t '+%G-W%V-%u %F %X %s.%N %:::z'
 printf '%s\n' @0 invalid '2026-02-28 +1 day' '29.2.24 13:00' '1.2. 3:4:5.6' @1 | date -uf - '+%F %T.%N'
 printf '%s\n' '2024-01-01' 'TZ="America/Chicago" 2024-11-03 01:30' '2024-06-01' 'TZ="America/Chicago" 2024-11-03 01:30' | date -f - '+%FT%T%z'
+date --rfc

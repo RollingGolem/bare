@@ -96,10 +96,24 @@ impl<'a> Options<'a> {
     }
     fn long(&mut self, a: &'static [u8]) -> (u32, Option<&'static [u8]>) {
         let (name, val) = match sys::find_byte(a, b'=') { Some(k) => (&a[..k], Some(&a[k + 1..])), None => (a, None) };
-        let mut m: Vec<&Long> = self.long.iter().filter(|l| if self.exact { l.0.as_bytes() == name } else { l.0.as_bytes().starts_with(name) }).collect();
-        if let Some(e) = m.iter().find(|l| l.0.as_bytes() == name) { m = vec![*e]; }
-        let Some(l) = m.first() else { if self.exact { say(&[b"unrecognized flag --", name]); (self.usage)() } say(&[b"unrecognized option '--", a, b"'"]); (self.usage)() };
-        if m.iter().any(|x| x.1 != l.1) { let t: Vec<u8> = m.iter().flat_map(|l| [b" '--", l.0.as_bytes(), b"'"].concat()).collect(); say(&[b"option '--", a, b"' is ambiguous; possibilities:", &t]); (self.usage)() }
+        let mut found: Option<&Long> = None;
+        let mut ambiguous = false;
+        for l in self.long {
+            if l.0.as_bytes() == name { found = Some(l); ambiguous = false; break; }
+            if !self.exact && l.0.as_bytes().starts_with(name) {
+                if let Some(f) = found { ambiguous |= (f.1, f.2) != (l.1, l.2); } else { found = Some(l); }
+            }
+        }
+        let Some(l) = found else { if self.exact { say(&[b"unrecognized flag --", name]); (self.usage)() } say(&[b"unrecognized option '--", a, b"'"]); (self.usage)() };
+        if ambiguous {
+            let mut t = vec![];
+            for x in self.long {
+                if x.0.as_bytes().starts_with(name) && (core::ptr::eq(l, x) || (x.1, x.2) != (l.1, l.2)) {
+                    t.extend(b" '--"); t.extend(x.0.as_bytes()); t.push(b'\'');
+                }
+            }
+            say(&[b"option '--", a, b"' is ambiguous; possibilities:", &t]); (self.usage)()
+        }
         if let (0, Some(v), true) = (l.2, val, self.exact) { say(&[b"invalid CLI arguments: unexpected argument for option '--", name, b"': \"", v, b"\""]); (self.usage)() }
         if l.2 == 0 && val.is_some() { say(&[b"option '--", l.0.as_bytes(), b"' doesn't allow an argument"]); (self.usage)() }
         if l.2 != 1 || val.is_some() { return (l.1, val); }

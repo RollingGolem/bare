@@ -181,9 +181,7 @@ fn tty(args: Args) -> i32 {
             if rt::getenv(b"POSIXLY_CORRECT").is_some() { break; }
             continue;
         }
-        // getopt lists only the first synonym in ambiguous options.
-        let long = if a.starts_with(b"--q") { LONG } else { &LONG[..3] };
-        let mut o = options(&args[i - 1..=i], b"", long);
+        let mut o = options(&args[i - 1..=i], b"", LONG);
         while let Some((c, _)) = o.next() {
             match c {
                 256 | 257 => return info(c, b"Usage: tty [-s|--silent|--quiet]\nName the terminal on standard input. -s only sets the exit status.\n"),
