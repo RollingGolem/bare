@@ -48,19 +48,19 @@ enum Format { Long, One, Down, Across, Commas }
 #[derive(Clone, Copy, PartialEq)]
 enum Sort { Name, None, Size, Time, Version, Ext, Width }
 #[derive(Clone, Copy, PartialEq)]
-enum Unit { Human(u64), /** and what to write after it */ Block(u64, &'static str) }
+pub(crate) enum Unit { Human(u64), /** and what to write after it */ Block(u64, &'static str) }
 struct Opts {
     all: u8, dir: bool, recurse: bool, deref: u8, format: Format, owner: bool, group: bool, author: bool, numeric: bool, inode: bool, blocks: bool, context: bool, mark: u8, hyper: bool, size: Unit, room: Unit,
     time: u8, fresh: Vec<u8>, old: Vec<u8>, style: Style, control: bool, width: usize, tab: usize, sort: Sort, reverse: bool, first: bool, zero: bool, dired: bool, ignore: Vec<bare::pattern::Pat>, hide: Vec<bare::pattern::Pat>, colors: Option<Colors>,
 }
 /// One word from a list, or a message that lists them. Words with the same meaning share a line.
-fn word<T: Copy>(a: &[u8], opt: &[u8], words: &[(&str, T)], same: impl Fn(T, T) -> bool, st: i32) -> T {
+pub(crate) fn word<T: Copy>(a: &[u8], opt: &[u8], words: &[(&str, T)], same: impl Fn(T, T) -> bool, st: i32) -> T {
     if let Some(w) = words.iter().find(|w| w.0.as_bytes() == a) { return w.1; }
     let m: Vec<_> = words.iter().filter(|w| w.0.as_bytes().starts_with(a)).collect();
     if !a.is_empty() && !m.is_empty() && m.iter().all(|x| same(x.1, m[0].1)) { return m[0].1; }
     let mut t = [if m.is_empty() { &b"invalid argument "[..] } else { b"ambiguous argument " }, &cli::quote(a), b" for ", &cli::quote(opt), b"\nValid arguments are:"].concat();
     for (i, w) in words.iter().enumerate() { t.extend(if i > 0 && same(words[i - 1].1, w.1) { &b", "[..] } else { b"\n  - " }); t.extend(cli::quote(w.0.as_bytes())); }
-    cli::say(&[&t]);
+    say(&[&t]);
     usage(st)
 }
 fn usage2() -> ! { usage(2) }
@@ -93,7 +93,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             256 => { cli::write(HELP); return 0; }
             257 => return about(),
             300 => o.author = true,
-            301 => { let u = unit(arg).unwrap_or_else(|| cli::die(2, &[b"invalid --block-size argument ", &cli::quote(arg)])); (o.size, o.room) = (u, u); }
+            301 => { let u = unit(arg).unwrap_or_else(|| die(2, &[b"invalid --block-size argument ", &cli::quote(arg)])); (o.size, o.room) = (u, u); }
             302 => color = when(a, b"--color"),
             303 => o.mark = 2,
             304 => o.format = word(arg, b"--format", &[("verbose", Format::Long), ("long", Format::Long), ("commas", Format::Commas), ("horizontal", Format::Across), ("across", Format::Across), ("vertical", Format::Down), ("single-column", Format::One)], |a, b| a == b, 1),
@@ -119,8 +119,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 b'H' => o.deref = 2, b'i' => o.inode = true, b'I' => o.ignore.push(pat(arg)), b'k' => kib = true, b'l' => o.format = Format::Long, b'L' => o.deref = 3, b'm' => o.format = Format::Commas,
                 b'n' => { o.numeric = true; o.format = Format::Long; } b'N' => { o.style = Style::Literal; explicit = true; } b'o' => { o.format = Format::Long; o.group = false; } b'p' => o.mark = 1,
                 b'q' => o.control = false, b'Q' => { o.style = Style::C; explicit = true; } b'r' => o.reverse = true, b'R' => o.recurse = true, b's' => o.blocks = true, b'S' => sort = Some(Sort::Size), b't' => sort = Some(Sort::Time),
-                b'T' => o.tab = number(arg).unwrap_or_else(|| cli::die(2, &[b"invalid tab size: ", &cli::quote(arg)])) as usize,
-                b'U' => sort = Some(Sort::None), b'v' => sort = Some(Sort::Version), b'w' => width = Some(number(arg).unwrap_or_else(|| cli::die(2, &[b"invalid line width: ", &cli::quote(arg)])) as usize),
+                b'T' => o.tab = number(arg).unwrap_or_else(|| die(2, &[b"invalid tab size: ", &cli::quote(arg)])) as usize,
+                b'U' => sort = Some(Sort::None), b'v' => sort = Some(Sort::Version), b'w' => width = Some(number(arg).unwrap_or_else(|| die(2, &[b"invalid line width: ", &cli::quote(arg)])) as usize),
                 b'x' => o.format = Format::Across, b'X' => sort = Some(Sort::Ext), b'Z' => o.context = true, b'1' => one = true,
                 _ => p.invalid(c),
             },
@@ -145,7 +145,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         (o.fresh, o.old) = match s {
             [b'+', f @ ..] => { let mut f = f.split(|c| *c == b'\n'); let a = f.next().unwrap(); two(f.next().unwrap_or(a), a) }
             b"full-iso" => two(b"%Y-%m-%d %H:%M:%S.%N %z", b"%Y-%m-%d %H:%M:%S.%N %z"), b"long-iso" => two(b"%Y-%m-%d %H:%M", b"%Y-%m-%d %H:%M"), b"iso" => two(b"%m-%d %H:%M", b"%Y-%m-%d "), b"locale" => two(b"%b %e %H:%M", b"%b %e  %Y"),
-            _ => { cli::say(&[if s.is_empty() { b"ambiguous" } else { b"invalid" }, b" argument ", &cli::quote(s), b" for ", &cli::quote(b"time style"), b"\nValid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%H:%M) for a 'date'-style format"]); usage(2) }
+            _ => { say(&[if s.is_empty() { b"ambiguous" } else { b"invalid" }, b" argument ", &cli::quote(s), b" for ", &cli::quote(b"time style"), b"\nValid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%H:%M) for a 'date'-style format"]); usage(2) }
         };
     }
     if color { o.colors = Colors::new(env(b"LS_COLORS")); if o.colors.is_some() { o.tab = 0; } }
@@ -158,10 +158,10 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     s.finish()
 }
 const STYLES: &[(&str, Style)] = &[("literal", Style::Literal), ("shell", Style::Shell), ("shell-always", Style::ShellAlways), ("shell-escape", Style::ShellEscape), ("shell-escape-always", Style::ShellEscapeAlways), ("c", Style::C), ("c-maybe", Style::C), ("escape", Style::Escape), ("locale", Style::Locale), ("clocale", Style::Clocale)];
-fn unit(s: &[u8]) -> Option<Unit> { match s.strip_prefix(b"'").unwrap_or(s) { b"human-readable" => Some(Unit::Human(1024)), b"si" => Some(Unit::Human(1000)), s => number(s).filter(|n| *n > 0).map(|n| Unit::Block(n, if s[0].is_ascii_digit() { "" } else { UNITS.iter().find(|u| u.as_bytes().eq_ignore_ascii_case(s)).unwrap_or(&"") })) } }
+pub(crate) fn unit(s: &[u8]) -> Option<Unit> { match s.strip_prefix(b"'").unwrap_or(s) { b"human-readable" => Some(Unit::Human(1024)), b"si" => Some(Unit::Human(1000)), s => number(s).filter(|n| *n > 0).map(|n| Unit::Block(n, if s[0].is_ascii_digit() { "" } else { UNITS.iter().find(|u| u.as_bytes().eq_ignore_ascii_case(s)).unwrap_or(&"") })) } }
 const UNITS: &[&str] = &["K", "KiB", "kB", "M", "MiB", "MB", "G", "GiB", "GB", "T", "TiB", "TB", "P", "PiB", "PB", "E", "EiB", "EB"];
 /// A size in units, rounded up.
-fn human(n: u64, u: Unit) -> Vec<u8> {
+pub(crate) fn human(n: u64, u: Unit) -> Vec<u8> {
     let b = match u { Unit::Block(b, s) => return [n.div_ceil(b).to_string().as_bytes(), s.as_bytes()].concat(), Unit::Human(b) => b };
     if n < b { return n.to_string().into_bytes(); }
     let (mut p, mut d) = (0, b as u128);
@@ -226,7 +226,7 @@ impl Opts {
 impl Ls {
     fn put(&mut self, s: &[u8]) { self.sent += s.len(); self.out.put(s); }
     fn at(&self) -> usize { self.sent }
-    fn fail(&mut self, st: i32, m: &[&[u8]]) { self.out.flush(); cli::say(m); self.status = self.status.max(st); }
+    fn fail(&mut self, st: i32, m: &[&[u8]]) { self.out.flush(); say(m); self.status = self.status.max(st); }
     fn stats(&self) -> bool { self.o.format == Format::Long || self.o.blocks || matches!(self.o.sort, Sort::Size | Sort::Time) }
     fn run(&mut self, files: Vec<&'static [u8]>) {
         let (mut list, mut dirs) = (vec![], vec![]);
@@ -519,7 +519,7 @@ fn join(a: &[u8], b: &[u8]) -> Vec<u8> { if b.is_empty() { return a.to_vec(); } 
 fn digits(n: u64) -> usize { n.max(1).ilog10() as usize + 1 }
 fn right(o: &mut Vec<u8>, s: Vec<u8>, w: usize) { o.resize(o.len() + w.saturating_sub(s.len()), b' '); o.extend(s); }
 /// strftime with %N, nanoseconds.
-fn stamp(f: &[u8], t: i64, ns: i64, o: &mut Vec<u8>) {
+pub(crate) fn stamp(f: &[u8], t: i64, ns: i64, o: &mut Vec<u8>) {
     let mut g = vec![];
     let f = if sys::find(f, b"%N").is_some() { let mut i = 0; while i < f.len() { if f[i] == b'%' && i + 1 < f.len() { if f[i + 1] == b'N' { g.extend(format!("{:09}", ns).bytes()); } else { g.extend(&f[i..i + 2]); } i += 2; } else { g.push(f[i]); i += 1; } } &g } else { f };
     time::strftime(f, &time::local(t), loc::cur(2).iso, o);
@@ -587,7 +587,7 @@ impl Colors {
             return if known { Some(c) } else { None };
         };
         for f in v.split(|c| *c == b':') {
-            let Some(k) = sys::find_byte(f, b'=') else { if f.is_empty() { continue; } cli::say(&[b"unparsable value for LS_COLORS environment variable"]); return None };
+            let Some(k) = sys::find_byte(f, b'=') else { if f.is_empty() { continue; } say(&[b"unparsable value for LS_COLORS environment variable"]); return None };
             let (n, x) = (&f[..k], f[k + 1..].to_vec());
             if n.first() == Some(&b'*') { c.ends.push((n[1..].to_vec(), x)); } else if n.len() == 2 { let n = [n[0], n[1]]; c.codes.retain(|e| e.0 != n); c.codes.push((n, x)); }
         }

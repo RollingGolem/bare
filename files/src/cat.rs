@@ -32,7 +32,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let (out, mut buf, mut st) = (sys::do_fstat(1), Buf::new(SIZE), 0);
     let mut f = Format { s, out: Out::new(), line: 0, start: true, blank: 0, cr: false };
     for name in files {
-        let mut fail = |f: &mut Format, m: &[&[u8]]| { f.out.flush(); cli::say(m); st = 1; };
+        let mut fail = |f: &mut Format, m: &[&[u8]]| { f.out.flush(); say(m); st = 1; };
         let fd = match open(name) { Ok(fd) => fd, Err(e) => { fail(&mut f, &[&prefix(name), b": ", &sys::strerr(e)]); continue; } };
         let i = sys::do_fstat(fd);
         // Copying a file to its own end would never stop.

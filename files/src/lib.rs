@@ -1,14 +1,18 @@
-// cat, head, tail and ls: GNU coreutils' options and output.
+// cat, du, head, tail and ls: GNU coreutils' options and output.
 #![no_std]
 #[macro_use]
 extern crate alloc;
 pub mod cat;
+pub mod du;
 pub mod head;
 pub mod ls;
 pub mod tail;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 
+/// Messages name the program without its folder, but not those about options.
+fn say(m: &[&[u8]]) { let _ = sys::write_all(2, &[cli::base(cli::name()), b": ", &m.concat(), b"\n"].concat()); }
+fn die(st: i32, m: &[&[u8]]) -> ! { say(m); cli::exit(st) }
 /// For a mistake in the options.
 fn usage(st: i32) -> ! { let _ = sys::write_all(2, &[b"Try '", cli::name(), b" --help' for more information.\n"].concat()); cli::exit(st) }
 fn usage1() -> ! { usage(1) }
@@ -65,7 +69,7 @@ fn copy(fd: i32, b: &mut Buf, mut n: u64) -> Result<(), i32> {
             // Nothing at all may also mean that this kind of file can't be copied so.
             if r <= 0 { end = r == 0 && any; break; }
             let mut left = if own[1] >= 0 { r } else { 0 };
-            while left > 0 { let k = splice(own[0], 1, left as usize); if k <= 0 { cli::die(1, &[b"write error: ", &sys::strerr(-k as i32)]); } left -= k; }
+            while left > 0 { let k = splice(own[0], 1, left as usize); if k <= 0 { die(1, &[b"write error: ", &sys::strerr(-k as i32)]); } left -= k; }
             any = true;
             n -= r as u64;
         }

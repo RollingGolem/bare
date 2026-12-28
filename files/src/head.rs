@@ -23,7 +23,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if let Some([b'-', r @ ..]) = args.get(1).copied() { if r.first().map_or(false, |c| c.is_ascii_digit()) {
         let k = r.iter().take_while(|c| c.is_ascii_digit()).count();
         let mut unit = vec![];
-        for &c in &r[k..] { match c { b'c' => bytes = true, b'b' | b'k' | b'm' => { bytes = true; unit = vec![c]; } b'l' => bytes = false, b'q' => heads = Some(false), b'v' => heads = Some(true), b'z' => eol = 0, _ => { cli::say(&[b"invalid trailing option -- ", &[c]]); usage(1) } } }
+        for &c in &r[k..] { match c { b'c' => bytes = true, b'b' | b'k' | b'm' => { bytes = true; unit = vec![c]; } b'l' => bytes = false, b'q' => heads = Some(false), b'v' => heads = Some(true), b'z' => eol = 0, _ => { say(&[b"invalid trailing option -- ", &[c]]); usage(1) } } }
         n = number(&[&r[..k], &unit].concat()).unwrap();
         args.remove(1);
     } }
@@ -36,7 +36,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 bytes = c == 0x63;
                 let a = a.unwrap();
                 let d = match a { [b'-', r @ ..] => { but = true; r } [b'+', r @ ..] => { but = false; r } r => { but = false; r } };
-                n = number(d).unwrap_or_else(|| cli::die(1, &[b"invalid number of ", if bytes { b"bytes" } else { b"lines" }, b": ", &cli::quote(d)]));
+                n = number(d).unwrap_or_else(|| die(1, &[b"invalid number of ", if bytes { b"bytes" } else { b"lines" }, b": ", &cli::quote(d)]));
             }
             0x71 => heads = Some(false), 0x76 => heads = Some(true), 0x7a => eol = 0,
             _ => o.invalid(c),
@@ -46,10 +46,10 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let heads = heads.unwrap_or(files.len() > 1);
     let (mut st, mut first, mut buf) = (0, true, Buf::new(SIZE));
     for f in files {
-        let fd = match open(f) { Ok(fd) => fd, Err(e) => { cli::say(&[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(e)]); st = 1; continue; } };
+        let fd = match open(f) { Ok(fd) => fd, Err(e) => { say(&[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(e)]); st = 1; continue; } };
         if heads { header(f, &mut first); }
         let r = if but { all_but(fd, n, bytes, eol) } else if bytes { copy(fd, &mut buf, n) } else { first_lines(fd, n, eol, &mut buf) };
-        if let Err(e) = r { cli::say(&[b"error reading ", &named(if f == b"-" { b"standard input" } else { f }), b": ", &sys::strerr(e)]); st = 1; }
+        if let Err(e) = r { say(&[b"error reading ", &named(if f == b"-" { b"standard input" } else { f }), b": ", &sys::strerr(e)]); st = 1; }
         close(fd);
     }
     st

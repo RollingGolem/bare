@@ -6,7 +6,7 @@ These are everyday tools written again, as small and fast as the hardware allows
 
 | Program | Size | |
 |---|---|---|
-| `bare` | 809 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, head, tail and ls](files), by the names of links to it. The originals take 5,379 KB |
+| `bare` | 842 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), by the names of links to it. The originals take 5,490 KB |
 | `agentsh` | 736 KB | [A bash-compatible shell](sh/NOTES.md) that reports failures hidden by an exit status |
 
 They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, and ripgrep 15.2. Each folder's README lists what differs.
@@ -27,6 +27,8 @@ Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`.
 | `tail -n 1000000` | **33** | 62 | | **0.5 MB** | 2.4 MB |
 | `ls` | **0.19** | 0.57 | | **0.4 MB** | 3.0 MB |
 | `ls -l`, 10,000 files | **9.8** | 45 | | **4.0 MB** | 6.4 MB |
+| `du -s`, folder | **2.6** | 19 | | **1.1 MB** | 2.7 MB |
+| `du -sh`, 307,000 files | **41** | 510 | | **7.1 MB** | 7.7 MB |
 | `sed s///`, 100 MB | **83** | 237 | | **1.0 MB** | 3.0 MB |
 | `sed -E` with groups, 2 MB | **6.6** | 31 | | **1.0 MB** | 3.1 MB |
 | `find -name`, folder | **1.3** | 13 | | **0.5 MB** | 4.0 MB |
@@ -61,4 +63,4 @@ ripgrep and bgrep print a folder's results in a different order each time. Ours,
 
 ## The same results
 
-Every distinct call in the logs of real coding agents that could be replayed gave the same output, messages and exit status as the original, but for live system data, help texts, a few patterns that ripgrep rejects and we accept, and one sed call on a binary file: about 29,900 for grep, 20,200 for sed, 15,200 for rg, 800 for find and 37,000 for cat, head, tail and ls. `tests/compare.py` holds about 1,500 more cases and makes random ones.
+Every distinct call in the logs of real coding agents that could be replayed gave the same output, messages and exit status as the original, but for live system data, help texts, a few patterns that ripgrep rejects and we accept, and one sed call on a binary file: about 29,900 for grep, 20,200 for sed, 15,200 for rg, 800 for find, 1,300 for du and 37,000 for cat, head, tail and ls. `tests/compare.py` holds about 1,500 more cases and makes random ones.

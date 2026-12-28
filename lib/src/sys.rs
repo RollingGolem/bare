@@ -288,6 +288,18 @@ pub fn list(fd: i32) -> Result<Vec<u8>, (Vec<u8>, i32)> {
         unsafe { l.set_len(l.len() + n as usize) };
     }
 }
+/// More than 10,000 files are taken by inode where that saves a disk work, as GNU's tools do.
+pub fn by_inode(fd: i32, list: &mut Vec<u8>) {
+    let mut b = [0u64; 15];
+    unsafe { rt::call(138, fd as usize, b.as_mut_ptr() as usize, 0, 0, 0, 0) }; // fstatfs
+    if matches!(b[0], 0x01021994 | 0x6969) { return; } // tmpfs, nfs
+    let mut v: Vec<(u64, usize, usize)> = vec![];
+    let mut at = 0;
+    while at < list.len() { let n = u16::from_le_bytes([list[at + 16], list[at + 17]]) as usize; v.push((u64::from_le_bytes(list[at..at + 8].try_into().unwrap()), at, n)); at += n; }
+    if v.len() <= 10_002 || v.is_sorted_by_key(|e| e.0) { return; }
+    v.sort_by_key(|e| e.0);
+    *list = v.iter().flat_map(|&(_, at, n)| &list[at..at + n]).copied().collect();
+}
 /// Their inodes, types and names, which end in a 0 byte.
 pub fn entries(l: &[u8]) -> impl Iterator<Item = (u64, u8, &[u8])> {
     let mut i = 0;

@@ -1,10 +1,10 @@
-# Takes the place of Fedora's grep, sed, findutils and ripgrep, and of four programs of coreutils. Built by package.sh.
+# Takes the place of Fedora's grep, sed, findutils and ripgrep, and of some programs of coreutils. Built by package.sh.
 %global whole grep sed findutils ripgrep
-%global part cat head tail ls
+%global part cat du head tail ls
 Name: bare
 Version: %{version}
 Release: %{release}
-Summary: grep, sed, find, xargs, rg, cat, head, tail and ls in one small, fast program without dependencies
+Summary: grep, sed, find, xargs, rg, cat, du, head, tail and ls in one small, fast program without dependencies
 License: MIT and GPL-3.0-or-later and GFDL-1.3-or-later
 URL: https://github.com/Skyway1111/bare
 ExclusiveArch: x86_64
@@ -32,8 +32,8 @@ printf '#!/bin/sh\nexit 0\n' >%{buildroot}/usr/libexec/grepconf.sh
 cp -a %{keep}/gnu/docs/. %{buildroot}/
 cd %{buildroot}; find . ! -type d ! -path ./etc/\* ! -path ./usr/libexec/\* | sed 's/^\.//' >%{_builddir}/files
 
-# coreutils keeps the rest of its programs; these four are ours whenever it is installed or updated. In Lua, which needs none of them.
-%global ours for _, n in ipairs({"cat", "head", "tail", "ls"}) do local p = "/usr/bin/" .. n; if posix.readlink(p) ~= "bare" then os.remove(p .. ".bare"); posix.symlink("bare", p .. ".bare"); os.rename(p .. ".bare", p) end end
+# coreutils keeps the rest of its programs; these are ours whenever it is installed or updated. In Lua, which needs none of them.
+%global ours for _, n in ipairs({"cat", "du", "head", "tail", "ls"}) do local p = "/usr/bin/" .. n; if posix.readlink(p) ~= "bare" then os.remove(p .. ".bare"); posix.symlink("bare", p .. ".bare"); os.rename(p .. ".bare", p) end end
 %posttrans -p <lua>
 %{ours}
 %triggerin -p <lua> -- coreutils
@@ -42,7 +42,7 @@ cd %{buildroot}; find . ! -type d ! -path ./etc/\* ! -path ./usr/libexec/\* | se
 -- When this package goes, they stay until coreutils is installed again.
 if tonumber(arg[2]) == 0 then
   local f = io.open("/usr/bin/bare", "rb"); local t = f:read("*a"); f:close()
-  for _, n in ipairs({"cat", "head", "tail", "ls"}) do
+  for _, n in ipairs({"cat", "du", "head", "tail", "ls"}) do
     local p = "/usr/bin/" .. n
     if posix.readlink(p) == "bare" then local o = io.open(p .. ".bare", "wb"); o:write(t); o:close(); posix.chmod(p .. ".bare", "rwxr-xr-x"); os.rename(p .. ".bare", p) end
   end

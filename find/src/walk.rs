@@ -193,7 +193,7 @@ impl Find {
         if path.last() != Some(&b'/') { path.push(b'/'); }
         let d = Arc::new(Dir { fd, path, linked: linked && !top, root, depth: up.depth + 1, dev: s.map_or(0, |s| s.dev), ino: s.map_or(0, |s| s.ino), up: if o.follow > 1 { Some(up.clone()) } else { None } });
         let mut list = sys::list(fd).unwrap_or_else(|(l, e)| { self.fail(w, &d.path[..d.path.len() - 1], e); l });
-        if list.len() > 200_000 { self.arrange(fd, &mut list); }
+        if list.len() > 200_000 { sys::by_inode(fd, &mut list); }
         let n = list.len();
         // A big folder is shared out.
         let part = if o.plain { 256 << 10 } else { 16 << 10 };
@@ -211,18 +211,6 @@ impl Find {
         let k = w.out.len();
         w.out.append(&mut p.out);
         w.notes.extend(p.notes.into_iter().map(|(i, n)| (i + k, n)));
-    }
-    /// More than 10,000 files are taken by inode where that saves a disk work, as GNU's find does.
-    fn arrange(&self, fd: i32, list: &mut Vec<u8>) {
-        let mut b = [0u64; 15];
-        unsafe { rt::call(138, fd as usize, b.as_mut_ptr() as usize, 0, 0, 0, 0) }; // fstatfs
-        if matches!(b[0], 0x01021994 | 0x6969) { return; } // tmpfs, nfs
-        let mut v: Vec<(u64, usize, usize)> = vec![];
-        let mut at = 0;
-        while at < list.len() { let n = u16::from_le_bytes([list[at + 16], list[at + 17]]) as usize; v.push((u64::from_le_bytes(list[at..at + 8].try_into().unwrap()), at, n)); at += n; }
-        if v.len() <= 10_002 || v.is_sorted_by_key(|e| e.0) { return; }
-        v.sort_by_key(|e| e.0);
-        *list = v.iter().flat_map(|&(_, at, n)| &list[at..at + n]).copied().collect();
     }
 }
 impl Job for Find {

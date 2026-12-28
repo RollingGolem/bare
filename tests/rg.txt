@@ -66,7 +66,7 @@ rg one t
 rg -n one t
 rg -H one t
 rg -Hn one t
-rg -I int dir
+rg --sort path -I int dir
 rg int dir/a.c dir/b.h --sort path
 rg -c one t
 rg -cH one t

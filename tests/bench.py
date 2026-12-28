@@ -28,6 +28,10 @@ ls, 10,000 files|ls many
 ls -l, 10,000 files|ls -l many
 ls -lt, 10,000 files|ls -lt many
 ls -lR|ls -lR TREE
+du -s|du -s TREE
+du -a|du -a TREE
+du -sh, large tree|du -sh /usr/share
+du, small folder|du .
 sed -n 1,5p|sed -n 1,5p small
 sed -n of a big file|sed -n 700000,700010p big
 sed s///|sed s/shader/SHADER/ big

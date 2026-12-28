@@ -1,0 +1,126 @@
+du
+du dir
+du -a
+du -a dir odd t
+du -s dir
+du -sh dir t num
+du -sh *
+du -ah .
+du -c dir t
+du -sc dir/sub dir
+du -s dir dir/sub
+du -s dir/sub dir
+du dir dir
+du t t
+du dir/a.c dir
+du dir dir/a.c
+du dir/hard dir/a.c dir
+du -a dir dir/hard
+du -l dir dir
+du -al dir dir/hard
+du -lL dir/tosub dir
+du -d1
+du -d 0 dir
+du -d2 -a .
+du --max-depth=1 dir odd
+du -S dir
+du -Sa dir
+du -Sc .
+du -b .
+du -ab dir
+du -A dir
+du -bh long num
+du -k dir
+du -m .
+du -BM .
+du -B1 -a dir
+du -B 4096 -s .
+du -BKB dir
+du -BKiB dir
+du --block-size=si -a .
+du --block-size=human-readable .
+du -B0 .
+du -Bx .
+du -B1x .
+du --block-size=x .
+du --si -a .
+du -h --apparent-size -a .
+du --inodes -a .
+du --inodes -h dir
+du --inodes -b dir
+du --inodes -BM dir
+du -t 10K .
+du -t 10000 -a .
+du -t -10K -a .
+du --threshold=1M -a .
+du -t -0 .
+du -t x .
+du --threshold=1x .
+du --time dir
+du --time -a dir t
+du --time=ctime -s dir | cut -f1,3
+du --time=x dir
+du --time --time-style=full-iso -a dir
+du --time --time-style=iso dir
+du --time --time-style=+%Y/%m -a dir
+du --time --time-style=f dir
+du --time --time-style=q dir
+TIME_STYLE=posix-iso du --time dir
+TIME_STYLE=+%Y du --time dir
+TIME_STYLE=locale du --time dir
+du --exclude='*.c' -a dir
+du --exclude=sub -a .
+du --exclude=sub/deep -a .
+du --exclude='dir/*' -a .
+du --exclude='s*p' -a .
+du --exclude=dir dir t
+du --exclude=./dir -a .
+du --exclude='[a-b]*' --exclude=t -a .
+printf '*.c\nsub  \n\n' | du -X - -a dir
+du -X nofile dir
+du -L dir
+du -aL dir
+du -aL dir/tosub dir
+du -a dir/tosub
+du -aD dir/tosub dir/good
+du -aH dir/bad
+du -aP dir/tosub/
+du -a dir/ dir/sub/
+du -a dir//
+du -a .//
+du -0a dir
+du -x -a .
+du nofile dir
+du nofile
+du ''
+du '' dir
+du dir/bad dir/pipe
+du -as dir
+du -s -d0 dir
+du -s -d1 dir
+du -dx dir
+du -d -1 dir
+du -z
+du --zz
+du --max
+printf 'dir\0t\0' | du --files0-from=- -a
+printf 't\0dir/sub' | du --files0-from=- -c
+printf '\0t\0-\0' | du --files0-from=-
+printf '' | du --files0-from=- -c
+du --files0-from=nofile
+du --files0-from=t dir
+du --files0-from=dir
+DU_BLOCK_SIZE=1 du dir
+BLOCK_SIZE=M du dir
+BLOCKSIZE=512 du -a dir
+POSIXLY_CORRECT=1 du dir
+POSIXLY_CORRECT=1 du dir -a
+du -a odd
+du -sxh dir
+du -ch dir t
+du -csh dir/* | tail -n 3
+!mkdir -p x/no/deep x/ok; echo a > x/ok/f; chmod 0 x/no; du -a x; du -s x; chmod 755 x/no
+!mkdir x; echo a > x/f; chmod 444 x; du -a x; du -c x; chmod 755 x
+!mkdir -p l/a l/b; ln -s ../b l/a/b; ln -s ../a l/b/a; ln -s . l/me; echo hi > l/f; ln -s f l/g; du -aL l; du -aLl l; du -L l/a l; du -a l
+!mkdir h; for i in 1 2 3; do mkdir h/$i; echo data > h/$i/f; ln h/$i/f h/$i/g; ln h/1/f h/$i/one; done; du -a h; du h; du h/2 h; du -l h; du -S h
+!mkdir m; for i in $(seq 3000); do echo $i > m/file$i; done; mkdir m/d1 m/d2; echo x > m/d1/q; ln m/d1/q m/d2/w; du m; du -a m | md5sum; du -s m m/file7 m/d1; du -s m/file7 m; du -ah m | tail -n 2; du --inodes m

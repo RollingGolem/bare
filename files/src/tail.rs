@@ -1,4 +1,4 @@
-use crate::{head::header, *};
+use crate::{die, say, head::header, *};
 use bare::cli::{Long, Options};
 
 const HELP: &[u8] = b"Usage: tail [OPTION]... [FILE]...
@@ -39,7 +39,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     let mut o = Options::new(&args, b"cns", b"", LONG, usage1);
     while let Some((c, a)) = o.next() {
-        let bad = |what: &[u8], a: &[u8]| -> ! { cli::die(1, &[b"invalid ", what, b": ", &cli::quote(a)]) };
+        let bad = |what: &[u8], a: &[u8]| -> ! { die(1, &[b"invalid ", what, b": ", &cli::quote(a)]) };
         match c {
             256 => { cli::write(HELP); return 0; }
             257 => return about(),
@@ -52,18 +52,18 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 let d = match a { [b'+', r @ ..] => { on = true; r } [b'-', r @ ..] => { on = false; r } r => { on = false; r } };
                 n = number(d).unwrap_or_else(|| bad(if bytes { b"number of bytes" } else { b"number of lines" }, if a[0] == b'+' { a } else { d }));
             }
-            0x66 => { follow = true; by_name = match a { None | Some(b"descriptor") => false, Some(b"name") => true, Some(a) => { cli::say(&[b"invalid argument ", &cli::quote(a), b" for ", &cli::quote(b"--follow"), b"\nValid arguments are:\n  - ", &cli::quote(b"descriptor"), b"\n  - ", &cli::quote(b"name")]); usage(1) } }; }
+            0x66 => { follow = true; by_name = match a { None | Some(b"descriptor") => false, Some(b"name") => true, Some(a) => { say(&[b"invalid argument ", &cli::quote(a), b" for ", &cli::quote(b"--follow"), b"\nValid arguments are:\n  - ", &cli::quote(b"descriptor"), b"\n  - ", &cli::quote(b"name")]); usage(1) } }; }
             0x46 => (follow, by_name, retry) = (true, true, true),
             0x73 => { let (v, k) = bare::num::parse(a.unwrap()); if k != a.unwrap().len() || k == 0 { bad(b"number of seconds", a.unwrap()) } let mut t = vec![]; bare::num::format(&v, bare::num::Flags { left: false, plus: false, space: false, alt: false, zero: false }, 0, Some(3), b'f', &mut t); t.retain(|c| *c != b'.'); wait = number(&t).unwrap_or(1000).min(i32::MAX as u64) as i32; }
             0x71 => heads = Some(false), 0x76 => heads = Some(true), 0x7a => eol = 0,
-            0x30..=0x39 => cli::die(1, &[b"option used in invalid context -- ", &[c as u8]]),
+            0x30..=0x39 => die(1, &[b"option used in invalid context -- ", &[c as u8]]),
             _ => o.invalid(c),
         }
     }
-    if retry && !follow { cli::say(&[b"warning: --retry ignored; --retry is useful only when following"]); }
-    if !pids.is_empty() && !follow { cli::say(&[b"warning: PID ignored; --pid=PID is useful only when following"]); }
+    if retry && !follow { say(&[b"warning: --retry ignored; --retry is useful only when following"]); }
+    if !pids.is_empty() && !follow { say(&[b"warning: PID ignored; --pid=PID is useful only when following"]); }
     let names = if o.free.is_empty() { vec![&b"-"[..]] } else { o.free };
-    if follow && by_name && names.contains(&&b"-"[..]) { cli::die(1, &[b"cannot follow '-' by name"]) }
+    if follow && by_name && names.contains(&&b"-"[..]) { die(1, &[b"cannot follow '-' by name"]) }
     let heads = heads.unwrap_or(names.len() > 1);
     let (mut st, mut first, mut files) = (0, true, vec![]);
     // From line 1 on is from after line 0 on.
@@ -72,14 +72,14 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     for f in names {
         let mut e = File { name: f, fd: -1, at: 0, id: (0, 0), regular: false, error: 0 };
         match open(f) {
-            Err(x) => { cli::say(&[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(x)]); st = 1; e.error = x; }
+            Err(x) => { say(&[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(x)]); st = 1; e.error = x; }
             Ok(fd) => {
                 if heads { header(f, &mut first); }
                 if let Some(s) = sys::do_fstat(fd) { e.id = (s.dev, s.ino); e.regular = s.mode & sys::S_IFMT == sys::S_IFREG; }
                 e.fd = fd;
                 match last(fd, n, bytes, on, eol, e.regular) {
                     Ok(at) => e.at = at,
-                    Err(x) => { cli::say(&[b"error reading ", &named(if f == b"-" { b"standard input" } else { f }), b": ", &sys::strerr(x)]); st = 1; if x == 21 { if follow { cli::say(&[&prefix(f), b": cannot follow end of this type of file", if retry { b"" } else { b"; giving up on this name" }]); } close(fd); e.fd = -1; e.error = x; } }
+                    Err(x) => { say(&[b"error reading ", &named(if f == b"-" { b"standard input" } else { f }), b": ", &sys::strerr(x)]); st = 1; if x == 21 { if follow { say(&[&prefix(f), b": cannot follow end of this type of file", if retry { b"" } else { b"; giving up on this name" }]); } close(fd); e.fd = -1; e.error = x; } }
                 }
                 if !follow { close(fd); }
             }
@@ -91,7 +91,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if !retry { files.retain(|f| f.fd >= 0); }
         // The end of a pipe is the end.
         files.retain(|f| f.fd != 0 || f.regular || sys::do_fstat(0).map_or(false, |s| s.mode & sys::S_IFMT != sys::S_IFIFO));
-        if files.is_empty() { if st != 0 { cli::say(&[b"no files remaining"]); } return st; }
+        if files.is_empty() { if st != 0 { say(&[b"no files remaining"]); } return st; }
         watch(files, by_name, retry, &pids, wait, heads, first);
         return st;
     }
@@ -194,11 +194,11 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
             let f = &mut files[i];
             if by_name || f.fd < 0 && retry {
                 let now = sys::do_stat(f.name, true).map(|s| (s.dev, s.ino));
-                if now.is_none() && f.fd >= 0 { cli::say(&[&named(f.name), b" has become inaccessible: ", &sys::strerr(sys::errno())]); close(f.fd); f.fd = -1; f.error = 2; if !retry { continue; } }
+                if now.is_none() && f.fd >= 0 { say(&[&named(f.name), b" has become inaccessible: ", &sys::strerr(sys::errno())]); close(f.fd); f.fd = -1; f.error = 2; if !retry { continue; } }
                 if let Some(id) = now { if f.fd < 0 || id != f.id { if let Ok(fd) = open(f.name) {
                     let s = sys::do_fstat(fd);
-                    if s.map_or(false, |s| s.mode & sys::S_IFMT == sys::S_IFDIR) { close(fd); if f.error != 21 { f.error = 21; cli::say(&[&named(f.name), b" has been replaced with an untailable file"]); } continue; }
-                    cli::say(&[&named(f.name), if f.fd < 0 && f.error != 0 && f.id == (0, 0) { b" has appeared;  following new file" } else if f.fd < 0 { b" has appeared;  following new file" } else { b" has been replaced;  following new file" }]);
+                    if s.map_or(false, |s| s.mode & sys::S_IFMT == sys::S_IFDIR) { close(fd); if f.error != 21 { f.error = 21; say(&[&named(f.name), b" has been replaced with an untailable file"]); } continue; }
+                    say(&[&named(f.name), if f.fd < 0 && f.error != 0 && f.id == (0, 0) { b" has appeared;  following new file" } else if f.fd < 0 { b" has appeared;  following new file" } else { b" has been replaced;  following new file" }]);
                     close(f.fd);
                     (f.fd, f.id, f.at, f.error, f.regular) = (fd, id, 0, 0, s.map_or(false, |s| s.mode & sys::S_IFMT == sys::S_IFREG));
                     all &= add(f.name, 0x2 | 0x4 | 0x400 | 0x800);
@@ -207,7 +207,7 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
             if f.fd < 0 { continue; }
             if f.regular {
                 let size = sys::do_fstat(f.fd).map_or(0, |s| s.size as u64);
-                if size < f.at { cli::say(&[&prefix(f.name), b": file truncated"]); f.at = 0; unsafe { sys::lseek(f.fd, 0, 0) }; }
+                if size < f.at { say(&[&prefix(f.name), b": file truncated"]); f.at = 0; unsafe { sys::lseek(f.fd, 0, 0) }; }
                 if size == f.at { continue; }
             } else if !ready(f.fd, 0) { continue; }
             while let Ok(t) = b.fill(f.fd, SIZE) {
@@ -218,7 +218,7 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
                 if !f.regular && !ready(f.fd, 0) { break; }
             }
         }
-        if by_name && !retry && files.iter().all(|f| f.fd < 0) { cli::die(1, &[b"no files remaining"]) }
+        if by_name && !retry && files.iter().all(|f| f.fd < 0) { die(1, &[b"no files remaining"]) }
         if !pids.is_empty() && !alive { return; }
         // Nobody may be reading any more.
         let mut p = [sys::Pollfd { fd: 1, events: 0, revents: 0 }, sys::Pollfd { fd: note, events: 1, revents: 0 }];
