@@ -53,7 +53,6 @@ fn info(c: u32, help: &[u8]) -> i32 {
     if c == 256 { write(help); } else { write(&[tool(), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat()); }
     0
 }
-fn quoted(s: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(s, Style::Locale, &mut o); o }
 fn space(c: u8) -> bool { c == b' ' || (9..=13).contains(&c) }
 fn trim(s: &[u8]) -> &[u8] { &s[s.iter().take_while(|&&c| space(c)).count()..] }
 

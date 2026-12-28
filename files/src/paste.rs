@@ -133,7 +133,6 @@ fn merge_file(file: &mut Input, d: &[&[u8]], end: u8, out: &mut Out) -> Result<(
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    cut::check_locale(args, false);
     let mut o = Options::new(args, b"d", b"", &[Long("serial", b's' as u32, 0), Long("delimiters", b'd' as u32, 1),
         Long("zero-terminated", b'z' as u32, 0), Long("help", 256, 0), Long("version", 257, 0)], usage1);
     let (mut list, mut serial, mut end) = (&b"\t"[..], false, b'\n');

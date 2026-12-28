@@ -93,7 +93,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     if all && counts { bad(&[b"printing all duplicated lines and repeat counts is meaningless"]); }
 
-    if (fold || skip != 0 || offset != 0 || width != usize::MAX) && !locale::cur(0).utf8 && !sort::supported(b"LC_CTYPE") { cli::original(args); }
     let f = p.free.first().copied().unwrap_or(b"-");
     let error = |f: &[u8], e| die(1, &[&prefix(f), b": ", &sys::strerr(e)]);
     let fd = open(f).unwrap_or_else(|e| error(f, e));

@@ -61,7 +61,7 @@ pub fn parse(s: &[u8], printf: bool, fs: bool) -> Option<(Vec<Part<'_>>, Vec<u8>
             match c {
                 b'-' => f.left = true, b'+' => f.sign = b'+', b' ' => if f.sign == 0 { f.sign = b' '; },
                 b'0' => f.zeros = true, b'#' => f.alt = true, b'I' => (),
-                b'\'' => f.group = date::category(b"LC_NUMERIC").starts_with(b"en_"),
+                b'\'' => f.group = category(b"LC_NUMERIC").starts_with(b"en_"),
                 _ => break,
             }
             extra += (c != b'-') as usize;

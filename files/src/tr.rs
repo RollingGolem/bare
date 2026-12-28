@@ -1,7 +1,6 @@
 use crate::*;
 use bare::{cli::{Long, Options}, locale};
 use core::arch::x86_64::*;
-use cut::quoted;
 
 const HELP: &[u8] = br"Usage: tr [OPTION]... STRING1 [STRING2]
 Translate bytes on standard input from STRING1 to STRING2.
@@ -284,7 +283,6 @@ pub(super) fn replace(s: &mut [u8], from: u8, to: Option<u8>) -> usize {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    cut::check_locale(args, true);
     let mut o = Options::new(args, b"", b"", &[Long("complement", b'c' as u32, 0), Long("delete", b'd' as u32, 0),
         Long("squeeze-repeats", b's' as u32, 0), Long("truncate-set1", b't' as u32, 0),
         Long("help", 256, 0), Long("version", 257, 0)], usage1);

@@ -34,7 +34,7 @@ struct Links {
 fn backup_type(arg: Option<&[u8]>) -> usize {
     let explicit = arg.filter(|s| !s.is_empty());
     let Some(s) = explicit.or_else(|| rt::getenv(b"VERSION_CONTROL").filter(|s| !s.is_empty())) else { return EXISTING; };
-    choice(s, if explicit.is_some() { b"backup type" } else { b"$VERSION_CONTROL" },
+    choice(if explicit.is_some() { b"backup type" } else { b"$VERSION_CONTROL" }, s,
         &[&[b"none", b"off"], &[b"simple", b"never"], &[b"existing", b"nil"], &[b"numbered", b"t"]])
 }
 fn access_error(p: &[u8], e: i32) -> bool { say(&[b"failed to access ", &named(p), b": ", &sys::strerr(e)]); false }
@@ -74,7 +74,6 @@ pub(super) fn main(args: Args) -> i32 {
         if sources.len() == 1 { usage_error(&[b"missing destination file operand after ", &named(sources[0])]); }
         if sources.len() > 2 { usage_error(&[b"extra operand ", &named(sources[2])]); }
     }
-    if l.interactive && !english() { cli::original(args); }
     let required = dir.is_some() || sources.len() != 2;
     let dest = dir.unwrap_or_else(|| if sources.len() == 1 { b"." } else { sources.pop().unwrap() });
     let target = if literal || !required && !relative && !valid_target(sources[0]) { None } else {

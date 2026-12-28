@@ -60,13 +60,12 @@ fn fields(out: &mut Vec<usize>, list: &'static [u8]) {
         if let Some(i) = f {
             if !out.contains(&i) { out.push(i); continue; }
         }
-        say(&[b"option --output: field ", &date::quoted(word), if f.is_some() { b" used more than once" } else { b" unknown" }]);
+        say(&[b"option --output: field ", &quoted(word), if f.is_some() { b" used more than once" } else { b" unknown" }]);
         usage1();
     }
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if !date::english(b"LC_MESSAGES") || !date::english(b"LC_NUMERIC") { cli::original(args); }
     let mut select = Filter::default();
     let (mut inode, mut posix, mut types, mut output, mut sync, mut total) = (false, false, false, false, false, false);
     let (mut columns, mut size) = (vec![], None);
@@ -100,7 +99,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if select.direct && select.local { say(&[b"options --direct and --local (-l) are mutually exclusive"]); usage1(); }
     let mut status = 0;
     for t in select.types.iter().rev() {
-        if select.skip.contains(t) { say(&[b"file system type ", &date::quoted(t), b" both selected and excluded"]); status = 1; }
+        if select.skip.contains(t) { say(&[b"file system type ", &quoted(t), b" both selected and excluded"]); status = 1; }
     }
     if status != 0 { return status; }
     if !output {

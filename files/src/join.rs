@@ -1,7 +1,7 @@
 use crate::*;
 use bare::{cli::{Long, Options, Out}, locale};
 use core::cmp::Ordering::{self, Equal, Greater, Less};
-use cut::{quoted, Sep};
+use cut::Sep;
 use paste::Input;
 
 const HELP: &[u8] = br"Usage: join [OPTION]... FILE1 FILE2
@@ -252,8 +252,7 @@ fn join(mut opt: Join, names: [&'static [u8]; 2]) -> i32 {
 enum Operand { File, Format, Field(usize) }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    cut::check_locale(args, true);
-    let coll = cut::category(b"LC_COLLATE");
+    let coll = category(b"LC_COLLATE");
     let mut opt = Join { key: [usize::MAX; 2], unpaired: [false; 2], paired: true, check: Check::Unpaired, header: false,
         ignore: false, sep: None, delim: b" ", fill: b"", end: b'\n', format: vec![], auto: None, last_error: None };
     let (mut tab, mut fill) = (None, None);
@@ -345,13 +344,11 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         let msg = b"both files cannot be standard input";
         // GNU includes the last errno from locale lookup or numeric conversion.
         let error = opt.last_error.unwrap_or_else(|| {
-            let names = [coll, cut::category(b"LC_CTYPE"), cut::category(b"LC_MESSAGES"), cut::category(b"LANG")];
+            let names = [coll, category(b"LC_CTYPE"), category(b"LC_MESSAGES"), category(b"LANG")];
             if names.iter().any(|&s| s.starts_with(b"C.") && s != b"C.utf8") { sys::ENOENT } else { 0 }
         });
         if error == 0 { die(1, &[msg]); }
         die(1, &[msg, b": ", &sys::strerr(error)]);
     }
-    if !opt.ignore && !matches!(coll, b"C" | b"POSIX")
-        && !(locale::cur(1).utf8 && (coll.starts_with(b"C.") || coll.starts_with(b"en_US."))) { cli::original(args); }
     join(opt, [names[0].0, names[1].0])
 }

@@ -31,7 +31,6 @@ fn option(o: &mut Options, help: &[u8]) -> Option<(u32, Option<&'static [u8]>)> 
 }
 fn usage_error(m: &[&[u8]]) -> ! { say(m); usage1() }
 fn operands(a: &[&[u8]]) { if a.is_empty() { usage_error(&[b"missing operand"]); } }
-fn quoted(s: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(s, Style::Locale, &mut o); o }
 struct Verbose { out: cli::Out, terminal: bool }
 impl Verbose {
     fn new() -> Self { Self { out: cli::Out::new(), terminal: unsafe { sys::isatty(1) } != 0 } }
@@ -144,10 +143,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
 }
 
-fn english() -> bool {
-    let lang = [b"LC_ALL".as_slice(), b"LC_MESSAGES", b"LANG"].iter().find_map(|k| rt::getenv(k).filter(|s| !s.is_empty())).unwrap_or(b"C");
-    matches!(lang.split(|c| matches!(c, b'_' | b'.' | b'@')).next(), Some(b"C" | b"POSIX" | b"en"))
-}
 struct Questions(i32);
 impl Questions {
     fn ask(&mut self, parts: &[&[u8]]) -> bool {
@@ -168,18 +163,4 @@ impl Questions {
         else if self.0 < 0 { say(&[b"error closing file"]); }
         self.0 != 0
     }
-}
-fn choice(arg: &[u8], option: &[u8], groups: &[&[&[u8]]]) -> usize {
-    let mut matches = groups.iter().enumerate().filter(|(_, g)| g.iter().any(|s| s.starts_with(arg)));
-    let first = matches.next();
-    if let Some((k, _)) = first { if matches.next().is_none() { return k; } }
-    say(&[if first.is_some() { b"ambiguous" } else { b"invalid" }, b" argument ", &quoted(arg), b" for ", &quoted(option)]);
-    let mut help = b"Valid arguments are:\n".to_vec();
-    for group in groups {
-        help.extend(b"  - ");
-        for (i, s) in group.iter().enumerate() { if i != 0 { help.extend(b", "); } help.extend(quoted(s)); }
-        help.push(b'\n');
-    }
-    let _ = sys::write_all(2, &help);
-    usage1()
 }

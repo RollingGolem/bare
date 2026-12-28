@@ -1,6 +1,6 @@
 use crate::*;
 use bare::{cli::{Long, Options, Out}, locale};
-use cut::{blocks, quoted};
+use cut::blocks;
 
 const LONG: &[Long] = &[Long("tabs", b't' as u32, 1), Long("initial", b'i' as u32, 0), Long("help", 256, 0), Long("version", 257, 0)];
 const UNLONG: &[Long] = &[Long("tabs", b't' as u32, 1), Long("all", b'a' as u32, 0), Long("first-only", 258, 0), Long("help", 256, 0), Long("version", 257, 0)];
@@ -47,7 +47,6 @@ impl Tabs {
     }
 
     pub fn options(args: &[&'static [u8]], undo: bool) -> Option<Self> {
-        cut::check_locale(args, false);
         let mut o = Options::new(args, b"t", if undo { b"" } else { b"0123456789" }, if undo { UNLONG } else { LONG }, usage1);
         let mut t = Self { utf8: locale::cur(0).utf8, ..Self::default() };
         let (mut all, mut number) = (!undo, None::<usize>);

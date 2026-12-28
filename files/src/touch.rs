@@ -42,15 +42,14 @@ fn numeric(s: &[u8], old: bool) -> Option<Timespec> {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if !date::english(b"LC_MESSAGES") { cli::original(args); }
     let (mut which, mut skip, mut link, mut given, mut reference, mut text) = (0, false, false, None, None, None);
-    let invalid = |s: &[u8]| die(1, &[b"invalid date format ", &date::quoted(s)]);
+    let invalid = |s: &[u8]| die(1, &[b"invalid date format ", &quoted(s)]);
     let mut o = Options::new(args, b"drt", b"", LONG, usage1);
     while let Some((c, a)) = o.next() {
         match c {
             256 => { cli::write(HELP); return 0; }
             257 => return about(),
-            258 => which |= 1 << date::choice(b"--time", a.unwrap(), &[&[b"atime", b"access", b"use"], &[b"mtime", b"modify"]]),
+            258 => which |= 1 << choice(b"--time", a.unwrap(), &[&[b"atime", b"access", b"use"], &[b"mtime", b"modify"]]),
             _ => match c as u8 {
                 b'a' => which |= 1, b'm' => which |= 2, b'c' => skip = true, b'h' => link = true, b'f' => (),
                 b'r' => reference = a, b'd' => text = a,

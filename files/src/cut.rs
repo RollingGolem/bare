@@ -26,26 +26,6 @@ const LONG: &[Long] = &[
 ];
 
 fn bad(m: &[&[u8]]) -> ! { say(m); usage1() }
-pub(super) fn quoted(s: &[u8]) -> Vec<u8> { let mut v = vec![]; quote(s, Style::Locale, &mut v); v }
-
-pub(super) fn category(name: &[u8]) -> &'static [u8] {
-    let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
-    env(b"LC_ALL").or_else(|| env(name)).or_else(|| env(b"LANG")).unwrap_or(b"C")
-}
-
-/// The shared tables cover C and UTF-8. Defer other encodings and translated messages before parsing.
-pub(super) fn check_locale(args: &[&[u8]], case: bool) {
-    let c = category(b"LC_CTYPE");
-    if !locale::cur(0).utf8 && !matches!(c, b"C" | b"POSIX")
-        || case && (c.starts_with(b"tr_") || c.starts_with(b"az_")) { cli::original(args); }
-    let m = category(b"LC_MESSAGES");
-    if matches!(m, b"C" | b"POSIX") || m.starts_with(b"C.") { return; }
-    let langs = rt::getenv(b"LANGUAGE").filter(|s| !s.is_empty()).unwrap_or(m);
-    for l in langs.split(|&c| c == b':') {
-        if l == b"C" { break; }
-        if !l.is_empty() && l != b"en" && !l.starts_with(b"en_") { cli::original(args); }
-    }
-}
 
 /// Disjoint half-open ranges. Adjacent ones still get an output delimiter.
 fn ranges(mut s: &[u8], fields: bool, complement: bool) -> Vec<(usize, usize)> {
@@ -482,7 +462,6 @@ impl Cut {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    check_locale(args, false);
     let mut o = Options::new(args, b"bcdfFO", b"", LONG, usage1);
     let (mut mode, mut list, mut delim, mut output) = (0, &b""[..], None, None);
     let (mut ws, mut trim, mut suppress, mut complement, mut whole, mut end) = (false, false, false, false, false, b'\n');

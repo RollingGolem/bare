@@ -41,14 +41,13 @@ const TERSE: &[u8] = b"%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o";
 const FS: &[u8] = b"  File: \"%n\"\n    ID: %-8i Namelen: %-7l Type: %T\nBlock size: %-10s Fundamental block size: %S\nBlocks: Total: %-10b Free: %-10f Available: %a\nInodes: Total: %-10c Free: %d";
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if !date::english(b"LC_MESSAGES") || !date::english(b"LC_NUMERIC") { cli::original(args); }
     let mut o = Options::new(args, b"c", b"", LONG, usage1);
     let (mut fmt, mut printf, mut filesystem, mut follow, mut terse, mut flags) = (None, false, false, false, false, 0x800);
     while let Some((c, a)) = o.next() {
         match c {
             256 => { cli::write(HELP); return 0; }
             257 => return about(),
-            258 => flags = [0x800, 0x2000, 0x4800][date::choice(b"--cached", a.unwrap(), &[&[b"default"], &[b"never"], &[b"always"]])],
+            258 => flags = [0x800, 0x2000, 0x4800][choice(b"--cached", a.unwrap(), &[&[b"default"], &[b"never"], &[b"always"]])],
             259 => { fmt = a; printf = true; }
             _ => match c as u8 {
                 b'c' => { fmt = a; printf = false; } b'L' => follow = true, b'f' => filesystem = true, b't' => terse = true, _ => o.invalid(c),
@@ -107,7 +106,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                     if c == 0 { say(&[b"warning: backslash at end of format"]); out.put(b"\\"); }
                     else { say(&[b"warning: unrecognized escape '\\", &[c], b"'"]); out.put(&[c]); }
                 }
-                Part::Invalid(s) => { out.flush(); die(1, &[&date::quoted(s), b": invalid directive"]); }
+                Part::Invalid(s) => { out.flush(); die(1, &[&quoted(s), b": invalid directive"]); }
                 Part::Field(f) => {
                     if f.code == b'n' { f.text(&mut out.buf, name); }
                     else if let Some(s) = &disk { filesystem_field(&mut out.buf, f, s); }
@@ -237,7 +236,7 @@ fn style() -> (Style, bool) {
     if let Some(s) = rt::getenv(b"QUOTING_STYLE") {
         let mut m = STYLES.iter().filter(|(name, _)| name.starts_with(s));
         if let Some(&(name, style)) = m.next() { if s == name || m.next().is_none() { return (style, name == b"c-maybe"); } }
-        say(&[b"ignoring invalid value of environment variable QUOTING_STYLE: ", &date::quoted(s)]);
+        say(&[b"ignoring invalid value of environment variable QUOTING_STYLE: ", &quoted(s)]);
     }
     (Style::ShellEscapeAlways, false)
 }

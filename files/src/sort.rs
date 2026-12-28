@@ -1,6 +1,6 @@
 // Sort records in memory, merge sorted runs on disk and check order with the same comparisons.
 use crate::*;
-use bare::{cli::{quote as quoted, Long, Options}, locale as loc, thread};
+use bare::{cli::{Long, Options}, locale as loc, thread};
 use core::cmp::Ordering;
 
 pub(crate) mod lines;
@@ -131,13 +131,6 @@ fn limit(opt: &[u8], arg: &[u8]) -> usize {
     };
     size.and_then(|n| usize::try_from(n).ok()).unwrap_or_else(|| die(2, &[opt, b" argument '", arg, b"' too large"]))
 }
-pub(crate) fn locale_name(category: &[u8]) -> Arg {
-    [b"LC_ALL" as &[u8], category, b"LANG"].into_iter().find_map(|v| rt::getenv(v).filter(|s| !s.is_empty())).unwrap_or(b"C")
-}
-pub(crate) fn supported(cat: &[u8]) -> bool {
-    let name = locale_name(cat);
-    matches!(name, b"POSIX" | b"C") || [b"C." as &[u8], b"en_US."].iter().any(|base| name.strip_prefix(*base).is_some_and(|cs| cs.eq_ignore_ascii_case(b"utf8") || cs.eq_ignore_ascii_case(b"utf-8")))
-}
 
 fn seed(file: Option<Arg>) -> [u8; 16] {
     let mut bytes = [0; 16];
@@ -161,7 +154,7 @@ fn seed(file: Option<Arg>) -> [u8; 16] {
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut s = Sort {
         keys: vec![], global: 0, explicit: false, unique: false, stable: false,
-        tab: None, eol: b'\n', utf8: loc::cur(0).utf8, iso: loc::cur(1).iso, fold: false, comma: locale_name(b"LC_NUMERIC").starts_with(b"en_US."), seed: [0; 16],
+        tab: None, eol: b'\n', utf8: loc::cur(0).utf8, iso: loc::cur(1).iso, fold: false, comma: category(b"LC_NUMERIC").starts_with(b"en_US."), seed: [0; 16],
         debug: false, out: None, dirs: vec![], size: 0, batch: 16, threads: 8, compress: None, spools: usize::MAX,
     };
     let (mut check, mut merge, mut names, mut source) = (0, false, None, None);
@@ -221,7 +214,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if k.flags & DICT != 0 { k.flags &= !IGNORE; }
         flags |= k.flags;
     }
-    if !supported(b"LC_CTYPE") || !supported(b"LC_COLLATE") || flags & NUMBERS != 0 && !supported(b"LC_NUMERIC") || flags & MONTH != 0 && !supported(b"LC_TIME") { cli::original(args); }
     // Count inherited descriptors too. Linux reports the process's open descriptor count on the directory.
     let spare = if merge || s.compress.is_some() {
         let used = sys::do_stat(b"/proc/self/fd", true).map_or(3, |d| d.size.max(3) as usize);

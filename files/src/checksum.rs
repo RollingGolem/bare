@@ -74,7 +74,6 @@ fn help(tool: &[u8]) {
     cli::write(b"  -b, --binary        mark files as binary\n  -t, --text          mark files as text\n      --tag           include the algorithm name (default for cksum)\n  -z, --zero          end with NUL and leave names unescaped\n  -c, --check         verify the files listed in each FILE\n      --ignore-missing  skip missing files\n      --quiet         omit successful checks\n      --status        report the result by exit status\n      --strict        fail for malformed lines\n  -w, --warn          identify malformed lines\n");
 }
 
-fn quoted(s: &[u8]) -> Vec<u8> { let mut v = vec![]; quote(s, Style::Locale, &mut v); v }
 fn algorithm(s: &[u8]) -> Kind {
     if let Some(k) = KINDS.iter().find(|k| k.name().iter().map(u8::to_ascii_lowercase).eq(s.iter().copied())) { return *k; }
     say(&[b"invalid argument ", &quoted(s), b" for ", &cli::quote(b"--algorithm")]);

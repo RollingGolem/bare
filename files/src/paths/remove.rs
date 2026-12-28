@@ -85,7 +85,7 @@ pub(super) fn rm(args: Args) -> i32 {
     while let Some((c, a)) = option(&mut o, RM) {
         match c {
             258 => {
-                let how = choice(a.unwrap_or(b"always"), b"--interactive", &[&[b"never", b"no", b"none"], &[b"once"], &[b"always", b"yes"]]);
+                let how = choice(b"--interactive", a.unwrap_or(b"always"), &[&[b"never", b"no", b"none"], &[b"once"], &[b"always", b"yes"]]);
                 once = how == 1;
                 rm.force &= how == 0;
                 rm.prompt = [Prompt::Never, Prompt::Protected, Prompt::Always][how];
@@ -112,7 +112,7 @@ pub(super) fn rm(args: Args) -> i32 {
     if !rm.force { operands(&o.free); }
     if rm.prompt == Prompt::Protected && !tty && unsafe { sys::isatty(0) } == 0 { rm.prompt = Prompt::Never; }
     let confirm = once && (rm.recursive || o.free.len() > 3);
-    if (confirm || rm.prompt != Prompt::Never) && !english() || rm.prompt != Prompt::Never && !access_supported() { cli::original(args); }
+    if rm.prompt != Prompt::Never && !access_supported() { cli::original(args); }
     // GNU descends a command-line symlink spelled with a trailing slash.
     // Never let the physical walker open such a link, even if it changes after this check.
     if (rm.recursive || rm.dirs && rm.prompt != Prompt::Never) && o.free.iter().any(|p| p.ends_with(b"/")

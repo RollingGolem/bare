@@ -3,7 +3,7 @@ use super::*;
 
 impl Sort {
     pub(super) fn warnings(&self) {
-        let l = locale_name(b"LC_COLLATE");
+        let l = category(b"LC_COLLATE");
         if matches!(l, b"C" | b"POSIX") { say(&[b"text ordering performed using simple byte comparison"]); }
         else { say(&[b"text ordering performed using ", &quoted(l), b" sorting rules"]); }
         let (mut used, mut spans) = (0, 0);

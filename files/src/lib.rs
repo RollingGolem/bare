@@ -1,4 +1,4 @@
-// cat, du, head, tail and ls: GNU coreutils' options and output.
+// GNU coreutils on Linux. The dispatcher checks the locale before entering a tool.
 #![no_std]
 #[macro_use]
 extern crate alloc;
@@ -33,6 +33,26 @@ pub mod values;
 pub mod wc;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
+
+use cli::quote as quoted;
+
+fn category(k: &[u8]) -> &'static [u8] {
+    [b"LC_ALL".as_slice(), k, b"LANG"].iter().find_map(|n| rt::getenv(n).filter(|s| !s.is_empty())).unwrap_or(b"C")
+}
+/// GNU options that take a word allow unambiguous prefixes, including prefixes shared by synonyms.
+fn choice(opt: &[u8], value: &[u8], groups: &[&[&[u8]]]) -> usize {
+    let mut matches = groups.iter().enumerate().filter(|(_, g)| g.iter().any(|s| s.starts_with(value)));
+    let first = matches.next();
+    if let Some((n, _)) = first { if matches.next().is_none() { return n; } }
+    say(&[if first.is_some() { b"ambiguous" } else { b"invalid" }, b" argument ", &quoted(value), b" for ", &quoted(opt)]);
+    let mut m = b"Valid arguments are:\n".to_vec();
+    for g in groups {
+        for (i, s) in g.iter().enumerate() { m.extend(if i == 0 { &b"  - "[..] } else { b", " }); m.extend(quoted(s)); }
+        m.push(b'\n');
+    }
+    let _ = sys::write_all(2, &m);
+    usage1()
+}
 
 /// Messages name the program without its folder, but not those about options.
 fn say(m: &[&[u8]]) { let _ = sys::write_all(2, &[cli::base(cli::name()), b": ", &m.concat(), b"\n"].concat()); }

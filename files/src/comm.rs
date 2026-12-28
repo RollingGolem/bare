@@ -50,7 +50,6 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         [f, g] => [*f, *g],
         files => bad(&[b"extra operand ", &cli::quote(files[2])]),
     };
-    if !sort::supported(b"LC_COLLATE") { cli::original(args); }
     let delim = match delim { None => &b"\t"[..], Some(b"") => b"\0", Some(d) => d };
     let mut cols = [vec![], vec![], vec![]];
     for i in 1..3 { for &s in &show[..i] { if s { cols[i].extend_from_slice(delim); } } }
@@ -104,7 +103,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if stdin.is_some() {
         out.flush();
         // GNU closes stdin twice. The locale lookup error survives until the first comparison.
-        if (counts == [0; 3] || counts == [1, 0, 0] && check == Some(false)) && sort::locale_name(b"LC_CTYPE") == b"C.UTF-8" {
+        if (counts == [0; 3] || counts == [1, 0, 0] && check == Some(false)) && category(b"LC_CTYPE") == b"C.UTF-8" {
             die(1, &[b"-: ", &sys::strerr(sys::ENOENT)]);
         }
         die(1, &[b"-"]);

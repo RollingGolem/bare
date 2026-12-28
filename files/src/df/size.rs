@@ -20,7 +20,7 @@ impl Size {
     }
 
     pub fn parse(s: &[u8]) -> Result<Self, Invalid> {
-        let group = s.starts_with(b"'") && date::category(b"LC_NUMERIC").starts_with(b"en_");
+        let group = s.starts_with(b"'") && category(b"LC_NUMERIC").starts_with(b"en_");
         let s = s.strip_prefix(b"'").unwrap_or(s);
         if s.is_empty() { return Err(Invalid::Size); }
         if b"human-readable".starts_with(s) { return Ok(Self { unit: Human(1024), group }); }

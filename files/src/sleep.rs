@@ -29,7 +29,6 @@ fn interval(s: &[u8]) -> Option<f64> {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if !date::english(b"LC_NUMERIC") || !date::english(b"LC_MESSAGES") { cli::original(args); }
     if args.len() == 1 { say(&[b"missing operand"]); usage1(); }
     let mut o = Options::new(args, b"", b"", LONG, usage1);
     let mut words = &args[1..];
@@ -43,7 +42,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut bad = false;
     for &a in words {
         if let Some(x) = interval(a) { sum += x; if sum > 0. { sum = sum.next_up(); } }
-        else { say(&[b"invalid time interval ", &date::quoted(a)]); bad = true; }
+        else { say(&[b"invalid time interval ", &quoted(a)]); bad = true; }
     }
     if bad { usage1(); }
     let (mut sec, mut ns) = if sum >= i64::MAX as f64 {
