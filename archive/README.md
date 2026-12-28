@@ -6,6 +6,8 @@
 
 `gzip`, `gunzip` and `zcat` handle streams, concatenated members, listing, testing and fresh files with `-k`. Compression supports levels 1 through 9. The [zip](../zip) crate supplies DEFLATE for these commands and Git.
 
-`rpm2cpio` and `rpm2archive -n -f cpio` unpack supported gzip or Zstandard RPM payloads up to 13 MiB. The [Zstandard](../zstd) decoder also serves `zstd -dc`, `zstd -t` and their aliases. Other compressors have their own crates for [bzip2](../bzip2) and [XZ](../xz).
+`rpm2cpio` and `rpm2archive -n -f cpio` unpack supported gzip or Zstandard RPM payloads up to 13 MiB.
+
+[Zstandard](../zstd) supports level 3 compression of a single input to stdout or a new file, plus `zstd -dc`, `zstd -t` and their aliases. The encoder uses a 2 MiB history. Frame bytes, compressed size and size reports can differ from the distribution encoder. Other compressors have their own crates for [bzip2](../bzip2) and [XZ](../xz).
 
 Other cases go to the original command, including encrypted archives, ZIP64 directories, links, overwrites, source removal and gzip recursion. `BARE_ONLY=1` makes a handoff exit 125.

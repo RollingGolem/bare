@@ -169,13 +169,13 @@ unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i
         "tty" | "stty" => open("/dev/ptmx", sys::O_RDWR | 0o400),
         _ => open(words.last().unwrap().strip_prefix('<').unwrap_or("/dev/null"), 0),
     };
-    let out = ["out0", "out1"][side];
+    let out = ["out0", "out1", "decoded"][side];
     let mut pipe = [-1; 2];
     let output = if tool == "yes" {
         assert_eq!(sys::pipe2(pipe.as_mut_ptr(), sys::O_CLOEXEC), 0);
         pipe[1]
     } else { create(out) };
-    let error = create(["err0", "err1"][side]);
+    let error = create(["err0", "err1", "decode.err"][side]);
     let args: Vec<_> = words.iter().take_while(|w| !w.starts_with('<')).map(|w| sys::cstr(w.as_bytes())).collect();
     let argv: Vec<_> = args.iter().map(|s| s.as_ptr()).chain([ptr::null()]).collect();
     let start = measure::now();
@@ -310,8 +310,15 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
         let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "w" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
+        // Compressed frames can differ. Decode each with the other implementation before timing.
+        let matches_output = || match words.as_slice() {
+            ["zstd", "-qc", input] => ["out0", "out1"].iter().enumerate().all(|(i, encoded)| {
+                run(&paths[1-i], &[tool, "-dc", encoded], &envp, 2).0 == 0 && same("decoded", input)
+            }),
+            _ => varying || same("out0", "out1"),
+        };
         if status[0] != status[1] || status[0] > 1 && !(tool == "yes" && status[0] == 141) ||
-            !varying && !same("out0", "out1") || !same("err0", "err1") {
+            !matches_output() || !same("err0", "err1") {
             cli::say(&[format!("mismatch {case} {status:?} ").as_bytes(), &sys::read_file(b"err0").unwrap()]);
             failed = true;
             continue;

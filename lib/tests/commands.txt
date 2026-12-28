@@ -245,6 +245,7 @@ zcat text.gz
 zip -qX - text
 zip -q0X - big
 zipinfo -1 text.zip
+zstd -qc text
 zstd -dc text.zst
 zstd -t text.zst
 zstdcat text.zst
