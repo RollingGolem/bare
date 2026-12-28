@@ -1,5 +1,5 @@
 [workspace]
-members = ["lib", "archive", "awk", "bc", "bzip2", "curl", "diff", "fd", "sh", "grep", "files", "py", "sed", "find", "git", "image", "jq", "media", "pdf", "sqlite", "systemctl", "tar", "xz", "zip", "zstd", "all"]
+members = ["lib", "archive", "awk", "bc", "bzip2", "curl", "diff", "fd", "ffmpeg", "sh", "grep", "files", "py", "sed", "find", "git", "image", "jq", "media", "pdf", "sqlite", "systemctl", "tar", "xz", "zip", "zstd", "all"]
 resolver = "2"
 
 [workspace.package]

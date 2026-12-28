@@ -16,6 +16,7 @@ bzip2 = { path = "../bzip2" }
 curl = { path = "../curl" }
 diff = { path = "../diff" }
 fd = { path = "../fd" }
+ffmpeg = { path = "../ffmpeg" }
 files = { path = "../files" }
 sed = { path = "../sed" }
 find = { path = "../find" }

@@ -21,6 +21,7 @@ dependencies = [
  "curl",
  "diff",
  "fd",
+ "ffmpeg",
  "files",
  "find",
  "git",
@@ -93,6 +94,15 @@ name = "fd"
 version = "0.7.0"
 dependencies = [
  "bare",
+]
+
+[[package]]
+name = "ffmpeg"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "image",
+ "zip",
 ]
 
 [[package]]

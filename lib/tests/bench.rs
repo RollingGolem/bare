@@ -113,7 +113,7 @@ fn fixtures() {
         write("small", &text.as_bytes()[..8192]);
         write("test.png", include_bytes!("../../tests/gradient.png"));
         let mut wav = b"RIFF\x24\x77\x01\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\x77\x01\0".to_vec();
-        wav.resize(44 + 96000, 0);
+        for i in 0..48000u32 { wav.extend(((i * 7919) as i16).to_le_bytes()); }
         write("sound.wav", &wav);
         write("names", b"small\ntext\nkeys\n");
         for name in ["out0", "out1", "err0", "err1", "é.txt", "É.txt", "e.txt", "世界"] { write(name, b""); }

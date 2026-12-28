@@ -54,6 +54,8 @@ expand tabs
 expr 123 + 456
 false
 fd -tf -e png
+ffmpeg -v error -nostdin -i test.png -vf crop=320:180:160:90 -frames:v 1 -pix_fmt rgb24 -f rawvideo -
+ffmpeg -v error -nostdin -i sound.wav -af atrim=start=0.1:end=0.9,volume=0.5 -f s16le -
 ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 sound.wav
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of json test.png
 fgrep -c warn: text
