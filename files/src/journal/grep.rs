@@ -2,9 +2,9 @@
 use super::*;
 
 pub(super) struct Grep {
-    fold: bool,
+    fold: bool, explicit_possessive: bool,
     engine: Engine,
-    nodes: Vec<Node>, cuts: Vec<Vec<u16>>,
+    nodes: Vec<Node>, cuts: Vec<Cut>,
 }
 
 enum Engine {
@@ -24,29 +24,48 @@ fn advance(prefix: &[(u8, u16)], mut n: usize, b: u8) -> usize {
 
 const MISS: u16 = u16::MAX;
 const EXHAUSTED: u16 = MISS - 1;
-// Leave headroom below PCRE2's 10 million match limit for group overhead.
-const WORK: u32 = 5_000_000;
+// Reserve the initial match frames from PCRE2's 10 million visit limit.
+const WORK: u32 = 10_000_000 - 2;
 
 // Empty paths try the continuation before the first consuming success.
 // Count failed alternatives without actually backtracking through them.
 #[derive(Clone, Copy)]
-struct Hit { empty: u16, end: u16, work: u32 }
-const NO: Hit = Hit { empty: 0, end: MISS, work: 1 };
+struct Hit { empty: u32, end: u16, work: u32 }
+const NO: Hit = Hit { empty: 0, end: MISS, work: 0 };
 const EMPTY: Hit = Hit { empty: 1, end: MISS, work: 0 };
 impl Hit {
     fn end(end: u16) -> Hit { Hit { end, ..NO } }
+    #[inline(never)]
     fn or(self, b: Hit) -> Hit {
         if self.end != MISS { return self; }
         if self.empty == 0 && self.work > WORK { return Hit::end(EXHAUSTED); }
         Hit { empty: self.empty.saturating_add(b.empty), end: b.end, work: self.work.saturating_add(b.work) }
     }
+    #[inline(never)]
     fn then(self, b: Hit) -> Hit {
         if self.empty == 0 { return self; }
         if b.end != MISS { return b; }
         Hit { empty: self.empty.saturating_mul(b.empty), end: self.end,
-            work: self.work.saturating_add(b.work.saturating_mul(self.empty as u32)) }
+            work: self.work.saturating_add(b.work.saturating_mul(self.empty)) }
+    }
+    fn visit(mut self, n: u32) -> Hit {
+        self.work = self.work.saturating_add(n);
+        self
     }
     fn optional(self, lazy: bool) -> Hit { if lazy { EMPTY.or(self) } else { self.or(EMPTY) } }
+}
+
+// A possessive repeat commits to one endpoint or one failure cost.
+// Keep a ring of results as wide as the longest match of the body.
+struct Cut { mask: usize, saved: Vec<u32> }
+impl Cut {
+    fn get(&self, i: u16) -> Hit {
+        let n = self.saved[i as usize & self.mask];
+        Hit { empty: 0, end: n.min(MISS as u32) as u16, work: n.saturating_sub(MISS as u32) }
+    }
+    fn set(&mut self, i: usize, h: Hit) {
+        self.saved[i & self.mask] = if h.end == MISS { (MISS as u32).saturating_add(h.work) } else { h.end as u32 };
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,7 +79,10 @@ enum Op {
     Repeat(usize, u8, bool, Mode), // body, quantifier, parenthesized, order
 }
 use Op::*;
-struct Node { op: Op, hit: Hit, next: Hit, required: Option<u8>, min: u16, anchored: bool }
+struct Node {
+    op: Op, hit: Hit, next: Hit, required: Option<u8>,
+    min: u16, max: u16, anchored: bool, groups: u8,
+}
 
 struct Automaton { mask: [u64; 258], follow: [u64; 64], starts: u64, ends: u64, budget: u32 }
 impl Automaton {
@@ -179,10 +201,11 @@ impl Grep {
         if p.len() > 512 || !p.is_ascii() || p.iter().any(|c| b"{}[]".contains(c)) { return None; }
         let mut body = p.strip_prefix(b"(?i)").unwrap_or(p);
         let fold = body.len() != p.len() || !case.unwrap_or_else(|| p.iter().any(u8::is_ascii_uppercase));
-        let mut re = Self { fold, engine: Engine::Ordered, nodes: Vec::with_capacity(2*body.len()+1), cuts: vec![] };
+        let mut re = Self { fold, explicit_possessive: false, engine: Engine::Ordered,
+            nodes: Vec::with_capacity(2*body.len()+1), cuts: vec![] };
         re.expr(&mut body, 0)?;
         if !body.is_empty() { return None; }
-        if re.cuts.is_empty() {
+        if !re.explicit_possessive {
             if let Some(engine) = re.literal() { re.engine = engine; }
             else if let Some(bits) = Automaton::compile(&re) { re.engine = Engine::Bits(bits); }
         }
@@ -209,21 +232,24 @@ impl Grep {
     }
 
     fn push(&mut self, op: Op) -> usize {
-        let (required, min, anchored) = match op {
-            Byte(c) => (Some(c), 1, false),
-            Dot => (None, 1, false),
+        let (required, min, max, anchored) = match op {
+            Byte(c) => (Some(c), 1, 1, false),
+            Dot => (None, 1, 1, false),
             Cat(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                (b.required.or(a.required), a.min + b.min, a.anchored)
+                (b.required.or(a.required), a.min + b.min, a.max.saturating_add(b.max), a.anchored)
             }
             Alt(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                (if a.required == b.required { a.required } else { None }, a.min.min(b.min), a.anchored && b.anchored)
+                let required = if a.required == b.required { a.required } else { None };
+                (required, a.min.min(b.min), a.max.max(b.max), a.anchored && b.anchored)
             }
-            Repeat(a, b'+', ..) => (self.node(a).required, self.node(a).min, self.node(a).anchored),
-            _ => (None, 0, matches!(op, Start)),
+            Repeat(a, b'+', ..) => (self.node(a).required, self.node(a).min, u16::MAX, self.node(a).anchored),
+            Repeat(a, b'?', ..) => (None, 0, self.node(a).max, false),
+            Repeat(..) => (None, 0, u16::MAX, false),
+            _ => (None, 0, 0, matches!(op, Start)),
         };
-        self.nodes.push(Node { op, hit: NO, next: NO, required, min, anchored });
+        self.nodes.push(Node { op, hit: NO, next: NO, required, min, max, anchored, groups: 0 });
         self.nodes.len()-1
     }
 
@@ -267,13 +293,18 @@ impl Grep {
             Repeat(a, q, false, Greedy) => {
                 if let Byte(c) = self.node(a).op {
                     if blocked >> c & 1 == 0 {
-                        self.nodes[j].op = Repeat(a, q, false, Possessive(self.cuts.len()));
-                        self.cuts.push(vec![]);
+                        self.nodes[j].op = Repeat(a, q, false, self.commit(a));
                     }
                 }
             }
             _ => (),
         }
+    }
+
+    fn commit(&mut self, a: usize) -> Mode {
+        let mask = (self.node(a).max as usize).next_power_of_two()-1;
+        self.cuts.push(Cut { mask, saved: vec![] });
+        Possessive(self.cuts.len()-1)
     }
 
     fn expr(&mut self, p: &mut &[u8], depth: usize) -> Option<usize> {
@@ -288,6 +319,7 @@ impl Grep {
                     b'(' => {
                         let n = self.expr(p, depth+1)?;
                         *p = p.strip_prefix(b")")?;
+                        self.nodes[n].groups += 1;
                         n
                     }
                     b'^' => self.push(Start), b'$' => self.push(End), b'.' => self.push(Dot),
@@ -306,15 +338,18 @@ impl Grep {
                     if matches!(c, b'^'|b'$') { return None; }
                     let mode = if let Some(rest) = tail.strip_prefix(b"+") {
                         *p = rest;
+                        self.explicit_possessive = true;
                         if c == b'(' && *q == b'?' {
                             if let (Some(prev), (blocked, true)) = (seq, self.prefix_bytes(x)) { self.auto_possess(prev, blocked); }
                         }
-                        self.cuts.push(vec![]);
-                        Possessive(self.cuts.len()-1)
-                    } else if let Some(rest) = tail.strip_prefix(b"?") {
-                        *p = rest;
-                        Lazy
-                    } else { *p = tail; Greedy };
+                        self.commit(x)
+                    } else {
+                        *p = tail.strip_prefix(b"?").unwrap_or(tail);
+                        // Giving back a non-newline byte can never satisfy $.
+                        if c != b'(' && p.starts_with(b"$") && !matches!(self.node(x).op, Byte(b'\n')) {
+                            self.commit(x)
+                        } else if p.len() != tail.len() { Lazy } else { Greedy }
+                    };
                     x = self.push(Repeat(x, *q, c == b'(', mode));
                 }
                 seq = Some(if let Some(a) = seq { self.push(Cat(a, x)) } else { x });
@@ -369,7 +404,13 @@ impl Grep {
     fn try_first(&self, s: &[u8], last: usize) -> Option<bool> {
         let root = self.nodes.len()-1;
         let mut first = root;
-        while let Cat(a, _) | Repeat(a, b'+', ..) = self.node(first).op { first = a; }
+        loop {
+            first = match self.node(first).op {
+                Cat(a, b) if self.node(a).max == 0 => b,
+                Cat(a, _) | Repeat(a, b'+', ..) => a,
+                _ => break,
+            };
+        }
         let mut left = 4*s.len()+self.nodes.len();
         for i in 0..=last {
             if let Byte(b) = self.node(first).op {
@@ -426,7 +467,7 @@ impl Grep {
         fn child(v: &mut [Node], i: usize) -> &mut Node { &mut v[i] }
         let v = &mut self.nodes;
         let root = v.len()-1;
-        for cut in &mut self.cuts { cut.resize(s.len()+1, MISS); }
+        for cut in &mut self.cuts { cut.saved.resize(s.len().min(cut.mask)+1, 0); }
         let mut result = Some(false);
         for i in (0..=s.len()).rev() {
             let pos = i as u16;
@@ -434,25 +475,32 @@ impl Grep {
             let c = if self.fold { c.to_ascii_lowercase() } else { c };
             for j in 0..v.len() {
                 let hit = |k: usize| v[k].hit;
-                v[j].hit = match v[j].op {
+                let h = match v[j].op {
                     Empty => EMPTY,
                     Start if i == 0 => EMPTY,
                     End if Self::at_end(s, i) => EMPTY,
                     Dot if i < s.len() && c != b'\n' => v[j].next,
                     Byte(b) if i < s.len() && b == c => v[j].next,
-                    Alt(a, b) => hit(a).or(hit(b)),
+                    Alt(a, b) => hit(a).or(hit(b)).visit(1),
                     Cat(a, b) => hit(a).then(hit(b)),
                     Repeat(a, q, _, Possessive(k)) => {
                         let x = hit(a);
                         if x.empty == 0 && (x.end == EXHAUSTED || x.end == MISS && x.work > WORK) { Hit::end(EXHAUSTED) }
                         else if x.empty != 0 || x.end == MISS && q != b'+' { Hit { work: x.work, ..EMPTY } }
                         else if x.end == MISS { x }
-                        else { Hit::end(self.cuts[k][x.end as usize]) }
+                        else { self.cuts[k].get(x.end).visit(x.work) }
                     }
-                    Repeat(a, b'+', ..) => hit(a),
-                    Repeat(a, _, _, mode) => hit(a).optional(mode == Lazy),
+                    Repeat(a, b'+', group, _) => {
+                        let mut h = hit(a);
+                        // The first byte of + is mandatory, so it adds no choice.
+                        if !group { h.work = h.work.saturating_sub(1); }
+                        h
+                    }
+                    Repeat(a, _, group, mode) => hit(a).optional(mode == Lazy).visit(group as u32),
                     _ => NO,
                 };
+                // A capture costs a visit even when its body is empty.
+                v[j].hit = h.visit(v[j].groups as u32);
             }
             let hit = v[root].hit;
             // Let PCRE2 decide when its match limit can affect the result.
@@ -471,11 +519,12 @@ impl Grep {
                         let body = child(v, a);
                         body.next = Hit::end(pos);
                         let stop = hit.end != EXHAUSTED && (body.hit.end == MISS || hit.empty != 0);
-                        self.cuts[k][i] = if q == b'?' || stop { next.end } else { hit.end };
+                        self.cuts[k].set(i, if q == b'?' { next } else if stop { next.visit(hit.work) } else { hit });
                     }
-                    Repeat(a, q, _, mode) => {
+                    Repeat(a, q, group, mode) => {
                         let body = child(v, a);
-                        body.next = if q == b'?' { next } else { body.hit.optional(mode == Lazy).then(next) };
+                        body.next = if q == b'?' { next.visit((!group) as u32) }
+                            else { body.hit.optional(mode == Lazy).then(next).visit(1) };
                     }
                     _ => (),
                 }

@@ -3,14 +3,18 @@ use args::Format;
 use file::Field::*;
 use select::Span;
 
+// Share the capacity check between all the separators.
+#[inline(never)]
+fn push(out: &mut Vec<u8>, b: u8) { out.push(b); }
+
 fn bytes(n: u64, out: &mut Vec<u8>) {
     let i = n.max(1).ilog2() / 10;
     out.extend(digits(n >> (10*i), &mut [0; 20]));
     if i > 0 {
         let tenth = ((n >> (10*(i-1))) * 10 / 1024) % 10;
-        if tenth != 0 { out.extend([b'.', b'0' + tenth as u8]); }
+        if tenth != 0 { out.extend(&[b'.', b'0' + tenth as u8]); }
     }
-    out.push(b"BKMGTPE"[i as usize]);
+    push(out, b"BKMGTPE"[i as usize]);
 }
 
 pub(super) fn usage(files: &[File]) -> Option<Vec<u8>> {
@@ -21,6 +25,7 @@ pub(super) fn usage(files: &[File]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[inline(never)]
 fn two(n: i32) -> [u8; 2] { [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8] }
 
 fn date(mode: Format, sec: u64, out: &mut Vec<u8>) -> i64 {
@@ -29,19 +34,22 @@ fn date(mode: Format, sec: u64, out: &mut Vec<u8>) -> i64 {
     let iso = matches!(mode, Format::Iso|Format::IsoPrecise);
     if full {
         out.extend(&b"SunMonTueWedThuFriSat".as_chunks::<3>().0[t.wday as usize]);
-        out.push(b' ');
+        push(out, b' ');
     }
     if full || iso {
         out.extend(digits((1900+t.year) as u64, &mut [0; 20]));
-        out.push(b'-'); out.extend(two(t.mon+1)); out.push(b'-');
+        push(out, b'-'); out.extend(&two(t.mon+1)); push(out, b'-');
     } else {
         out.extend(&b"JanFebMarAprMayJunJulAugSepOctNovDec".as_chunks::<3>().0[t.mon as usize]);
-        out.push(b' ');
+        push(out, b' ');
     }
-    out.extend(two(t.mday)); out.push(if iso { b'T' } else { b' ' });
-    out.extend(two(t.hour)); out.push(b':'); out.extend(two(t.min)); out.push(b':'); out.extend(two(t.sec));
+    let [d1,d2] = two(t.mday);
+    let [h1,h2] = two(t.hour);
+    let [m1,m2] = two(t.min);
+    let [s1,s2] = two(t.sec);
+    out.extend(&[d1,d2, if iso { b'T' } else { b' ' }, h1,h2,b':',m1,m2,b':',s1,s2]);
     if full {
-        out.push(b' ');
+        push(out, b' ');
         // local returns a NUL-terminated name owned by the current time zone.
         out.extend(unsafe { core::ffi::CStr::from_ptr(t.zone as *const _).to_bytes() });
     }
@@ -78,12 +86,12 @@ pub(super) fn boots(q: &Query, spans: &[Span]) -> Option<Vec<u8>> {
         let row = idx(k);
         let d = digits(row.unsigned_abs() as u64, &mut buf);
         out.resize(out.len()+n-d.len()-(row < 0) as usize, b' ');
-        if row < 0 { out.push(b'-'); }
-        out.extend(d); out.push(b' ');
-        out.extend(hex(chosen[k].id)); out.push(b' ');
+        if row < 0 { push(&mut out, b'-'); }
+        out.extend(d); push(&mut out, b' ');
+        out.extend(&hex(chosen[k].id)); push(&mut out, b' ');
         out.extend(&first[k]); out.resize(out.len()+w+1-first[k].len(), b' ');
         date(Format::Full, chosen[k].last / USEC, &mut out);
-        out.push(b'\n');
+        push(&mut out, b'\n');
     }
     Some(out)
 }
@@ -150,11 +158,11 @@ impl Clock {
         }
         out.extend(&self.date);
         if matches!(mode, Format::Unix|Format::Monotonic|Format::Precise|Format::IsoPrecise) {
-            out.push(b'.');
+            push(out, b'.');
             out.extend(&digits(USEC + t%USEC, &mut [0;20])[1..]);
         }
-        if mode == Format::Monotonic { out.push(b']'); }
-        if iso { out.extend(self.zone); }
+        if mode == Format::Monotonic { push(out, b']'); }
+        if iso { out.extend(&self.zone); }
     }
 }
 
@@ -175,7 +183,7 @@ impl Printer {
     pub fn show(&mut self, q: &mut Query, file: &mut File, e: &Entry) -> Option<()> {
         if !(q.since..=q.until).contains(&e.realtime) { return None; }
         if !q.quiet && self.boot != 0 && self.boot != e.boot {
-            self.out.extend(b"-- Boot "); self.out.extend(hex(e.boot)); self.out.extend(b" --\n");
+            self.out.extend(b"-- Boot "); self.out.extend(&hex(e.boot)); self.out.extend(b" --\n");
         }
         self.boot = e.boot;
         let data = &mut self.scratch;
@@ -209,7 +217,7 @@ impl Printer {
         let Some(msg) = msg else { return Some(()); };
         let out = &mut self.out;
         if q.format == Format::Cat {
-            out.extend(msg); out.push(b'\n');
+            out.extend(msg); push(out, b'\n');
             return Some(());
         }
         let start = out.len();
@@ -217,22 +225,22 @@ impl Printer {
         if t >= 1 << 55 { return None; }
         self.clock.put(q.format, t, out);
         if !q.no_host {
-            if let Some(host) = visible(Host) { out.push(b' '); out.extend(host); }
+            if let Some(host) = visible(Host) { push(out, b' '); out.extend(host); }
         }
         let name = visible(Tag).or_else(|| visible(Comm));
-        out.push(b' '); out.extend(name.unwrap_or(b"unknown"));
-        if let Some(pid) = visible(Pid).or_else(|| visible(SyslogPid)) { out.push(b'['); out.extend(pid); out.push(b']'); }
+        push(out, b' '); out.extend(name.unwrap_or(b"unknown"));
+        if let Some(pid) = visible(Pid).or_else(|| visible(SyslogPid)) { push(out, b'['); out.extend(pid); push(out, b']'); }
         out.extend(b": ");
         let indent = out.len()-start - if name.is_none() { 8 } else { 0 };
         let msg = clean(msg, &mut self.cleaned)?;
         if !printable(msg) {
-            out.push(b'['); bytes(msg.len() as u64, out); out.extend(b" blob data]\n");
+            push(out, b'['); bytes(msg.len() as u64, out); out.extend(b" blob data]\n");
         } else {
             let body = msg.strip_suffix(b"\n").unwrap_or(msg);
             for (i, line) in body.split(|&c| c == b'\n').enumerate() {
                 if out.len()+indent+line.len()+1 > LIMIT { return None; }
                 if i != 0 { out.resize(out.len()+indent, b' '); }
-                out.extend(line); out.push(b'\n');
+                out.extend(line); push(out, b'\n');
             }
         }
         Some(())
