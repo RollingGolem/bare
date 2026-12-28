@@ -61,4 +61,4 @@ ripgrep and bgrep print a folder's results in a different order each time. Ours,
 
 ## The same results
 
-Every distinct call in the logs of real coding agents that could be replayed gave the same output, messages and exit status as the original, but for live system data and help texts: 24,031 for grep, 6,565 sed scripts, 1,247 for rg, 318 for find, 15,838 for the rest. `tests/compare.py` holds about 1,500 more cases and makes random ones.
+Every distinct call in the logs of real coding agents that could be replayed gave the same output, messages and exit status as the original, but for live system data and help texts: about 29,900 for grep, 20,200 for sed, 15,200 for rg, 800 for find and 37,000 for cat, head, tail and ls. `tests/compare.py` holds about 1,500 more cases and makes random ones.

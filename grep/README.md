@@ -22,6 +22,7 @@ GNU grep's options, patterns, messages and output, searching with every processo
 - `-w` accepts an empty match beside a longer one that isn't a whole word (`grep -w 'b*'`).
 - `({)`, `(*)` and repeated `\b` or `\<` do what they say; GNU rejects or misreads some.
 - `-P`: no recursion, conditionals or verbs.
+- `[0-9]` and other digit ranges are only those digits. GNU picks lines that way too, but `-o` and sed's `s` then also take others, such as `²` and `۶`.
 - Only UTF-8 and C locales. Every `ll_CC` locale behaves like en_US.
 - Folders with over 10,000 entries aren't sorted by inode.
 

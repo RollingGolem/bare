@@ -119,6 +119,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     // No pattern matches nothing, like one that no line can contain.
     let eol = [o.eol];
     if pats.is_empty() { syn = Syn::Fixed; pats.push(&eol); }
+    // `\-` is how many a script keeps a pattern from looking like an option.
+    if matches!(syn, Syn::Bre | Syn::Ere) && pats[0].starts_with(b"\\-") { pats[0] = &pats[0][1..]; }
     let re = match Regex::any(&pats, mode, syn, whole) {
         Ok(r) => r,
         Err(bad) => {

@@ -214,7 +214,8 @@ impl<'a> Parser<'a> {
                 let rank = |k: u8, c: u32| match self.o.coll { Coll::Iso if k == b'.' => Some(0), Coll::Code if self.o.utf8 && c > 127 => None, o => loc::rank(c, o) };
                 let (a, b) = (rank(k, c).ok_or(RANGE)?, rank(k2, d).ok_or(RANGE)?);
                 if a > b { return Err(RANGE); }
-                els.push(El::R(a, b));
+                // GNU's tools take digits for just that; glibc's own order has ² and others among them.
+                if self.syn != Syn::Posix && !neg && (48..58).contains(&c) && (48..58).contains(&d) { for x in c..=d { let r = rank(b' ', x).unwrap(); els.push(El::R(r, r)); } } else { els.push(El::R(a, b)); }
                 // Another "-" can only end the list.
                 if self.peek() == Some(b'-') && self.s.get(self.i + 1).map_or(false, |&c| c != b']') { return Err(RANGE); }
             } else {

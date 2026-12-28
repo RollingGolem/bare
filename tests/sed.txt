@@ -260,3 +260,4 @@ sed > /dev/full p t
 !sed -i e t
 !sed --in-place=.o 1d t
 !sed -zi 's/\n/ /g' t
+printf '۶\\n5\\n²\\n' | sed -n '/[0-9]/p;/[1-3]/p'

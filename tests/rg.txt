@@ -387,3 +387,5 @@ rg --pre false one t 2>/dev/null
 !seq 200000 > big; rg -c 7 big; rg -n '99999$' big; rg -c 7 --sort path; rg -v -c 7 big; rg --column 199999 big; rg -o -n '^1.*9999' big; rg 7 big | md5sum; rg -n 77 big | md5sum; rg -n -v 7 big | md5sum; rg -n -C1 9999 big
 !seq 2000000 > big; rg -c 7 big; rg -n '99999$' big; rg -c 7 --sort path; rg 7 big | md5sum; rg -n -o '7+' big | md5sum; rg --column 7777 | md5sum; rg -r x 7 big | md5sum; rg -U -c '7\n' big; rg -b 12345 big | md5sum; rg --count-matches 7 big; rg --stats 77777 big | grep -v second
 !seq 2000000 > big; printf 'z\0\n' >> big; rg 1999999 big; rg 1999999 --sort path; rg -c 7 big; rg -c 7; rg z big; rg -l 5 big
+rg -n '-show|startup' t
+rg -i 'six' -hide_banner t

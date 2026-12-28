@@ -125,7 +125,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut p = Options::new(&args, b"ABCEMTdefgjmrt", b"", &words, usage);
     p.exact = true;
     p.strict = false;
-    let mut in_use = false;
+    let (mut in_use, mut about) = (false, "");
     let choice = |c: u32, a: &[u8]| -> ! { die(&[b"error parsing flag ", &option(c), b": choice '", a, b"' is unrecognized"]) };
     while let Some((c, a)) = p.next() {
         let a = a.unwrap_or(b"");
@@ -146,14 +146,14 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 b'r' => g.replace = Some(a.to_vec()), b'z' => { g.zip = true; g.pre = None; } b'a' => o.bin = Bin::Text, b'j' => threads = number(c, a), b't' => types.push((true, a)), b'T' => types.push((false, a)),
                 b'u' => { loose += 1; match loose { 1 => (f.dot, f.vcs, f.exclude, global, f.parents) = (false, false, false, false, false), 2 => f.hidden = true, 3 => g.binary = true, _ => die(&[b"error parsing flag -u: flag can only be repeated up to 3 times"]) } }
                 b'E' => { let e = a.to_ascii_lowercase(); g.encoding = match &e[..] { b"auto" => Encoding::Auto, b"none" => Encoding::Raw, b"utf-8" | b"utf8" | b"unicode-1-1-utf-8" => Encoding::Auto, b"utf-16" | b"utf-16le" | b"ucs-2" | b"unicode" | b"iso-10646-ucs-2" | b"csunicode" | b"unicodefeff" => Encoding::Utf16(false), b"utf-16be" | b"unicodefffe" => Encoding::Utf16(true), _ => Encoding::Other(ENCODINGS.iter().find(|x| x.0.as_bytes() == &e[..]).unwrap_or_else(|| die(&[b"error parsing flag -E: grep config error: unknown encoding: ", a])).1) }; }
-                b'h' => { cli::write(HELP.as_bytes()); return 0; }
-                b'V' => { cli::write(b"ripgrep 15.2.0 (bare)\n"); return 0; }
+                b'h' => about = HELP,
+                b'V' => about = "ripgrep 15.2.0 (bare)\n",
                 c => die(&[b"unrecognized flag -", &[c]]),
             }
             continue;
         }
-        if c == 256 { cli::write(HELP.as_bytes()); return 0; }
-        if c == 257 { cli::write(concat!("ripgrep 15.2.0 (bare)\n\nA stand-in for ripgrep, version ", env!("CARGO_PKG_VERSION"), " of bare.\n").as_bytes()); return 0; }
+        if c == 256 { about = HELP; continue; }
+        if c == 257 { about = concat!("ripgrep 15.2.0 (bare)\n\nA stand-in for ripgrep, version ", env!("CARGO_PKG_VERSION"), " of bare.\n"); continue; }
         match WORDS[c as usize - 300].0 {
             "auto-hybrid-regex" | "no-auto-hybrid-regex" | "debug" | "trace" | "dfa-size-limit" | "regex-size-limit" | "mmap" | "no-mmap" | "no-ignore-messages" | "ignore-messages" | "no-config" => {}
             "no-pre" => g.pre = None,
@@ -187,6 +187,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             _ => {}
         }
     }
+    if !about.is_empty() { cli::write(about.as_bytes()); return 0; }
     let mut files = core::mem::take(&mut p.free);
     if type_list { let mut t = vec![]; for x in f.types.table().iter() { t.extend_from_slice(&x.0); t.extend_from_slice(b": "); t.extend_from_slice(&x.1.join(&b", "[..])); t.push(b'\n'); } cli::write(&t); return 0; }
     if pats.is_none() && !g.files { if files.is_empty() { die(&[b"ripgrep requires at least one pattern to execute a search"]) } pats = Some(vec![files.remove(0).to_vec()]); }

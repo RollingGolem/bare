@@ -186,3 +186,5 @@ foo c1 -n
 -E '^(foo|zz) ?(bar)?$' c1
 -cE '^$|^a' c1
 -c -e a -e '' c1
+-E '\-1|x' c1
+'\-foo' c1

@@ -20,7 +20,7 @@ for p in $whole; do
   (cd "$keep/gnu"; rpm2cpio "$(ls -t "$p"-[0-9]*.x86_64.rpm | head -1)" | cpio -idmu --quiet './usr/bin/*'; cd docs; rpm2cpio "$(ls -t ../"$p"-[0-9]*.x86_64.rpm | head -1)" | cpio -idmu --quiet './usr/share/man/man1/*' './usr/share/info/*' '*completions/*' '*site-functions/*')
 done
 (cd "$keep/gnu"; ls coreutils-[0-9]*.x86_64.rpm >/dev/null 2>&1 || { mkdir -p core; cd core; dnf download -q -y --arch x86_64 coreutils; rpm2cpio coreutils-[0-9]*.rpm | cpio -idmu --quiet ./usr/bin/cat ./usr/bin/head ./usr/bin/tail ./usr/bin/ls; cp usr/bin/* ../usr/bin/; rm -r usr; })
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/all/Cargo.toml")
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml")
 # Later builds must count as newer.
 rpmbuild -bb --quiet --define "_topdir $keep/rpm" --define "top $top" --define "keep $keep" --define "version $version" --define "release $(date +%Y%m%d%H%M%S)" "$top/bare.spec"
 rpm=$(ls -t "$keep/rpm/RPMS/x86_64/bare-$version"-*.rpm | head -1)
