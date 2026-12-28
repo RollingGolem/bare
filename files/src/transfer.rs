@@ -68,8 +68,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let tty = f.mv && !f.force && unsafe { sys::isatty(0) } != 0;
     if !f.dirs {
         // install looks up absolute file names in the system's SELinux policy.
-        if f.install && target.name().starts_with(b"/") && crate::stat::fs::selinux() { cli::original(args); }
-        if f.has(CONTEXT) && !crate::stat::fs::selinux() { f.keep &= !CONTEXT; }
+        if f.install && target.name().starts_with(b"/") && sys::selinux() { cli::original(args); }
+        if f.has(CONTEXT) && !sys::selinux() { f.keep &= !CONTEXT; }
         let mut seen = BTreeSet::new();
         let mut outputs = BTreeMap::new();
         let mut backups = vec![];

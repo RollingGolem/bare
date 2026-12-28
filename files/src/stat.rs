@@ -60,7 +60,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let s = if let Some(f) = fmt { f } else if filesystem {
         if terse { &b"%n %i %l %t %s %S %b %f %a %c %d"[..] } else { FS }
     } else {
-        default = match (terse, fs::selinux()) {
+        default = match (terse, sys::selinux()) {
             (true, false) => TERSE.to_vec(), (true, true) => [TERSE, b" %C"].concat(),
             (false, false) => [FILE, TIMES].concat(), (false, true) => [FILE, b"Context: %C\n", TIMES].concat(),
         };

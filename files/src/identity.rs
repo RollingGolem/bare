@@ -24,7 +24,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     while let Some((c, _)) = opt.next() {
         if c == 256 { cli::original(args); }
         if c == 257 { return about(); }
-        if c == b'Z' as u32 && !stat::fs::selinux() {
+        if c == b'Z' as u32 && !sys::selinux() {
             die(1, &[b"--context (-Z) works only on an SELinux-enabled kernel"]);
         }
         let Some(i) = rt::memchr(flags, c as u8) else { opt.invalid(c) };
@@ -154,7 +154,7 @@ fn identify(args: &[&[u8]], users: &[&[u8]], flags: u16, groups: bool) -> i32 {
                     if k > 0 { out.push(if mode == 0 { b',' } else if zero { 0 } else { b' ' }); }
                     emit(&mut out, true, g);
                 }
-                if mode == 0 && users.is_empty() && rt::getenv(b"POSIXLY_CORRECT").is_none() && stat::fs::selinux() {
+                if mode == 0 && users.is_empty() && rt::getenv(b"POSIXLY_CORRECT").is_none() && sys::selinux() {
                     if let Some(c) = context() { out.extend(b" context="); out.extend(c); }
                 }
                 if zero && users.len() > 1 { out.push(0); }

@@ -275,7 +275,11 @@ impl Parser {
             b"-path" | b"-wholename" => { let v = self.arg(a); self.path(a, v, false) }
             b"-ipath" | b"-iwholename" => { let v = self.arg(a); self.path(a, v, true) }
             b"-lname" | b"-ilname" => { let v = self.arg(a); E::Link(Pat::name(v, a == b"-ilname")) }
-            b"-context" => { let v = self.arg(a); E::Context(Pat::name(v, false)) }
+            b"-context" => {
+                let v = self.arg(a);
+                if !sys::selinux() { die(&[b"invalid predicate -context: SELinux is not enabled."]); }
+                E::Context(Pat::name(v, false))
+            }
             b"-regex" => self.regex(a, false), b"-iregex" => self.regex(a, true),
             b"-regextype" => {
                 let v = self.arg(a);

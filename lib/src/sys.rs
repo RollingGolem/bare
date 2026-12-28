@@ -233,6 +233,23 @@ pub fn do_fstat(fd: i32) -> Option<Stat> {
         if fstat(fd, &mut st) == 0 { Some(st) } else { None }
     }
 }
+#[repr(C)]
+#[derive(Default)]
+pub struct Fs {
+    pub kind: u64, pub size: u64, pub blocks: u64, pub free: u64, pub avail: u64,
+    pub files: u64, pub ffree: u64, pub id: u64, pub name_len: u64, pub unit: u64, flags: u64, reserved: [u64; 4],
+}
+
+pub fn statfs(path: &[u8]) -> Result<Fs, i32> {
+    let mut s = Fs::default();
+    let r = unsafe { rt::call(137, cstr(path).as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) };
+    if r < 0 { Err(-r as i32) } else { Ok(s) }
+}
+/// libselinux ignores a read-only mount, even if the process still has a label.
+pub fn selinux() -> bool {
+    statfs(b"/sys/fs/selinux").is_ok_and(|s| s.kind == 0xf97cff8c && s.flags & 1 == 0)
+        && unsafe { access(c"/etc/selinux/config".as_ptr().cast(), 0) == 0 }
+}
 pub fn is_dir(p: &[u8]) -> bool { do_stat(p, true).map_or(false, |s| s.mode & S_IFMT == S_IFDIR) }
 pub fn pipe() -> Option<(i32, i32)> {
     let mut p = [0i32; 2];
