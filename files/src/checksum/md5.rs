@@ -11,8 +11,9 @@ const T: [u32; 64] = [
 ];
 
 pub(super) fn blocks(state: &mut [u32; 8], data: &[u8]) {
+    let [mut a, mut b, mut c, mut d, ..] = *state;
     for block in data.as_chunks::<64>().0 {
-        let [mut a, mut b, mut c, mut d, ..] = *state;
+        let (w, x, y, z) = (a, b, c, d);
         macro_rules! round {
             ($($i:expr),*) => { $({
                 const I: usize = $i;
@@ -38,8 +39,12 @@ pub(super) fn blocks(state: &mut [u32; 8], data: &[u8]) {
         round!(16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
         round!(32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47);
         round!(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63);
-        for (x, y) in state.iter_mut().zip([a, b, c, d]) { *x = x.wrapping_add(y); }
+        a = a.wrapping_add(w);
+        b = b.wrapping_add(x);
+        c = c.wrapping_add(y);
+        d = d.wrapping_add(z);
     }
+    state[..4].copy_from_slice(&[a, b, c, d]);
 }
 
 #[inline(always)]
