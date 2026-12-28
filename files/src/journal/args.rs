@@ -1,5 +1,5 @@
 use super::*;
-use bare::regex::{Mode, Regex, Syn, Whole};
+use grep::Grep;
 
 #[derive(Default, PartialEq)]
 pub(super) enum Action { #[default] Show, Boots, Usage }
@@ -12,7 +12,7 @@ pub(super) enum Format { #[default] Short, Precise, Iso, IsoPrecise, Unix, Monot
 pub(super) struct Query {
     pub action: Action, pub format: Format, pub quiet: bool, pub utc: bool, pub no_host: bool,
     pub kernel: bool, pub boot: Boot, pub since: u64, pub until: u64,
-    pub lines: Option<usize>, pub oldest: bool, pub reverse: bool, pub grep: Option<Regex>,
+    pub lines: Option<usize>, pub oldest: bool, pub reverse: bool, pub grep: Option<Grep>,
     pub units: Vec<Vec<u8>>, pub user_units: Vec<Vec<u8>>, pub tags: Vec<&'static [u8]>,
     pub priority: Option<u8>, pub uid: u32,
     system: bool, user: bool, own: Vec<u8>,
@@ -113,14 +113,7 @@ impl Query {
         if q.kernel && !boot { q.boot = Boot::Current; }
         if q.user_only() { q.user_units.append(&mut q.units); }
         if let Some(p) = pattern {
-            if p.len() > 512 || !p.is_ascii() || p.iter().any(|c| b"{}[]".contains(c)) { return None; }
-            let body = p.strip_prefix(b"(?i)").unwrap_or(p);
-            if body.windows(2).any(|s| s == b"(?" || s == b"(*" || s[0] == b'\\' && s[1].is_ascii_alphanumeric()) { return None; }
-            let icase = !case.unwrap_or_else(|| p.iter().any(u8::is_ascii_uppercase));
-            let mode = Mode { utf8: false, coll: bare::locale::Coll::Code, icase };
-            let mut re = Regex::any(&[p], mode, Syn::Perl, Whole::No).ok()?;
-            if p.contains(&b'$') { re.last(); }
-            q.grep = Some(re);
+            q.grep = Some(Grep::new(p, case)?);
             q.reverse |= q.tail();
         }
         Some(q)

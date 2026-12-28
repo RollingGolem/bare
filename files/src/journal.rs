@@ -3,6 +3,7 @@ use bare::{cli, fs, num::digits, prelude::*, rt, sys, time};
 
 mod args;
 mod file;
+mod grep;
 mod output;
 mod select;
 use args::{Action, Query};

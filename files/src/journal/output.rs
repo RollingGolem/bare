@@ -194,10 +194,7 @@ impl Printer {
         let msg = field(0);
         if let Some(re) = &mut q.grep {
             let Some(m) = msg else { return Some(()); };
-            if m.len() + 8 > 64 << 10 { return None; }
-            let hit = re.find(m, 0).is_some();
-            if re.spent { return None; }
-            if !hit { return Some(()); }
+            if !re.matches(m)? { return Some(()); }
         }
         self.count += 1;
         let Some(msg) = msg else { return Some(()); };

@@ -1,5 +1,5 @@
 use super::*;
-use alloc::collections::{BTreeMap, BinaryHeap};
+use alloc::collections::BinaryHeap;
 use args::Boot;
 use core::cmp::Ordering;
 use file::{Chain, Journal};
@@ -120,7 +120,7 @@ impl PartialEq for Head { fn eq(&self, other: &Self) -> bool { self.cmp(other).i
 impl Eq for Head {}
 
 pub(super) struct Selection {
-    index: Vec<Index>, heads: BinaryHeap<Head>, ends: BTreeMap<u128, (u64, u64)>, back: bool,
+    index: Vec<Index>, heads: BinaryHeap<Head>, ends: Vec<Span>, back: bool,
 }
 impl Selection {
     pub fn new(j: &mut Journal, q: &Query) -> Option<Self> {
@@ -135,10 +135,10 @@ impl Selection {
                 Some(v.get(i)?.id)
             }
         };
-        let mut pick = Self { index: vec![], heads: BinaryHeap::new(), ends: BTreeMap::new(), back: q.reverse || q.tail() };
+        let mut pick = Self { index: vec![], heads: BinaryHeap::new(), ends: vec![], back: q.reverse || q.tail() };
         for f in &j.files {
-            let last = pick.ends.entry(f.boot()).or_default();
-            if f.mono() >= last.0 { *last = (f.mono(), f.last()); }
+            let last = span(&mut pick.ends, f.boot(), 0);
+            if f.mono() >= last.first { last.first = f.mono(); last.last = f.last(); }
         }
         for (file, f) in j.files.iter_mut().enumerate() {
             if f.last() == 0 || q.since > f.last() || q.until < f.first() { continue; }
@@ -155,7 +155,7 @@ impl Selection {
         if pos != 0 {
             if if self.back { pos > at } else { pos < at } { return None; }
             let entry = f.entry(pos)?;
-            let boot_end = self.ends.get(&entry.boot).map_or(0, |v| v.1);
+            let boot_end = self.ends.binary_search_by_key(&entry.boot, |b| b.id).map_or(0, |i| self.ends[i].last);
             self.heads.push(Head { file, entry, boot_end, seq_id: f.seq_id(), back: self.back });
         }
         Some(())
@@ -169,10 +169,18 @@ impl Selection {
     }
 }
 
-pub(super) struct Span { pub id: u128, pub first: u64, pub last: u64 }
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Span { pub first: u64, pub last: u64, pub id: u128 }
+fn span(v: &mut Vec<Span>, id: u128, first: u64) -> &mut Span {
+    let i = v.binary_search_by_key(&id, |b| b.id).unwrap_or_else(|i| {
+        v.insert(i, Span { id, first, last: 0 });
+        i
+    });
+    &mut v[i]
+}
 impl Journal {
     pub fn boots(&mut self) -> Option<Vec<Span>> {
-        let mut spans = BTreeMap::new();
+        let mut spans = vec![];
         for f in &mut self.files {
             let mut rows = f.entries()?;
             let mut start = 0;
@@ -182,14 +190,13 @@ impl Journal {
                 let e = f.entry(p)?;
                 let (first, end) = f.boot_span(e.boot)?;
                 if first.pos != p || spans.len() > 4096 { return None; }
-                let span = spans.entry(e.boot).or_insert(Span { id: e.boot, first: e.realtime, last: end.realtime });
+                let span = span(&mut spans, e.boot, e.realtime);
                 span.first = span.first.min(e.realtime);
                 span.last = span.last.max(end.realtime);
                 start = end.pos+1;
             }
         }
-        let mut out: Vec<_> = spans.into_values().collect();
-        out.sort_unstable_by_key(|b| b.first);
+        let out = BinaryHeap::from(spans).into_sorted_vec();
         if out.is_empty() || out.windows(2).any(|pair| pair[0].last >= pair[1].first) { return None; }
         Some(out)
     }
