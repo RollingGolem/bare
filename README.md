@@ -11,7 +11,7 @@ bin/bare --list coreutils
 bin/bare wc -l README.md
 ```
 
-The RPM routes 196 names through five static PIE executables. The runtime applies packed relative relocations and makes the RELRO pages read-only before dispatch. Code, data and non-executable stacks have separate permissions. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
+The RPM routes 196 names through five static PIE executables. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
 
 | Area | Implementations |
 |---|---|
@@ -29,95 +29,65 @@ The package replaces grep, ripgrep, sed and findutils. For other commands it kee
 
 Native coverage varies by command. For example, Git writes, TLS transfers and video codecs outside [ffmpeg's supported formats](ffmpeg) run the original. Set `BARE_ONLY=1` to turn ordinary handoffs into exit status 125. Git and Python use `BARE_GIT_ONLY=1` and `BARE_PY_ONLY=1`. A handoff adds startup time. The saved programs and the cache also take disk space.
 
+## Security
+
+The kernel randomizes the image on systems with ASLR. The [runtime](lib/src/rt.rs) applies packed relative relocations and makes RELRO read-only before dispatch. Failure stops the program. Code and data are separate, stacks are non-executable and the [Python JIT](py/src/jit.rs) changes fresh pages from writable to executable exactly once. The runtime also requests `mseal` to lock these permissions on kernels that support it.
+
+All crates deny or forbid unsafe code by default. Prefer checked Rust whenever it can match the speed. Each exception needs a reason, such as a Linux ABI, a CPU feature check or a measured speedup. Release builds omit panic locations to reduce relocations. These protections do not sandbox commands or their fallbacks.
+
+[Python](py#handoff) stages batch writes and preserves stdin until it commits to a single execution.
+
 ## Checking a build
 
 ```sh
 cargo test --offline -p bare --test hardening -p py --test handoff
 python3 tests/compare.py cut wc sort cp patch jq tar zstd
 ./build.sh -p bare --example bench
-N=31 target/release/examples/bench wc sort patch awk jq tar zstd
+N=61 target/release/examples/bench wc sort patch awk jq tar zstd
 ```
 
 The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Set `BASELINE` to a second build’s bin directory to compare builds with the same reference fixtures. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
 
 ## Speed and memory
 
-On Fedora 45 the five executables total 5.99 MB. The distribution programs total 45.71 MB excluding Python, shared libraries and aliases. Keeping originals for compatibility increases the installed size.
+On Fedora 45 the five executables total 6.24 MB. Distribution programs total 45.71 MB excluding Python, shared libraries and aliases. Retaining the originals increases the installed size.
 
-On a Ryzen 7 7800X3D, the installed commands had lower best and median elapsed times on all 261 [native workloads](lib/tests/commands.txt) over 31 alternating pairs. The median speedup was 2.57×. Parallel searches can use more CPU, and some workloads use more peak memory.
+The [261 native workloads](lib/tests/commands.txt) ran in 61 alternating pairs each on a Ryzen 7 7800X3D. Elapsed times include startup. The timing columns show the median of the per-workload changes. The first comparison holds the code constant except for the linker settings and static entry point. The second compares the complete build with [`8ae1610`](https://github.com/Skyway1111/bare/commit/8ae1610279fd7e412edaf2c45c8eabd8bd470d27).
 
-Outside that run, Fedora had faster best times for SHA-224 and SHA-256 on 16 MiB over 131 pairs pinned to one CPU. Two of six 16 MiB gzip archives took longer to extract with `tar -xOzf`. Beyond 8 MiB of selected data, tar can decompress twice to validate the archive before writing.
+| Change | Best elapsed | Median elapsed | Median for workloads ≥1 ms | Binary size |
+|---|---:|---:|---:|---:|
+| Static PIE, full RELRO and page protections | +21.6 µs (+6.3%) | +21.0 µs (+5.9%) | +1.0% | +8,752 B |
+| All changes | +25.2 µs (+7.1%) | +24.5 µs (+7.4%) | +1.9% | +247,264 B |
 
-Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`. The folder has 8,383 files, 972 MB.
+For the 105 workloads that took under 200 µs without hardening, the median cost was 20.3 µs (+21.1%).
 
-| | bare | original | | bare | original |
-|---|---|---|---|---|---|
-| `cat`, small file | **0.19** | 0.38 | | **0.4 MB** | 2.3 MB |
-| `cat -n`, 100 MB | **56** | 88 | | **0.9 MB** | 2.6 MB |
-| `head -n 1000000` | **29** | 67 | | **0.5 MB** | 2.4 MB |
-| `tail -n 1000000` | **33** | 62 | | **0.5 MB** | 2.4 MB |
-| `ls` | **0.19** | 0.57 | | **0.4 MB** | 3.0 MB |
-| `ls -l`, 10,000 files | **9.8** | 45 | | **4.0 MB** | 6.4 MB |
-| `du -s`, folder | **2.6** | 19 | | **1.1 MB** | 2.7 MB |
-| `du -sh`, 307,000 files | **41** | 510 | | **7.1 MB** | 7.7 MB |
-| `sed s///`, 100 MB | **83** | 237 | | **1.0 MB** | 3.0 MB |
-| `sed -E` with groups, 2 MB | **6.6** | 31 | | **1.0 MB** | 3.1 MB |
-| `find -name`, folder | **1.3** | 13 | | **0.5 MB** | 4.0 MB |
-| `find -type f -size`, folder | **2.4** | 20 | | **0.6 MB** | 3.9 MB |
-| `find -exec +`, folder | **1.7** | 14 | | **1.7 MB** | 3.9 MB |
-| `rg`, small file | **0.33** | 1.25 | | **0.8 MB** | 6.1 MB |
-| `rg`, 100 MB, regex | **8.3** | 59 | | **9.2 MB** | 112 MB |
-| `rg`, folder | **11** | 26 | | **3.6 MB** | 8.6 MB |
-| `rg`, folder, 113 MB of matches | **45** | 128 | | **27 MB** | 98 MB |
-| `rg --files`, folder | **1.7** | 5.9 | | **2.3 MB** | 7.3 MB |
+### Fedora comparison
 
-Where the kernel does all the work, as when `cat` copies a big file, they are level.
+Bare was faster on 256 of 261 workloads by both best and median elapsed time. Across all workloads the median speedup was 2.29× using best times and 2.20× using medians. The median reduction in peak RSS was 1,680 KiB.
 
-## grep
+Fedora had faster medians for MD5, SHA-384, SHA-512 and Zstandard compression. SHA-1 had a faster best time on Fedora. In 131 pairs pinned to one CPU, bare's median was 2.2% slower for SHA-384, 2.4% slower for SHA-512 and 4.9% slower for Zstandard compression. MD5 and SHA-1 had slightly faster medians in that run.
 
-Median milliseconds on a busy Ryzen 7 7800X3D. The folder has 8,372 files, 819 MB.
+For `tar -xOzf`, more than 8 MiB of selected data can require a second decompression pass to validate the archive before writing.
 
-| | bare | GNU 3.12 | ripgrep 15.2 | bgrep 0.1.9 |
-|---|---|---|---|---|
-| 1 line piped | **0.21** | 0.56 | 1.29 | 0.85 |
-| 2 MB, regex | **1.03** | 2.13 | 2.42 | 3.20 |
-| 160 MB, rare word | **3.7** | 39 | 14 | 6.2 |
-| 160 MB, `-ci` | **5.5** | 140 | 85 | 10 |
-| 160 MB, regex | **4.7** | 93 | 57 | 33 |
-| Folder, literal | **6.9** | 147 | 12 | 8.7 |
-| Folder, regex | **7.0** | 174 | 13 | 10 |
-| Folder, `-li` | **7.1** | 248 | 13 | 8.9 |
-| Folder, 168,000 matches | **12** | 224 | 29 | 14 |
-| Peak memory, 1 line | **0.5 MB** | 2.7 MB | 6.1 MB | 6.1 MB |
+Selected median elapsed times in milliseconds and median peak RSS in MiB.
 
-ripgrep and bgrep print a folder's results in a different order each time. Ours, like GNU's, never changes.
+| Workload | bare ms | Fedora ms | bare MiB | Fedora MiB |
+|---|---:|---:|---:|---:|
+| wc -l, 8 KiB | 0.127 | 0.288 | 1.1 | 2.8 |
+| grep -Ec, 16 MiB | 1.30 | 8.93 | 3.1 | 3.1 |
+| rg -c, 16 MiB | 1.40 | 10.93 | 2.0 | 21.8 |
+| awk, 32,768 lines | 1.35 | 6.24 | 1.6 | 4.8 |
+| jq, 32,768 records | 9.26 | 25.66 | 1.3 | 4.1 |
+| tar -xOzf, 2.18 MB output | 1.67 | 2.38 | 3.3 | 3.5 |
+| pdftotext -layout, 50 pages | 2.14 | 19.84 | 2.2 | 20.1 |
+| sha512sum, 16 MiB | 15.91 | 15.62 | 1.1 | 3.8 |
+| zstd -qc, 2.18 MB input | 3.24 | 3.21 | 3.8 | 5.6 |
+| zstd -dc, 2.18 MB output | 1.42 | 1.70 | 3.2 | 4.8 |
 
-## git
-
-Median milliseconds and peak memory in a repository with 3,400 commits. See [history benchmarks](git#history) for packed repositories with and without a commit graph.
-
-| | bare | git 2.98 | bgit 0.4.0 | | bare | git | bgit |
-|---|---|---|---|---|---|---|---|
-| `rev-parse HEAD` | **0.37** | 0.82 | 1.56 | | **0.9 MB** | 5.1 MB | 10 MB |
-| `status --short` | **0.92** | 2.02 | 2.57 | | **1.5 MB** | 6.6 MB | 13 MB |
-| `log --oneline -5` | **0.49** | 1.16 | 2.69 | | **1.4 MB** | 6.3 MB | 15 MB |
-| `diff --stat` | **0.60** | 1.09 | 2.52 | | **1.1 MB** | 5.3 MB | 14 MB |
-| `show --stat HEAD` | **8.9** | 32 | 29 | | **10 MB** | 12 MB | 22 MB |
-| `diff HEAD~20` | **12** | 36 | 28 | | 18 MB | **12 MB** | 31 MB |
-
-## python3
-
-Processor time in ms and peak memory. More: [py](py).
-
-| | bare | Python 3.15 | PyPy 8 |
-|---|---|---|---|
-| Edit a file | **0.4**, 1 MB | 8.3, 11 MB | 21, 63 MB |
-| Count 4.8 million words | **258**, 32 MB | 528, 316 MB | 632, 416 MB |
-| JSON log and regex | 242, 2 MB | 369, 12 MB | **232**, 74 MB |
-| Whole numbers in a loop | **31**, 1 MB | 2,118, 10 MB | 47, 60 MB |
-| Matrix | **18**, 2 MB | 220, 14 MB | 24, 62 MB |
-| Small objects | 42, 1 MB | 201, 10 MB | **13**, 60 MB |
+See the [Python benchmarks](py#times), [Git history workloads](git#history) and [large-file benchmark](tests/bench.py) for other inputs.
 
 ## Compatibility checks
 
-`tests/compare.py` checks output, diagnostics, exit status and file changes. It also generates random cases. Replayed calls cover about 29,900 uses of grep, 20,200 of sed, 15,200 of rg, 800 of find, 1,300 of du and 37,000 of cat, head, tail and ls. Differences include live data, help text, some rejected patterns and binary input. When no controlling terminal exists, `xargs -o` reports the terminal error and returns 125 without GNU's extra assertion failure.
+`tests/compare.py` checks output, diagnostics, exit status and file changes. It also generates random cases. The fixed suite matched 2,841 of 2,842 comparisons. Without a controlling terminal, `xargs -o` reports the error and returns 125. GNU also prints an assertion failure.
+
+Replayed calls cover about 29,900 uses of grep, 20,200 of sed, 15,200 of rg, 800 of find, 1,300 of du and 37,000 of cat, head, tail and ls. Differences include live data, help text, some rejected patterns and binary input.

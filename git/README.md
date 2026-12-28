@@ -14,6 +14,7 @@ On 80,000 generated commits in one pack, `rev-list --count HEAD` took 3.9 ms wit
 
 ## Limits
 
+- Large packs and indexes are mapped read-only. Git replaces them by rename. Truncating a mapped file in place can cause `SIGBUS`.
 - Damaged chunk directories and malformed index tree caches go to the original. Multi-pack indexes supply object counts for abbreviations. Object reads use the individual pack indexes, so damage confined to multi-pack offsets can go unnoticed.
 - Plain `log --oneline` buffers its output until the walk succeeds so a late error can still go to the original.
 - `status` never writes a refreshed index. After many files were touched but not changed, it hands over, and the original does.

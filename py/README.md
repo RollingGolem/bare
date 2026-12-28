@@ -1,58 +1,66 @@
 # python3
 
-Python 3.15 for scripts, on `lib` alone, with its own JIT. What it knows it runs itself; everything else runs in the original (`/usr/libexec/bare/python3`, a link to `python3.15`), which stays installed.
+A Python 3.15 interpreter and JIT in Rust, built on [bare](../lib). Unsupported scripts run in CPython through `/usr/libexec/bare/python3`.
 
-The VM stages batch input, stdout and file writes until it finishes. A handoff discards pending bytes and execs CPython with the original stdin. Once the first effect is committed, even an I/O failure or panic cannot restart the script. Writes to multiple files can still fail partway through.
+## Handoff
 
-Live streams, sleeps, explicit flushes, privileged execution and unsupported operations go to CPython. Limits are 64 MiB of stdin or pending files and 128 KiB of stdout.
+The VM reads batch input without advancing a regular file or draining a closed pipe. It stages stdout and regular-file writes in memory. On handoff it discards the buffers and starts CPython with the input intact. Live streams, explicit flushes, sleeps, subprocesses, sockets and privileged execution go to CPython. The limits are 64 MiB each for stdin and pending files, 1,024 destinations and 128 KiB for stdout.
+
+At exit the VM disables handoff, consumes the input once, publishes the files and flushes stdout. A failure here can leave partial output across destinations. The script never restarts after this point. Reads can still update access times or trigger filesystem notifications. Killing the process before publication discards pending output.
+
+## Implementation
 
 | File | Role |
 |---|---|
-| `parse.rs`, `code.rs` | Text to tree, tree to code for a machine with registers. `enumerate`, `zip`, `range` and a few written-out pairs need no objects in loops |
-| `vm.rs`, `iter.rs`, `builtin.rs` | Runs the code, and notes which kinds of values come by |
-| `jit.rs`, `asm.rs` | Machine code for loops after 60 rounds and functions after 40 calls, for the kinds seen so far. If another kind comes by, the interpreter goes on from that instruction |
-| `val.rs`, `big.rs`, `math.rs` | Values of 16 bytes, with text up to 14 bytes inside. Lists of only ints, floats or bools keep them without tags. Whole numbers of any size, and powers and logarithms rounded as glibc does |
-| `err.rs`, `tell.py` | Exceptions. Of one that nobody catches, the original's own `traceback` writes the report, from what we know of it |
+| `parse.rs`, `code.rs` | Parser and register bytecode compiler. Some `enumerate`, `zip` and `range` loops skip temporary objects |
+| `vm.rs`, `iter.rs`, `builtin.rs` | Interpreter, iterators, builtins and type profiling |
+| `jit.rs`, `asm.rs` | Compiles loops after 60 iterations and functions after 40 calls. On a type change, the interpreter resumes at the affected instruction |
+| `val.rs`, `big.rs`, `math.rs` | 16-byte values, short strings, typed lists, arbitrary-precision integers and [shared math routines](../lib/src/math.rs) |
+| `err.rs`, `tell.py` | Exception handling. An isolated CPython helper can format a traceback from data without running the script |
 | `out.rs` | Staged output and the point where handoff becomes impossible |
-| `text.rs`, `json.rs`, `re.rs`, `files.rs` | What scripts use most |
+| `text.rs`, `json.rs`, `re.rs`, `files.rs` | Text, JSON, regular expressions and file operations |
 
-With `BARE_PY_ONLY=1` it says why it would leave a script to the original, and exits with 125.
+Set `BARE_PY_ONLY=1` to report the reason for handoff and exit with status 125.
 
-After building, `cargo test --offline -p py --test handoff` checks that a handoff leaves files and input untouched. `compare.py FILE` runs a JSON list of scripts with both, in a sandbox. `fuzz.py [N] [SEED]` makes programs whose variables change kind in hot loops, with exceptions.
+After building, `cargo test --offline -p py --test handoff` checks file metadata, pipe and socket input, and a failed stdout flush after an append. `compare.py FILE` runs a JSON list of scripts with both, in a sandbox. `fuzz.py [N] [SEED]` makes programs whose variables change kind in hot loops, with exceptions.
 
 ## Times
 
-Processor time in ms and peak memory, against Python 3.15.3 with and without its own JIT, and PyPy 8.
+On a Ryzen 7 7800X3D, 27 native scripts ran on one CPU with the order rotated across builds. Each had 13 runs per build, or 79 for the empty script, file edit and short JSON report. With handoffs disabled, bare beat CPython 3.15.3 on all 27 scripts. The median speedup was 4.58× using median elapsed times and 4.48× using best times.
 
-| | bare | Python | its JIT | PyPy |
-|---|---|---|---|---|
-| Nothing | **0.2**, 1 MB | 6.3, 10 MB | 6.5, 10 MB | 11, 56 MB |
-| Edit a file | **0.4**, 1 MB | 8.3, 11 MB | 8.6, 11 MB | 21, 63 MB |
-| Count 4.8 million words | **258**, 32 MB | 528, 316 MB | 472, 317 MB | 632, 416 MB |
-| JSON log and regex | 242, 2 MB | 369, 12 MB | 371, 13 MB | **232**, 74 MB |
-| Lines of a file | 278, 1 MB | 386, 10 MB | 319, 11 MB | **184**, 62 MB |
-| Fractions in a loop | **26**, 1 MB | 445, 10 MB | 196, 11 MB | 34, 60 MB |
-| Whole numbers (Collatz) | **31**, 1 MB | 2,118, 10 MB | 1,613, 11 MB | 47, 60 MB |
-| Sieve | **11**, 5 MB | 440, 48 MB | 388, 49 MB | 43, 98 MB |
-| Recursion | **21**, 1 MB | 162, 10 MB | 121, 11 MB | 26, 61 MB |
-| Matrix | **18**, 2 MB | 220, 14 MB | 114, 15 MB | 24, 62 MB |
-| Flood fill | **57**, 81 MB | 500, 125 MB | 318, 125 MB | 115, 144 MB |
-| Small objects | 42, 1 MB | 201, 10 MB | 153, 11 MB | **13**, 60 MB |
-| Closures | 55, 1 MB | 148, 10 MB | 136, 11 MB | **15**, 61 MB |
-| Generators | 57, 1 MB | 132, 10 MB | 118, 11 MB | **54**, 61 MB |
-| Sort by key | **172**, 73 MB | 344, 144 MB | 333, 144 MB | 557, 177 MB |
+Static PIE and full RELRO added 1.1% to median elapsed time. All changes together added 4.9% against the [prior build](../README.md#speed-and-memory). Individual changes ranged from 43% faster for sorting by key to 32% slower for longest common subsequence.
 
-Against Python alone: powers and logarithms 29 ms to its 145, whole numbers of up to 14,000 bits 38 to 66, and 350,000 exceptions about level.
+Selected median CPU times in milliseconds and median peak RSS in MiB.
 
-Leaving out every check of a value's kind, size or place changes times by 0 to 20%, so type hints would have nothing to give.
+| Script | bare ms | CPython ms | bare MiB | CPython MiB |
+|---|---:|---:|---:|---:|
+| Empty script | 0.116 | 5.97 | 1.6 | 10.3 |
+| Edit a 70 kB file | 0.325 | 7.73 | 2.1 | 11.4 |
+| Count 4.8 million words | 208.89 | 525.12 | 32.8 | 345.5 |
+| JSON log and regex | 311.12 | 385.42 | 3.1 | 12.5 |
+| Read and split lines | 264.58 | 334.56 | 2.1 | 10.7 |
+| Floating-point loop | 25.76 | 459.87 | 2.0 | 10.6 |
+| Collatz loop | 24.13 | 1981.33 | 1.9 | 10.4 |
+| Sieve | 11.06 | 443.33 | 6.6 | 48.4 |
+| Recursion | 20.09 | 175.00 | 2.0 | 10.3 |
+| Matrix | 18.89 | 222.69 | 3.1 | 14.2 |
+| Flood fill | 61.71 | 530.43 | 82.5 | 125.7 |
+| Small objects | 44.95 | 210.36 | 2.0 | 10.4 |
+| Closures | 41.89 | 150.63 | 2.1 | 10.4 |
+| Generators | 68.45 | 143.60 | 2.0 | 10.3 |
+| Sort by key | 114.24 | 364.57 | 72.4 | 144.3 |
+| Powers and logarithms | 27.60 | 122.43 | 2.0 | 10.7 |
+| Large integers | 28.30 | 43.32 | 2.3 | 10.8 |
+| Caught exceptions | 102.01 | 133.55 | 2.1 | 10.4 |
+| Longest common subsequence | 22.95 | 67.20 | 2.0 | 10.3 |
+| Group by integer key | 23.45 | 119.20 | 12.6 | 32.2 |
 
-## The same results
+## Compatibility
 
-The comparison covers stdout, stderr, status and file contents for 10,440 agent scripts. Time, random numbers, live inputs and interpreter paths can differ. About 430 mistakes are reported word for word, 3,400 random patterns of `re` match alike, and of 13,000 broken scripts it accepted none.
+With handoff enabled, 10,434 of 10,440 recorded scripts matched CPython on stdout, stderr, status and file contents in isolated runs. Six stdout differences involved time, randomness or the interpreter path. Of 2,400 generated programs, 2,393 matched natively and seven handed off.
 
-## What differs
+## Limits
 
-- Batch writes become visible at exit. Killing the process earlier discards staged output.
 - `import` of most modules, `sin` and the like, special methods, `async` and `match` belong to the original.
-- Objects that refer to each other in a circle are never freed.
-- Where iterating over a set of numbers shows its order, the original starts over.
+- Reference cycles stay allocated until exit.
+- Iteration that exposes the order of a numeric set goes to CPython.

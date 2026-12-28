@@ -4,7 +4,7 @@ The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 
 | File | Role |
 |---|---|
-| `rt.rs` | Program entry, system calls, memory and byte-search primitives |
+| `rt.rs`, `simd.rs` | Static PIE entry, memory primitives, checked vector transfers and byte searches |
 | `heap.rs` | Per-thread allocator and shared free lists |
 | `thread.rs`, `crew.rs` | Threads, futexes, locks and ordered parallel work |
 | `cli.rs`, `quote.rs` | Options, diagnostics, GNU quoting and handoff to an original executable |
@@ -16,7 +16,7 @@ The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 | `locale.rs`, `tables.rs`, `locale.bin` | Character classes, case and sort order of glibc's C and UTF-8 locales |
 | `unicode.rs`, `unicode.bin` | Unicode's properties, for `\p{...}` |
 | `pattern.rs` | Shell patterns and pathname expansion |
-| `num.rs`, `decimal.rs` | Number formatting, parsing and arbitrary-precision decimal arithmetic |
+| `num.rs`, `decimal.rs`, `math.rs` | Numeric parsing, formatting, decimal arithmetic, powers and logarithms |
 | `time.rs`, `date.rs` | Time zones and dates, including GNU `date -d` syntax |
 | `net.rs`, `ids.rs` | Host names, connections, users and groups |
 | `term.rs` | Compiled terminfo entries |
