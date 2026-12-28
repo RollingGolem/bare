@@ -100,6 +100,7 @@ static TOOLS: &[Tool] = &[
     ("od", "coreutils", files::streams::main),
     ("paste", "coreutils", files::paste::main),
     ("pathchk", "coreutils", files::names::main),
+    ("pdftotext", "poppler-utils", pdf::main),
     ("pgrep", "procps-ng", files::procs::main),
     ("pidof", "procps-ng", files::procs::main),
     ("pidwait", "procps-ng", files::procs::main),

@@ -140,9 +140,13 @@ fn run(args: &[&'static [u8]]) -> Option<i32> {
         let stdout = sys::do_fstat(1)?;
         if flags < 0 || flags & 3 == 0 || flags & 0o44000 != 0 || fs::id(&stdout) == fs::id(&st) { return None; }
         match fs::kind(&stdout) {
-            sys::S_IFREG if local(1) && limit[0] == u64::MAX => (),
-            sys::S_IFIFO => (),
-            0o020000 if stdout.rdev == 0x103 || unsafe { sys::isatty(1) } != 0 => (),
+            sys::S_IFREG if local(1) => {
+                let at = if flags & sys::O_APPEND != 0 { stdout.size } else { unsafe { sys::lseek(1, 0, 1) } };
+                if at < 0 { return None; }
+                limit[0] = limit[0].checked_sub(at as u64)?;
+            }
+            sys::S_IFIFO => limit[0] = u64::MAX,
+            0o020000 if stdout.rdev == 0x103 || unsafe { sys::isatty(1) } != 0 => limit[0] = u64::MAX,
             _ => return None,
         }
         None
@@ -159,8 +163,8 @@ fn run(args: &[&'static [u8]]) -> Option<i32> {
     let out = extract(&bytes, &opt)?;
     let now = file.stat().ok()?;
     if (now.size, now.ctime, now.ctimensec) != (st.size, st.ctime, st.ctimensec) { return None; }
-    let Some(dir) = dir else { cli::write(&out); return Some(0); };
     if out.len() as u64 > limit[0] { return None; }
+    let Some(dir) = dir else { cli::write(&out); return Some(0); };
     // O_TMPFILE and linkat publish the entire result at once and cannot replace another file.
     let fd = fs::open(dir.0, b".", 0o20200000 | sys::O_WRONLY, 0o666).ok()?;
     sys::write_all(fd.0, &out).ok()?;

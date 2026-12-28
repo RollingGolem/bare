@@ -21,6 +21,7 @@ git = { path = "../git" }
 image = { path = "../image" }
 jq = { path = "../jq" }
 media = { path = "../media" }
+pdf = { path = "../pdf" }
 py = { path = "../py" }
 sqlite = { path = "../sqlite" }
 tar = { path = "../tar" }

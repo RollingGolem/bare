@@ -44,13 +44,16 @@ dirname src/lib.rs
 du -s text
 echo word
 env -i A=1 B=2 /bin/sh -c :
+egrep -c ^warn: text
 expand tabs
 expr 123 + 456
 false
 ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 sound.wav
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of json test.png
+fgrep -c warn: text
 file text text.gz text.zip
 file -bi records
+find . -name *.png
 findmnt -nro FSTYPE -T text
 flock -n work/lock /bin/sh -c :
 fmt -w72 text
@@ -58,6 +61,8 @@ fold -w40 text
 free -m
 fuser -s text
 gawk {print(NR,$2)} text
+grep -c ^warn: text
+grep -Ec file-0[0-9]+[.]rs big
 groups
 gtar -cf - text
 gunzip -c text.gz
@@ -107,6 +112,8 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,no
 od -Ax -tx1 small
 paste text other
 pathchk -p src/lib.rs
+pdftotext -layout report.pdf -
+pdftotext -raw -f 2 -l 4 report.pdf -
 pgrep -x bash
 pidof -s bash
 pidwait -p 2147483647
@@ -126,6 +133,8 @@ readelf -dW /usr/lib64/libz.so.1
 readlink link
 realpath link
 rev utf8
+rg -c ^warn: text
+rg -c file-0[0-9]+[.]rs big
 rm work/f
 rmdir work/dir
 rpm2archive -nfcpio core.rpm
@@ -133,6 +142,7 @@ rpm2cpio core.rpm
 rsync -ai text work/copy
 rsync -anic text other
 sdiff -s text other
+sed s/^warn:/error:/ text
 seq 1000000
 setsid -w /bin/sh -c :
 sha1sum big
@@ -207,6 +217,7 @@ which sh
 which -a --read-alias --read-functions ll build <aliases
 who
 whoami
+xargs -n3 /bin/echo <names
 xxd -l 4096 text
 xxd -p text
 yes

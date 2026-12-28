@@ -25,6 +25,7 @@ dependencies = [
  "image",
  "jq",
  "media",
+ "pdf",
  "py",
  "sed",
  "sqlite",
@@ -115,6 +116,14 @@ dependencies = [
 
 [[package]]
 name = "media"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "zip",
+]
+
+[[package]]
+name = "pdf"
 version = "0.7.0"
 dependencies = [
  "bare",

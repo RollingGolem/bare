@@ -54,6 +54,35 @@ fn archives(mut text: &[u8]) {
     let end = [b"PK\x05\x06\0\0\0\0\x01\0\x01\0".as_slice(), &(central.len() as u32).to_le_bytes(), &(local.len() as u32).to_le_bytes(), b"\0\0"].concat();
     write("text.zip", &[local, central, end].concat());
 }
+fn report(pages: usize) {
+    let mut file = b"%PDF-1.4\n%\xff\xff\xff\xff\n".to_vec();
+    let mut rows = String::from("0000000000 65535 f \n");
+    let mut id = 0;
+    let mut object = |body: &[u8]| {
+        rows.push_str(&format!("{:010} 00000 n \n", file.len()));
+        id += 1;
+        file.extend(format!("{id} 0 obj\n").as_bytes());
+        file.extend(body);
+        file.extend(b"\nendobj\n");
+    };
+    object(b"<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 4 + 2*i)).collect();
+    object(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>").as_bytes());
+    object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    for i in 1..=pages {
+        object(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 3+2*i).as_bytes());
+        let mut text = String::from("BT /F1 11 Tf 46 736 Td 13 TL ");
+        for j in 1..=52 { text.push_str(&format!("(Page {i} line {j} - The quick brown fox jumps over the lazy dog.) Tj T* ")); }
+        text.push_str("ET");
+        let mut compressed = vec![0x78, 0x9c];
+        zip::Encoder::default().deflate(&mut text.as_bytes(), 6, &mut |b| { compressed.extend(b); Some(()) }).unwrap();
+        compressed.extend(zip::adler32(1, text.as_bytes()).to_be_bytes());
+        object(&[format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len()).as_bytes(), &compressed, b"\nendstream"].concat());
+    }
+    let count = id + 1;
+    file.extend(format!("xref\n0 {count}\n{rows}trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", file.len()).as_bytes());
+    write("report.pdf", &file);
+}
 // Generate in a child so its pages never set a lower bound for measured RSS.
 fn fixtures() {
     let pid = unsafe { sys::fork() };
@@ -75,6 +104,7 @@ fn fixtures() {
         }
         write("text", text.as_bytes());
         archives(text.as_bytes());
+        report(50);
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
@@ -255,12 +285,13 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         if tool == "sqlite3" && !sqlite_ready {
             let query = "CREATE TABLE events(id INTEGER PRIMARY KEY, path TEXT, level INTEGER);
                 WITH RECURSIVE row(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM row WHERE i<8192)
-                INSERT INTO events SELECT i, 'src/file-' || i, i%10 FROM row;";
+                INSERT INTO events SELECT i, 'src/file-' || i, i%10 FROM row;
+                CREATE INDEX paths ON events(path COLLATE NOCASE);";
             assert_eq!(run(&paths[1], &["sqlite3", "test.db", query], &original_env, 1).0, 0);
             sqlite_ready = true;
         }
-        // These originals launch gzip via PATH.
-        let scripts = matches!(tool, "gunzip" | "zcat" | "tar");
+        // These originals launch a second utility via PATH.
+        let scripts = matches!(tool, "gunzip" | "zcat" | "tar" | "egrep" | "fgrep");
         let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
         let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "w" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
