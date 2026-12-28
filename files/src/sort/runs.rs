@@ -51,10 +51,9 @@ impl<'a> Output<'a> {
 fn filter(program: Arg, fd: i32, decompress: bool) -> Result<(i32, i32), i32> {
     let mut pipe = [-1; 2];
     if sys::pipe2(&mut pipe, sys::O_CLOEXEC) < 0 { return Err(sys::errno()); }
-    let cmd = sys::cstr(program);
-    let argv = [cmd.as_ptr(), if decompress { b"-d\0".as_ptr() } else { core::ptr::null() }, core::ptr::null()];
+    let args = core::iter::once(program).chain(decompress.then_some(b"-d\0".as_slice()));
     let io = if decompress { [fd, pipe[1]] } else { [pipe[0], fd] };
-    let pid = proc::start(&argv, rt::envp(), -1, io);
+    let pid = proc::start(args, None, -1, io);
     close(pipe[decompress as usize]);
     let ours = pipe[!decompress as usize];
     if pid.is_err() { close(ours); }

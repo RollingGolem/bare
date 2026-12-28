@@ -143,10 +143,9 @@ impl Runner {
     fn finish(&mut self, st: i32) -> ! { while self.running.iter().any(|r| r.is_some()) { let (pid, _) = proc::wait(-1); if pid < 0 { break; } for r in &mut self.running { if *r == Some(pid) { *r = None; } } } cli::exit(st) }
     fn run(&mut self) {
         self.any = true;
-        let argv = self.batch.argv();
         if self.show || self.ask {
             let mut t = vec![];
-            for (i, a) in argv[..argv.len() - 1].iter().enumerate() { if i > 0 { t.push(b' '); } quote(&unsafe { sys::from_c(*a) }, Style::ShellEscape, &mut t); }
+            for (i, a) in self.batch.args().enumerate() { if i > 0 { t.push(b' '); } quote(&a[..a.len() - 1], Style::ShellEscape, &mut t); }
             t.extend_from_slice(if self.ask { b"?..." } else { b"\n" });
             if self.ask {
                 let fd = sys::open(b"/dev/tty\0", sys::O_CLOEXEC, 0);
@@ -160,26 +159,22 @@ impl Runner {
         }
         while self.max > 0 && self.running.iter().filter(|r| r.is_some()).count() >= self.max { self.wait(); }
         let k = self.running.iter().position(|r| r.is_none()).unwrap_or_else(|| { self.running.push(None); self.running.len() - 1 });
-        let mut env: Vec<*const u8> = vec![];
-        let var;
-        let envp = if let Some(s) = &self.slot {
-            var = [s, &b"="[..], k.to_string().as_bytes(), b"\0"].concat();
-            env.extend(self.env.iter().map(|e| e.as_ptr()));
-            env.push(var.as_ptr());
-            env.push(core::ptr::null());
-            env.as_ptr()
-        } else { rt::envp() };
+        let env = self.slot.as_ref().map(|s| {
+            self.env.push([s, &b"="[..], k.to_string().as_bytes(), b"\0"].concat());
+            self.env.as_slice()
+        });
         let input = if self.tty {
             let fd = sys::open(b"/dev/tty\0", sys::O_CLOEXEC, 0);
             // GNU's child aborts before exec. Preserve the exit status without crashing.
             if fd < 0 { let e = sys::strerr(sys::errno()); self.quit(125, &[&named(b"/dev/tty"), b": ", &e]); }
             fd
         } else { self.input };
-        let r = proc::start(&argv, envp, -1, [input, -1]);
+        let r = proc::start(self.batch.args(), env, -1, [input, -1]);
+        if self.slot.is_some() { self.env.pop(); }
         if self.tty { sys::close(input); }
         match r {
             Ok(pid) => self.running[k] = Some(pid),
-            Err(e) => { let n = unsafe { sys::from_c(argv[0]) }; self.quit(if e == 2 { 127 } else { 126 }, &[b"failed to run command ", &named(&n), b": ", &sys::strerr(e)]) }
+            Err(e) => { let n = self.batch.fixed[0].strip_suffix(&[0]).unwrap(); self.quit(if e == 2 { 127 } else { 126 }, &[b"failed to run command ", &named(n), b": ", &sys::strerr(e)]) }
         }
         self.batch.clear();
         if self.max == 1 { self.wait(); }

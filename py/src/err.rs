@@ -1,8 +1,7 @@
 // Exceptions: their kinds, raising and catching them, and telling of one that nobody caught.
 use crate::prelude::*;
 use crate::{code::{Code, Op, O}, g, out, over, text, val::*, vm};
-use bare::{rt, sys};
-use core::ptr;
+use bare::sys;
 
 /// The exception and traceback live in the VM. Rust propagates just this tag.
 #[must_use]
@@ -135,8 +134,8 @@ fn alone(e: V) -> ! {
         sys::lseek(fd, 0, 0) != 0 { over("no traceback buffer") }
     out::commit();
     if sys::dup2(fd, 0) != 0 { bare::cli::die(1, &[b"cannot deliver traceback"]); }
-    let a = [b"python3\0".as_ptr(), b"-ISc\0".as_ptr(), concat!(include_str!("tell.py"), "\0").as_ptr(), ptr::null()];
-    for f in crate::ORIGINALS { unsafe { sys::execve(f.as_ptr(), a.as_ptr(), rt::envp()); } }
+    let a = [b"python3\0".as_slice(), b"-ISc\0", concat!(include_str!("tell.py"), "\0").as_bytes()];
+    for f in crate::ORIGINALS { bare::proc::exec(f, &a); }
     bare::cli::die(1, &[b"cannot start traceback formatter"])
 }
 /// All that's to be told of an exception: its kind, text, way, and what led to it.

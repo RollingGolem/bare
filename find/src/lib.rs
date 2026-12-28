@@ -1,5 +1,6 @@
 // find and xargs: GNU findutils' options and output.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 mod parse;

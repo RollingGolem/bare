@@ -1,7 +1,7 @@
 // Goes through the files. Folders are searched by several threads, but everything comes out in the order of a plain walk.
 use crate::{ignore::{Level, Rules}, show::Stats, search::{put_name, put_number, put_sep, Bin, Found, List, Opts, Searcher, Source}};
 use alloc::sync::Arc;
-use bare::{cli, crew::{self, Crew, Job}, prelude::*, proc, rt, sys, thread::Lock};
+use bare::{cli, crew::{self, Crew, Job}, prelude::*, proc, sys, thread::Lock};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
 const CWD: i32 = -100;
@@ -104,14 +104,13 @@ impl Walk {
         else if let crate::show::Encoding::Other(e) = g.encoding { (["iconv", "-c", "-f", e, "-t", "UTF-8"].iter().map(|a| sys::cstr(a.as_bytes())).collect(), true) }
         else { return Ok(None) };
         let input = if name == b"-\0" { sys::dup_high(0) } else if read { let fd = sys::open_at(dir, name, sys::O_CLOEXEC, 0); if fd < 0 { self.fail(w, path, &self.why(-fd)); return Err(()); } fd } else { -1 };
-        let argv: Vec<*const u8> = args.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
         let mut p = [0i32; 2];
         if sys::pipe2(&mut p, sys::O_CLOEXEC) < 0 {
             self.fail(w, path, &self.why(sys::errno()));
             if input >= 0 { sys::close(input); }
             return Err(());
         }
-        let r = proc::start(&argv, rt::envp(), -1, [input, p[1]]);
+        let r = proc::start(args.iter().map(Vec::as_slice), None, -1, [input, p[1]]);
         sys::close(p[1]); if input >= 0 { sys::close(input); }
         match r {
             Ok(pid) => Ok(Some((p[0], pid))),

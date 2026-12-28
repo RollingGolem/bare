@@ -42,42 +42,86 @@ pub fn send_pidfd(fd: &Fd, sig: i32, value: Option<i32>) -> Io<()> {
     fs::check(unsafe { rt::call(424, fd.0 as usize, sig as usize, ptr, 0, 0, 0) }).map(|_| ())
 }
 
-struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
-/// Runs in our memory until the program starts, while we wait.
-extern "C" fn child(s: *mut c_void) -> i32 {
-    let s = unsafe { &mut *(s as *mut Start) };
-    unsafe {
-        if s.dir >= 0 { rt::call(81, s.dir as usize, 0, 0, 0, 0, 0); } // fchdir
-        for k in 0..2 { if s.io[k] >= 0 && s.io[k] != k as i32 { sys::dup2(s.io[k], k as i32); } }
-        let mut why = 2;
-        for p in s.paths {
-            let e = -rt::call(59, p.as_ptr() as usize, s.argv.as_ptr() as usize, s.envp as usize, 0, 0, 0) as i32; // execve
-            if e == sys::ENOEXEC {
-                // A script without #! is the shell's.
-                let mut a = Vec::with_capacity(s.argv.len() + 1);
-                a.push(b"/bin/sh\0".as_ptr());
-                a.push(p.as_ptr());
-                a.extend_from_slice(&s.argv[1..]);
-                rt::call(59, a[0] as usize, a.as_ptr() as usize, s.envp as usize, 0, 0, 0);
-            }
-            if !matches!(e, 2 | 20) { why = e; if e != 13 { break; } } // ENOENT, ENOTDIR, EACCES
+/// Keep borrowed and copied strings live for the complete execve call.
+struct Words<'a> {
+    ptrs: Vec<*const u8>,
+    copies: Vec<Vec<u8>>,
+    borrowed: core::marker::PhantomData<&'a [u8]>,
+}
+impl<'a> Words<'a> {
+    fn new(words: impl Iterator<Item = &'a [u8]>) -> Self {
+        let mut v = Self { ptrs: Vec::with_capacity(words.size_hint().0 + 1), copies: vec![], borrowed: core::marker::PhantomData };
+        for w in words {
+            let p = if w.last() == Some(&0) { w.as_ptr() } else {
+                let b = sys::cstr(w);
+                let p = b.as_ptr();
+                v.copies.push(b);
+                p
+            };
+            v.ptrs.push(p);
         }
-        s.error = why;
-        sys::_exit(127)
+        v.ptrs.push(null());
+        v
     }
 }
-/// Starts a program, looked for in PATH, in the folder `dir` and with standard input and output `io`, all unless negative. Its process, or the error.
-/// `argv` are C strings and a null.
-pub fn start(argv: &[*const u8], envp: *const *const u8, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
-    let name = unsafe { sys::from_c(argv[0]) };
-    let paths: Vec<Vec<u8>> = if name.contains(&b'/') { vec![sys::cstr(&name)] } else if name.is_empty() { vec![] } else { rt::getenv(b"PATH").unwrap_or(b"/usr/local/bin:/bin:/usr/bin").split(|c| *c == b':').map(|d| [d, if d.is_empty() { b"" } else { b"/" }, &name, b"\0"].concat()).collect() };
-    let mut s = Start { paths: &paths, argv, envp, dir, io, error: 0 };
-    let mut stack: Vec<u128> = Vec::with_capacity(4096 + argv.len() / 8);
-    let top = unsafe { stack.as_mut_ptr().add(stack.capacity()) };
-    let pid = unsafe { sys::clone(child, top as *mut c_void, 0x4100 | sys::SIGCHLD, &mut s as *mut _ as *mut c_void) }; // CLONE_VM, CLONE_VFORK
+
+/// Exec with the original environment. Return only on error, with errno set.
+pub fn exec(path: &[u8], args: &[&[u8]]) -> i32 {
+    let argv = Words::new(args.iter().copied());
+    // Both vectors and all strings are terminated and live until execve returns.
+    unsafe { sys::execve(sys::cstr(path).as_ptr(), argv.ptrs.as_ptr(), rt::envp()) }
+}
+
+struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a mut [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
+/// CLONE_VFORK suspends the owner of Start until execve or exit. Do not allocate here.
+extern "C" fn child(s: *mut c_void) -> i32 {
+    let s = unsafe { &mut *s.cast::<Start>() };
+    if s.dir >= 0 {
+        let r = unsafe { rt::call(81, s.dir as usize, 0, 0, 0, 0, 0) }; // fchdir
+        if r < 0 { s.error = -r as i32; return 127; }
+    }
+    for (k, &fd) in s.io.iter().enumerate() {
+        if fd >= 0 && fd != k as i32 && sys::dup2(fd, k as i32) < 0 { s.error = sys::errno(); return 127; }
+    }
+    let mut why = sys::ENOENT;
+    let run = |p: *const u8, v: &[*const u8]| {
+        // start supplies NUL-terminated paths, argv and envp.
+        -unsafe { rt::call(59, p as usize, v.as_ptr() as usize, s.envp as usize, 0, 0, 0) } as i32
+    };
+    for p in s.paths {
+        let e = run(p.as_ptr(), &s.argv[1..]);
+        if e == sys::ENOEXEC {
+            // A script without #! is the shell's. argv[0] was reserved for it.
+            s.argv[1] = p.as_ptr();
+            why = run(s.argv[0], s.argv);
+            break;
+        }
+        if !matches!(e, 2 | 20) { why = e; if e != 13 { break; } }
+    }
+    s.error = why;
+    127
+}
+
+/// Start a program, looking in PATH. Negative descriptors and an absent environment are inherited.
+pub fn start<'a>(args: impl Iterator<Item = &'a [u8]>, env: Option<&[Vec<u8>]>, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
+    let mut args = args.peekable();
+    let &first = args.peek().ok_or(22)?;
+    let name = first.strip_suffix(&[0]).unwrap_or(first);
+    if name.is_empty() { return Err(sys::ENOENT); }
+    let paths: Vec<Vec<u8>> = if name.contains(&b'/') { vec![sys::cstr(name)] } else {
+        rt::getenv(b"PATH").unwrap_or(b"/usr/local/bin:/bin:/usr/bin").split(|c| *c == b':')
+            .map(|d| [d, if d.is_empty() { b"" } else { b"/" }, name, b"\0"].concat()).collect()
+    };
+    let mut argv = Words::new(core::iter::once(b"/bin/sh\0".as_slice()).chain(args));
+    let vars = env.map(|v| Words::new(v.iter().map(Vec::as_slice)));
+    let envp = vars.as_ref().map_or_else(rt::envp, |v| v.ptrs.as_ptr());
+    let mut s = Start { paths: &paths, argv: &mut argv.ptrs, envp, dir, io, error: 0 };
+    let mut stack = Vec::<u128>::with_capacity(4096);
+    let top = stack.as_mut_ptr().wrapping_add(stack.capacity());
+    // A separate, 16-byte aligned stack. CLONE_VM | CLONE_VFORK keeps the borrows valid.
+    let pid = unsafe { sys::clone(child, top.cast(), 0x4100 | sys::SIGCHLD, (&mut s as *mut Start).cast()) };
     if pid < 0 { return Err(sys::errno()); }
-    let error = unsafe { core::ptr::read_volatile(&s.error) };
-    if error != 0 { wait(pid); return Err(error); }
+    if s.error != 0 { wait(pid); return Err(s.error); }
     Ok(pid)
 }
 /// Waits for a process, or for any with -1: which, and its status as the system gives it.
@@ -91,14 +135,9 @@ impl Batch {
     pub fn new(fixed: Vec<Vec<u8>>, limit: usize) -> Batch { Batch { size: fixed.iter().map(|a| a.len()).sum(), fixed, more: vec![], count: 0, limit } }
     pub fn fits(&self, n: usize) -> bool { self.size + n + 1 <= self.limit }
     pub fn add(&mut self, parts: &[&[u8]]) { let n = self.more.len(); for p in parts { self.more.extend_from_slice(p); } self.more.push(0); self.count += 1; self.size += self.more.len() - n; }
-    /// Everything as C strings, and a null.
-    pub fn argv(&self) -> Vec<*const u8> {
-        let mut v = Vec::with_capacity(self.fixed.len() + self.count + 1);
-        v.extend(self.fixed.iter().map(|a| a.as_ptr()));
-        let mut i = 0;
-        while i < self.more.len() { v.push(self.more[i..].as_ptr()); i += sys::find_byte(&self.more[i..], 0).unwrap() + 1; }
-        v.push(null());
-        v
+    /// Arguments including their terminating zeros.
+    pub fn args(&self) -> impl Iterator<Item = &[u8]> {
+        self.fixed.iter().map(Vec::as_slice).chain(self.more.split_inclusive(|&c| c == 0))
     }
     pub fn clear(&mut self) { self.size -= self.more.len(); self.more.clear(); self.count = 0; }
 }

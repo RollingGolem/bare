@@ -1,6 +1,6 @@
 // The repository: where it is, its settings, names of commits, and the index.
 use crate::{other, store::*};
-use bare::{prelude::*, proc, rt, sys::{self, Stat}};
+use bare::{fs::Fd, prelude::*, proc, rt, sys::{self, Stat}};
 pub type Parents = alloc::collections::BTreeMap<Oid, Vec<Oid>>;
 
 pub struct Repo { pub root: Vec<u8>, /** Of this worktree. */ pub dir: Vec<u8>, /** Of all worktrees. */ pub common: Vec<u8>, /** From the root to where we are, with a slash at the end. */ pub prefix: Vec<u8>, pub config: Vec<(Vec<u8>, Vec<u8>)>, pub store: Store, /** Line ends may have to be converted. */ pub text: core::sync::atomic::AtomicBool, packed: &'static [u8] }
@@ -245,18 +245,23 @@ impl Commit {
     pub fn committer(&self) -> Person<'_> { Person::new(&self.data[self.at[1].0..self.at[1].1]).unwrap_or_else(|| other()) }
     pub fn message(&self) -> &[u8] { &self.data[self.at[2].0..] }
 }
-/// By iconv, as so few need it. What fits in a pipe, so that nobody has to wait for anybody.
+/// Convert uncommon encodings with iconv.
 fn convert(from: &[u8], d: &[u8]) -> Option<Vec<u8>> {
     if d.len() > 60_000 { return None; }
-    let ((r, w), (r2, w2)) = (sys::pipe()?, sys::pipe()?);
-    sys::write_all(w, d).ok()?;
-    let a = [b"iconv\0".to_vec(), b"-f\0".to_vec(), sys::cstr(from), b"-t\0UTF-8\0".to_vec()];
-    let pid = proc::start(&[a[0].as_ptr(), a[1].as_ptr(), a[2].as_ptr(), a[3].as_ptr(), unsafe { a[3].as_ptr().add(3) }, core::ptr::null()], rt::envp(), -1, [r, w2]).ok()?;
+    // Staging a whole message in a pipe can block before iconv has even started.
+    let input = Fd(sys::high(sys::memfd_create(c"commit", 9)));
+    if input.0 < 3 { return None; }
+    sys::write_all(input.0, d).ok()?;
+    if sys::lseek(input.0, 0, 0) != 0 { return None; }
+    let (r, w) = sys::pipe()?;
+    let (r, w) = (Fd(r), Fd(w));
+    let args = [b"iconv\0".as_slice(), b"-f\0", from, b"-t\0", b"UTF-8\0"];
+    let pid = proc::start(args.into_iter(), None, -1, [input.0, w.0]).ok()?;
+    drop(w);
     let mut o = vec![];
-    for f in [r, w, w2] { sys::close(f); }
-    let ok = sys::read_all(r2, &mut o).is_ok();
-    sys::close(r2);
-    if ok && proc::wait(pid).1 == 0 { Some(o) } else { None }
+    let ok = sys::read_all(r.0, &mut o).is_ok();
+    drop(r);
+    if proc::wait(pid).1 == 0 && ok { Some(o) } else { None }
 }
 pub struct Person<'a> { pub name: &'a [u8], pub mail: &'a [u8], pub time: i64, /** As written: -600 is six hours behind. */ pub zone: i64 }
 impl<'a> Person<'a> {

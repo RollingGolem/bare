@@ -2,7 +2,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use bare::{cli, path, rt, sys};
+use bare::{cli, path, sys};
 bare::program!(main);
 
 type Main = fn(&[&'static [u8]]) -> i32;
@@ -220,9 +220,7 @@ fn separate(args: &[&'static [u8]]) -> i32 {
     let path = [dir, b"/", cli::base(args[0])].concat();
     if let (Some(a), Some(b)) = (sys::do_stat(&path, true), sys::do_stat(b"/proc/self/exe", true)) {
         if (a.dev, a.ino) != (b.dev, b.ino) {
-            let mut argv: alloc::vec::Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
-            argv.push(core::ptr::null());
-            unsafe { sys::execve(sys::cstr(&path).as_ptr(), argv.as_ptr(), rt::envp()); }
+            bare::proc::exec(&path, args);
         }
     }
     cli::original(args)

@@ -1,7 +1,7 @@
 // Goes through the folders, on several threads if the expression only looks at files. Everything comes out in the order of a plain walk.
 use crate::{named, print::Room, E};
 use alloc::sync::Arc;
-use bare::{cli, crew::{self, Crew, Job}, ids::Names, prelude::*, proc::{self, Batch}, regex::Regex, rt, sys};
+use bare::{cli, crew::{self, Crew, Job}, ids::Names, prelude::*, proc::{self, Batch}, regex::Regex, sys};
 use bare::thread::Lock;
 use core::{cell::Cell, sync::atomic::{AtomicBool, Ordering::*}};
 
@@ -119,17 +119,20 @@ impl Sink {
         if self.batches[b].0.count == 0 { return; }
         self.flush();
         let (c, dir, _) = &self.batches[b];
-        if !find.exec(&c.argv(), dir.as_ref().map_or(-1, |d| d.fd), -1) { find.failed.store(true, Relaxed); }
+        if !find.exec(c.args(), dir.as_ref().map_or(-1, |d| d.fd), -1) { find.failed.store(true, Relaxed); }
         self.batches[b].0.clear();
     }
 }
 
 impl Find {
     /// Runs a program; whether it went well.
-    pub fn exec(&self, argv: &[*const u8], dir: i32, input: i32) -> bool {
-        match proc::start(argv, rt::envp(), dir, [input, -1]) {
-            Ok(pid) => { let st = proc::wait(pid).1; if st & 127 != 0 { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), format!(" terminated by signal {}", st & 127).as_bytes()]); } st == 0 }
-            Err(e) => { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), b": ", &sys::strerr(e)]); false }
+    pub fn exec<'a>(&self, args: impl Iterator<Item = &'a [u8]>, dir: i32, input: i32) -> bool {
+        let mut args = args.peekable();
+        let &arg = args.peek().unwrap();
+        let name = arg.strip_suffix(&[0]).unwrap_or(arg);
+        match proc::start(args, None, dir, [input, -1]) {
+            Ok(pid) => { let st = proc::wait(pid).1; if st & 127 != 0 { cli::say(&[&named(name), format!(" terminated by signal {}", st & 127).as_bytes()]); } st == 0 }
+            Err(e) => { cli::say(&[&named(name), b": ", &sys::strerr(e)]); false }
         }
     }
     fn scan(&'static self, w: &mut Worker, d: &Arc<Dir>, list: &Arc<Vec<u8>>, mut at: usize, end: usize, mut done: bool, own: &mut Slot) -> Piece {

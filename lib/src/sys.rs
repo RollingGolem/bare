@@ -289,7 +289,8 @@ pub fn high(fd: i32) -> i32 {
     if fd >= 300 || fd < 0 { return fd; }
     let n = dup_high(fd);
     if n < 0 { return fd; }
-        n
+    close(fd);
+    n
 }
 pub fn signal_mask(how: usize, set: Option<&u64>) -> Result<u64, i32> {
     let mut old = 0u64;

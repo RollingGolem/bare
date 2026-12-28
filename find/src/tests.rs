@@ -141,8 +141,7 @@ impl Find {
                 }
                 self.now(w);
                 let a: Vec<Vec<u8>> = args.iter().map(|a| { let (mut o, mut r) = (vec![], *a); while let Some(k) = sys::find(r, b"{}") { o.extend_from_slice(&r[..k]); o.extend_from_slice(&path); r = &r[k + 2..]; } o.extend_from_slice(r); o.push(0); o }).collect();
-                let argv: Vec<*const u8> = a.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
-                let r = self.exec(&argv, d.map_or(-1, |d| d.fd), input);
+                let r = self.exec(a.iter().map(Vec::as_slice), d.as_ref().map_or(-1, |d| d.fd), input);
                 if input >= 0 { sys::close(input); }
                 r
             }

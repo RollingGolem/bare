@@ -1,5 +1,6 @@
 // Python for batch scripts. Unsupported operations hand off with the original input and no published effects.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 use bare::prelude;
@@ -7,6 +8,7 @@ use bare::{cli, fs, rt, sys};
 use prelude::*;
 mod asm;
 mod big;
+#[allow(unsafe_code)]
 mod err;
 mod out;
 mod builtin;
@@ -16,10 +18,14 @@ mod json;
 mod parse;
 mod re;
 mod iter;
+#[allow(unsafe_code)]
 mod jit;
+#[allow(unsafe_code)]
 mod math;
+#[allow(unsafe_code)]
 mod text;
 mod val;
+#[allow(unsafe_code)]
 mod vm;
 use val::*;
 
@@ -71,6 +77,7 @@ static ARGS: bare::thread::Lock<Option<&'static [&'static [u8]]>> = bare::thread
 /// The second is for before ours takes its name.
 pub static ORIGINALS: [&[u8]; 2] = [b"/usr/libexec/bare/python3\0", b"/usr/bin/python3.15\0"];
 #[inline(always)]
+#[allow(unsafe_code)]
 fn g() -> &'static All {
     // main installs one leaked instance. The VM and JIT run on this thread only.
     unsafe { ALL.load(Relaxed).as_ref().unwrap() }
@@ -85,16 +92,18 @@ fn input() -> &'static fs::Snapshot {
 #[cold]
 fn over(why: &str) -> ! {
     if out::committed() { cli::die(1, &[b"cannot restart after I/O: ", why.as_bytes()]); }
-    unsafe {
-        if rt::getenv(b"BARE_PY_ONLY").is_some() { let _ = sys::write_all(2, format!("not done here{}: {why}\n", if !ALL.load(Relaxed).is_null() && g().syms.try_borrow().is_ok_and(|s| !s.is_empty()) { ", on the way" } else { "" }).as_bytes()); sys::_exit(125); }
-        let args = ARGS.with(|a| a.unwrap());
-        let v: Vec<Vec<u8>> = args.iter().map(|a| sys::cstr(a)).collect(); let mut p: Vec<*const u8> = v.iter().map(|a| a.as_ptr()).collect(); p.push(core::ptr::null());
-        for f in ORIGINALS { sys::execve(f.as_ptr(), p.as_ptr(), rt::envp()); }
-        cli::die(127, &[b"no Python to leave this to"])
+    if rt::getenv(b"BARE_PY_ONLY").is_some() {
+        let started = !ALL.load(Relaxed).is_null() && g().syms.try_borrow().is_ok_and(|s| !s.is_empty());
+        let _ = sys::write_all(2, format!("not done here{}: {why}\n", if started { ", on the way" } else { "" }).as_bytes());
+        sys::_exit(125);
     }
+    let args = ARGS.with(|a| a.unwrap());
+    for f in ORIGINALS { bare::proc::exec(f, args); }
+    cli::die(127, &[b"no Python to leave this to"])
 }
 fn leave(st: i32) -> ! { out::commit(); cli::exit(st) }
 fn quit(v: &V) -> ! { leave(match v { V::None => 0, V::Int(i) => *i as i32, V::Bool(b) => *b as i32, _ => over("a SystemExit message") }) }
+#[allow(unsafe_code)]
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let argv = &*args.to_vec().leak();
     if !ARGS.with(|a| { if a.is_some() { false } else { *a = Some(argv); true } }) { return 125; }

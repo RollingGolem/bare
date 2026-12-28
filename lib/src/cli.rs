@@ -25,18 +25,15 @@ pub fn original(args: &[&[u8]]) -> ! {
         b"unxz" | b"xzcat" => b"xz",
         b"unzstd" | b"zstdcat" | b"zstdmt" => b"zstd", n => n,
     };
-    let words: Vec<_> = args.iter().map(|a| sys::cstr(a)).collect();
-    let mut argv: Vec<_> = words.iter().map(|a| a.as_ptr()).collect();
-    argv.push(core::ptr::null());
     let saved = [b"/usr/libexec/bare/", tool, b"\0"].concat();
-    unsafe { sys::execve(saved.as_ptr(), argv.as_ptr(), rt::envp()); }
+    crate::proc::exec(&saved, args);
     // Before installation the system copy still has its usual name.
     if sys::errno() == sys::ENOENT {
         let p = [b"/usr/bin/", tool].concat();
         if let (Some(a), Some(b)) = (sys::do_stat(&p, true), sys::do_stat(b"/proc/self/exe", true)) {
             let same = |s: sys::Stat| (a.dev, a.ino) == (s.dev, s.ino);
             if !same(b) && !sys::do_stat(b"/usr/bin/bare", true).is_some_and(same) {
-                unsafe { sys::execve(sys::cstr(&p).as_ptr(), argv.as_ptr(), rt::envp()); }
+                crate::proc::exec(&p, args);
             }
         }
     }
