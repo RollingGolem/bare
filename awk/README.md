@@ -1,8 +1,8 @@
 # awk and gawk
 
-Inline programs with `-F`, `-v`, `-e` or `-b`. Includes ranges, file hooks, loops, arrays, field edits, plain `getline`, regex matching and substitution, UTF-8 strings, arithmetic and formatted output. Simple rules scan input in 64 KiB blocks and split only the fields they use.
+Inline programs and script files with `-F`, `-v`, `-e`, `-f`, `-E` or `-b`. Includes ranges, file hooks, loops, arrays, field edits, plain `getline`, regex matching and substitution, UTF-8 strings, arithmetic and formatted output. Simple rules scan input in 64 KiB blocks and split only the fields they use.
 
-The whole program is checked before `BEGIN` or input. GNU awk takes over for script files, user functions, redirections, external commands, nested arrays, computed formats and patterns, special field modes and other unsupported constructs. A read-only `-v` value can supply a pattern.
+The whole program is checked before `BEGIN` or input. GNU awk takes over for programs above 32 KiB, scripts from stdin or pipes, user functions, redirections, external commands, nested arrays, computed formats and patterns, special field modes and other unsupported constructs. A read-only `-v` value can supply a pattern.
 
 The target is GNU awk 5.4.1 in C and UTF-8 locales. Unusual regex captures, invalid multibyte data, math rounding and diagnostic locations can differ. An empty substitution match advances past a NUL byte even in UTF-8, where GNU awk can stall.
 

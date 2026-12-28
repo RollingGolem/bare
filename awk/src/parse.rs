@@ -1,6 +1,6 @@
 use super::*;
 use alloc::collections::BTreeMap;
-use bare::{locale, regex::{Mode, Syn, Whole}, rt};
+use bare::{locale, regex::{Mode, Syn, Whole}, rt, sys};
 use Expr::*;
 
 type R<T> = Result<T, ()>;
@@ -12,13 +12,48 @@ fn assignment(s: B) -> Option<(B, B)> {
     name(&s[..i]).then_some((&s[..i], &s[i + 1..]))
 }
 
+// Pin the path before opening it for reading. A pipe or device must remain untouched for gawk.
+fn script(file: B, left: usize) -> R<B> {
+    check(!matches!(file, b"" | b"-"))?;
+    let paths = rt::getenv(b"AWKPATH").filter(|s| !s.is_empty()).unwrap_or(AWKPATH);
+    let search = if file.contains(&b'/') { &b""[..] } else { paths };
+    for suffix in [&b""[..], b".awk"] {
+        for dir in search.split(|&c| c == b':') {
+            let slash = if dir.is_empty() || dir.ends_with(b"/") { &b""[..] } else { b"/" };
+            let path = [dir, slash, file, suffix, b"\0"].concat();
+            check(![&b"/dev/"[..], b"/proc/", b"/sys/"].iter().any(|p| path.starts_with(p)))?;
+            let pin = unsafe { sys::open(path.as_ptr(), 0o10000000 | sys::O_CLOEXEC, 0) }; // O_PATH
+            if pin < 0 {
+                check(matches!(sys::errno(), sys::ENOENT | 20))?;
+                continue;
+            }
+            let st = sys::do_fstat(pin).filter(|s| s.mode & sys::S_IFMT == sys::S_IFREG && (1..=left as i64).contains(&s.size));
+            let fd = if st.is_some() {
+                let path = format!("/proc/self/fd/{pin}\0");
+                unsafe { sys::open(path.as_ptr(), sys::O_CLOEXEC | 0o4400, 0) }
+            } else { -1 };
+            unsafe { sys::close(pin); }
+            check(fd >= 0)?;
+            let size = st.ok_or(())?.size as usize;
+            let mut data = vec![0; size + 1];
+            let n = unsafe { sys::read(fd, data.as_mut_ptr(), data.len()) };
+            unsafe { sys::close(fd); }
+            check(n == size as isize && !data[..size].contains(&0))?;
+            data.pop();
+            return Ok(data.leak());
+        }
+    }
+    Err(())
+}
+
 pub fn program(args: &[B]) -> R<Program> {
     for env in [b"POSIXLY_CORRECT".as_slice(), b"GAWK_PERSIST_FILE", b"GAWK_READ_TIMEOUT", b"GAWK_MSG_SRC",
                 b"AWK_HASH", b"INT_CHAIN_MAX", b"STR_CHAIN_MAX", b"NHAT"] { check(rt::getenv(env).is_none())?; }
     let mut i = 1;
     let mut byte = false;
     let mut options = vec![];
-    let mut source = None;
+    let mut parts = vec![];
+    let mut exec = false;
     while let Some(&arg) = args.get(i) {
         if arg.len() < 2 || arg[0] != b'-' { break; }
         i += 1;
@@ -26,22 +61,25 @@ pub fn program(args: &[B]) -> R<Program> {
         if matches!(arg, b"-b" | b"--characters-as-bytes") { byte = true; continue; }
         let (key, val) = if arg[1] == b'-' {
             let k = rt::memchr(arg, b'=').unwrap_or(arg.len());
-            let key = match &arg[..k] { b"--assign" => b'v', b"--field-separator" => b'F', b"--source" => b'e', _ => return Err(()) };
+            let key = match &arg[..k] { b"--assign" => b'v', b"--field-separator" => b'F', b"--source" => b'e',
+                b"--file" => b'f', b"--exec" => b'E', _ => return Err(()) };
             (key, arg.get(k + 1..))
         } else { (arg[1], arg.get(2..).filter(|s| !s.is_empty())) };
         let val = match val { Some(v) => v, None => { i += 1; *args.get(i - 1).ok_or(())? } };
         match key {
             b'F' => options.push((b"FS".as_slice(), val)),
             b'v' => options.push(assignment(val).ok_or(())?),
-            b'e' if source.is_none() => source = Some(val),
+            b'e' if !val.is_empty() => parts.push((false, val)),
+            b'f' | b'E' => {
+                parts.push((true, val));
+                if key == b'E' { exec = true; break; }
+            }
             _ => return Err(()),
         }
     }
-    let s = match source { Some(s) => s, None => { i += 1; *args.get(i - 1).ok_or(())? } };
-    check(s.len() <= 32768)?;
+    if parts.is_empty() { parts.push((false, *args.get(i).ok_or(())?)); i += 1; }
     let mut p = Parser {
-        newlines: s.iter().enumerate().filter_map(|(i, &c)| (c == b'\n').then_some(i)).collect(),
-        s, at: 0, start: 0, t: b"", depth: 0, nodes: 0, loops: 0, phase: b"", getline: false,
+        newlines: vec![], file: INLINE.file, track: parts.len() > 1, s: b"", at: 0, start: 0, t: b"", depth: 0, nodes: 0, loops: 0, phase: b"", getline: false,
         ids: BTreeMap::new(), names: BUILTINS.to_vec(), vars: vec![Binding::default(); BUILTINS.len()], patterns: vec![], icase: false,
         utf8: !byte && locale::cur(0).utf8,
     };
@@ -56,11 +94,22 @@ pub fn program(args: &[B]) -> R<Program> {
     for &a in &args[i..] {
         check(!a.starts_with(b"/dev/fd/") && !a.starts_with(b"/inet"))?;
         argv.push(a);
-        if let Some((k, v)) = assignment(a) { files.push(File::Set(p.assignment(k, v)?)); }
+        if let Some((k, v)) = assignment(a).filter(|_| !exec) { files.push(File::Set(p.assignment(k, v)?)); }
         else { files.push(File::Read(a)); }
     }
-    p.advance();
-    let code = p.code()?;
+    let mut code = Code::default();
+    let mut left = 32768;
+    for (file, part) in parts {
+        p.s = if file { script(part, left)? } else { part };
+        left = left.checked_sub(p.s.len()).ok_or(())?;
+        p.file = if file { part } else { INLINE.file };
+        p.track |= file;
+        p.newlines.clear();
+        p.newlines.extend(p.s.iter().enumerate().filter_map(|(i, &c)| (c == b'\n').then_some(i)));
+        p.at = 0;
+        p.advance();
+        p.code(&mut code)?;
+    }
     check(!p.getline || code.before.is_empty() && code.after.is_empty())?;
     let arrays = [ARGV, ENVIRON].into_iter().filter(|&i| p.vars[i].kind == Kind::Array).collect();
     let compile = |icase| p.patterns.iter().map(|s| {
@@ -123,7 +172,7 @@ enum Kind { #[default] Free, Scalar, Array }
 #[derive(Clone, Default)]
 struct Binding { kind: Kind, initial: Option<Value>, frozen: bool }
 struct Parser {
-    newlines: Vec<usize>, s: B, at: usize, start: usize, t: B, depth: usize, nodes: usize, loops: usize, phase: B,
+    newlines: Vec<usize>, file: B, track: bool, s: B, at: usize, start: usize, t: B, depth: usize, nodes: usize, loops: usize, phase: B,
     ids: BTreeMap<B, Id>, names: Vec<B>, vars: Vec<Binding>, patterns: Vec<Vec<u8>>, icase: bool, utf8: bool, getline: bool,
 }
 impl Parser {
@@ -216,7 +265,7 @@ impl Parser {
         Ok(())
     }
 
-    fn line(&self) -> usize { 1 + self.newlines.partition_point(|&n| n < self.start) }
+    fn line(&self) -> Location { Location { file: self.file, line: 1 + self.newlines.partition_point(|&n| n < self.start) } }
     fn advance(&mut self) -> B {
         let old = self.t;
         let s = self.s;
@@ -317,8 +366,7 @@ impl Parser {
         }
         Err(())
     }
-    fn code(&mut self) -> R<Code> {
-        let mut code = Code::default();
+    fn code(&mut self, code: &mut Code) -> R<()> {
         loop {
             self.newline();
             if self.t.is_empty() { break; }
@@ -340,7 +388,7 @@ impl Parser {
             }
             self.take(b";");
         }
-        Ok(code)
+        Ok(())
     }
     fn block(&mut self) -> R<Stmt> {
         self.need(b"{")?;
@@ -420,7 +468,7 @@ impl Parser {
             }
         };
         self.depth -= 1;
-        Ok(if self.newlines.is_empty() { s } else { Stmt::Line(line, Box::new(s)) })
+        Ok(if !self.track && self.newlines.is_empty() { s } else { Stmt::Line(line, Box::new(s)) })
     }
     fn simple(&mut self) -> R<Stmt> {
         match self.t {

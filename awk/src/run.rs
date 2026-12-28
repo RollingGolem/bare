@@ -9,7 +9,7 @@ struct Vm {
     names: Vec<B>, vars: Vec<Value>, arrays: Vec<Option<Box<Array>>>, regex: Vec<Regex>, folded: Vec<Regex>, icase: bool, utf8: bool,
     files: alloc::vec::IntoIter<File>, arg: usize, opened: bool, stdin_used: bool, input: Option<Reader>,
     record: Record, fs: Sep, rs: Option<u8>, conv: Spec, ofmt: Spec,
-    out: Vec<u8>, args: Vec<Value>, tty: bool, started: bool, line: usize, invalid: bool, status: i32,
+    out: Vec<u8>, args: Vec<Value>, tty: bool, started: bool, at: Location, invalid: bool, status: i32,
 }
 
 pub fn run(p: Program) -> i32 {
@@ -17,7 +17,7 @@ pub fn run(p: Program) -> i32 {
         vars: vec![Unset; p.names.len()], arrays: (0..p.names.len()).map(|_| None).collect(), names: p.names,
         regex: p.regex, folded: p.folded, icase: false, utf8: p.utf8, files: p.files.into_iter(), arg: 0, opened: false, stdin_used: false, input: None,
         record: Record::new(p.utf8), fs: Sep::White, rs: Some(b'\n'), conv: Spec::default(), ofmt: Spec::default(),
-        out: vec![], args: vec![], tty: unsafe { sys::isatty(1) != 0 }, started: false, line: 1, invalid: false, status: 0,
+        out: vec![], args: vec![], tty: unsafe { sys::isatty(1) != 0 }, started: false, at: INLINE, invalid: false, status: 0,
     };
     for i in [NR, FNR, NF, ARGIND, RSTART, RLENGTH, IGNORECASE] { vm.vars[i] = Num(0.0); }
     for (i, s) in [(FS, b" ".as_slice()), (OFS, b" "), (RS, b"\n"), (ORS, b"\n"), (SUBSEP, b"\x1c"),
@@ -30,13 +30,15 @@ pub fn run(p: Program) -> i32 {
         if i == ARGV {
             a = Array::sequence(0, p.argv.iter().map(|s| Value::input(s)));
         } else if i == ENVIRON {
-            *a.slot(b"AWKPATH") = Value::literal(b".:/usr/share/awk");
+            *a.slot(b"AWKPATH") = Value::literal(AWKPATH);
             *a.slot(b"AWKLIBPATH") = Value::literal(b"/usr/lib64/gawk");
             unsafe {
                 let mut env = rt::ENVP;
                 while !(*env).is_null() {
                     let s = core::slice::from_raw_parts(*env, sys::strlen(*env));
-                    if let Some(k) = rt::memchr(s, b'=') { *a.slot(&s[..k]) = Value::input(&s[k + 1..]); }
+                    if let Some(k) = rt::memchr(s, b'=') {
+                        if !matches!(s, b"AWKPATH=" | b"AWKLIBPATH=") { *a.slot(&s[..k]) = Value::input(&s[k + 1..]); }
+                    }
                     env = env.add(1);
                 }
             }
@@ -65,7 +67,12 @@ impl Vm {
     fn report(&mut self, fatal: bool, message: &[&[u8]]) {
         let mut b = Vec::from(cli::base(cli::name()));
         b.extend_from_slice(b": ");
-        if self.started { b.extend_from_slice(b"cmd. line:"); output::decimal(self.line as u64, &mut b); b.extend_from_slice(b": "); }
+        if self.started {
+            b.extend_from_slice(self.at.file);
+            b.push(b':');
+            output::decimal(self.at.line as u64, &mut b);
+            b.extend_from_slice(b": ");
+        }
         if self.vars[FNR].num() != 0. {
             b.extend_from_slice(b"(FILENAME=");
             self.vars[FILENAME].write(self.conv, &mut b);
@@ -165,8 +172,11 @@ impl Vm {
                     self.started |= !code.rules.is_empty();
                     flow = self.rules(&mut code.rules);
                 }
+                // ENDFILE restores the previous source name, retaining its last line number.
+                let file = self.at.file;
                 self.started |= !code.after.is_empty();
                 if flow == Flow::Exit || self.block(&code.after) == Flow::Exit { break; }
+                self.at.file = file;
                 self.input = None;
             }
         }
@@ -175,7 +185,7 @@ impl Vm {
     }
     fn rules(&mut self, rules: &mut [Rule]) -> Flow {
         for r in rules {
-            self.line = r.line;
+            self.at = r.line;
             if !r.active && r.from.as_ref().is_some_and(|x| !self.eval(x).truth()) { continue; }
             if let Some(stop) = &r.to { r.active = !self.eval(stop).truth(); }
             let flow = self.stmt(&r.action);
@@ -192,7 +202,7 @@ impl Vm {
     }
     fn stmt(&mut self, stmt: &Stmt) -> Flow {
         match stmt {
-            Stmt::Line(n, s) => { self.line = *n; return self.stmt(s); }
+            Stmt::Line(n, s) => { self.at = *n; return self.stmt(s); }
             Stmt::Block(b) => return self.block(b),
             Stmt::Eval(e) => { self.eval(e); }
             Stmt::Append(i, parts) => self.vars[*i] = self.join(parts, Some(*i)),

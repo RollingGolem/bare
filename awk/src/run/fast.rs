@@ -77,16 +77,25 @@ impl<'a> Filter<'a> {
     }
 }
 
-fn plan<'a>(rules: &'a [Rule], vars: &[Value]) -> Option<(Filter<'a>, Action<'a>)> {
-    if rules.is_empty() { return Some((Filter::All, Action::Count)); }
-    let [Rule { from, to: None, action, .. }] = rules else { return None };
-    let (from, action) = match (from, action) {
-        (None, Stmt::If(e, body, None)) => (Some(e), &**body),
-        _ => (from.as_ref(), action),
+type Sites = Option<(Location, Location)>;
+fn plan<'a>(rules: &'a [Rule], vars: &[Value]) -> Option<(Filter<'a>, Action<'a>, Sites)> {
+    fn unlined(mut s: &Stmt, mut at: Location) -> (&Stmt, Location) {
+        while let Stmt::Line(line, body) = s { at = *line; s = body; }
+        (s, at)
+    }
+    if rules.is_empty() { return Some((Filter::All, Action::Count, None)); }
+    let [Rule { line, from, to: None, action, .. }] = rules else { return None };
+    let (action, at) = unlined(action, *line);
+    let (from, action, test, hit) = match (from, action) {
+        (None, Stmt::If(e, body, None)) => {
+            let (body, site) = unlined(body, at);
+            (Some(e), body, at, site)
+        }
+        _ => (from.as_ref(), action, *line, at),
     };
     let pred = match from {
         None => Filter::All,
-        Some(Const(v)) if !v.truth() => return Some((Filter::All, Action::Count)),
+        Some(Const(v)) if !v.truth() => return Some((Filter::All, Action::Count, Some((test, test)))),
         Some(e) => Filter::from(e, vars)?,
     };
     let verb = match action {
@@ -105,7 +114,7 @@ fn plan<'a>(rules: &'a [Rule], vars: &[Value]) -> Option<(Filter<'a>, Action<'a>
         }
         _ => return None,
     };
-    Some((pred, verb))
+    Some((pred, verb, Some((test, hit))))
 }
 
 struct Row<'a, 'b> {
@@ -147,7 +156,7 @@ impl<'a> Row<'a, '_> {
 impl Vm {
     pub(super) fn fast(&mut self, rules: &[Rule]) -> bool {
         let Some(rs) = self.rs else { return false; };
-        let Some((pred, action)) = plan(rules, &self.vars) else { return false; };
+        let Some((pred, action, sites)) = plan(rules, &self.vars) else { return false; };
         let copy = !self.tty && matches!(pred, Filter::All) && self.vars[ORS].raw() == [rs] &&
             matches!(&action, Action::Print(None, cols) if matches!(cols.as_slice(), [] | [Col::Nth(0)]));
         let (mut nr, mut fnr) = (self.vars[NR].num(), self.vars[FNR].num());
@@ -158,7 +167,7 @@ impl Vm {
                 Ok(None) => break,
                 Err(e) => self.read_error(e),
             };
-            self.started |= !rules.is_empty();
+            let mut matched = copy;
             let mut start = 0;
             let count = || (rt::count(&block, rs) + 1) as f64;
             let skip = if copy || matches!(action, Action::Count) { Some(count()) }
@@ -184,7 +193,8 @@ impl Vm {
                     fnr += 1.;
                     cuts.clear();
                     let mut row = Row { block: &block, start, end, fs: self.fs, utf8: self.utf8, nr, fnr, at: 0, nf: None, cuts: &mut cuts };
-                    if matches!(pred, Filter::All) || pred.hit(&mut row, self) {
+                    matched = matches!(pred, Filter::All) || pred.hit(&mut row, self);
+                    if matched {
                         match &action {
                             Action::Print(Some(fmt), cols) => {
                                 for &c in cols { self.args.push(row.value(c, &mut self.regex)); }
@@ -220,6 +230,7 @@ impl Vm {
                     start = end + 1;
                 }
             }
+            if let Some((test, hit)) = sites { self.started = true; self.at = if matched { hit } else { test }; }
             self.vars[NR] = Num(nr);
             self.vars[FNR] = Num(fnr);
             self.vars[RT] = Str(term);

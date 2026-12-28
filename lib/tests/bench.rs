@@ -58,6 +58,7 @@ fn fixtures() {
             pairs.push_str(&format!("{i} {}\n", i + 1));
         }
         write("text", text.as_bytes());
+        write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
         write("keys", keys.as_bytes());
         write("numbers", numbers.as_bytes());

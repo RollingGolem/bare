@@ -16,6 +16,7 @@ mod value;
 
 type B = &'static [u8];
 type Id = usize;
+const AWKPATH: B = b".:/usr/share/awk";
 
 macro_rules! vars {
     ($($name:ident),+) => {
@@ -52,13 +53,16 @@ enum Expr {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Flow { Run, Next, NextFile, Break, Continue, Exit }
+#[derive(Clone, Copy)]
+struct Location { file: B, line: usize }
+const INLINE: Location = Location { file: b"cmd. line", line: 1 };
 enum Stmt {
-    Line(usize, Box<Stmt>), Block(Vec<Stmt>), Eval(Expr), Append(Id, Vec<Expr>),
+    Line(Location, Box<Stmt>), Block(Vec<Stmt>), Eval(Expr), Append(Id, Vec<Expr>),
     Print(Option<Format>, Vec<Expr>), If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     Loop(Option<Expr>, Option<Expr>, Option<Expr>, Box<Stmt>, bool),
     Each(Id, Id, Box<Stmt>), Delete(Id, Option<Expr>), Jump(Flow), Exit(Option<Expr>),
 }
-struct Rule { line: usize, from: Option<Expr>, to: Option<Expr>, active: bool, action: Stmt }
+struct Rule { line: Location, from: Option<Expr>, to: Option<Expr>, active: bool, action: Stmt }
 #[derive(Default)]
 struct Code { begin: Vec<Stmt>, before: Vec<Stmt>, rules: Vec<Rule>, after: Vec<Stmt>, end: Vec<Stmt> }
 struct Program {

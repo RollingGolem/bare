@@ -3,6 +3,7 @@ arch
 awk {print($1)} text
 awk {n+=$1}END{print(n)} numbers
 awk -F: /warn/{print($2)} text
+awk -f report.awk text
 b2sum big
 base32 text
 base64 big
