@@ -394,7 +394,7 @@ pub fn bin(op: B, a: &V, b: &V) -> V {
     match (op, a, b) {
         (B::Add, V::Bytes(a), V::Bytes(b)) => V::Bytes(Str::cat(a.b(), b.b())),
         (B::Add, V::List(a), V::List(b)) => { let mut l = List::new(); l.add(a); l.add(b); V::List(Rc::new(l)) } (B::Add, V::Tuple(a), V::Tuple(b)) => tuple([&a[..], b].concat()),
-        (B::Mul, V::List(l), V::Int(n)) | (B::Mul, V::Int(n), V::List(l)) => { let n = (*n).max(0) as usize; let mut o = List::new(); if n > 0 && l.len() > 0 { o.add(l); o.reserve(n * l.len()); if l.len() == 1 { let v = l.at(0); for _ in 1..n { o.push(v.clone()); } } else { for _ in 1..n { o.add(l); } } } V::List(Rc::new(o)) }
+        (B::Mul, V::List(l), V::Int(n)) | (B::Mul, V::Int(n), V::List(l)) => { let n = (*n).max(0) as usize; let mut o = List::new(); if n > 0 && l.len() > 0 { o.add(l); o.reserve(n * l.len()); if l.len() == 1 { o.fill(l.at(0), n); } else { for _ in 1..n { o.add(l); } } } V::List(Rc::new(o)) }
         (B::Mul, V::Tuple(l), V::Int(n)) => { let mut o = vec![]; for _ in 0..(*n).max(0) { o.extend_from_slice(l); } tuple(o) }
         (B::Mul, t, V::Int(n)) | (B::Mul, V::Int(n), t) if t.text().is_some() => { let (t, n) = (t.bytes().unwrap(), (*n).max(0) as usize); if n * t.len() > 1 << 28 { over("a huge text") } s(t.repeat(n)) }
         (B::Mod, t, _) if t.text().is_some() => s(text::percent(t.bytes().unwrap(), b)),

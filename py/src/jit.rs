@@ -116,7 +116,7 @@ enum Loc { G(u8), X(u8), S(u16), F }
 enum Way { Cold, None, Arith(bool, bool), Cmp(bool, bool), IsNone, Move, Get, Item(u8), SetItem(u8), Push(u8), Attr(usize, usize), SetAttr(usize, usize), Range, NextRange, NextList(u8), Call(usize), /** Of a class's method, and making an object. */ Invoke(usize, usize), New(usize, usize), /** Into several registers: from a tuple, and from the next one in a list. */ Unpack, NextTuple, /** len() of a list or tuple */ Len(bool), Best(bool, bool), Abs(bool), Float(bool), Int(bool), Root(bool), Letter, SameText, /** A variable of an outer function: which, or 65535 for one of our own. */ Outer(u16), SetOuter(u16), Jump, Cond, Return, Sum(bool), Step }
 struct J<'a> {
     c: &'static Code, lo: usize, hi: usize, func: bool, ops: &'a [Op], /** For each instruction the value in each register before it, 0 for none. */ st: Vec<Vec<u32>>, defs: Vec<Vec<u32>>, up: Vec<u32>, mask: Vec<u32>, force: Vec<bool>, borrowed: Vec<bool>,
-    way: Vec<Way>, loc: Vec<Loc>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>,
+    way: Vec<Way>, loc: Vec<Loc>, /** The registers of the caller that it uses. */ kept: Vec<u8>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>,
 }
 type St = Vec<u32>;
 
@@ -126,7 +126,7 @@ fn make(c: &'static Code, p: &mut Place) -> Option<&'static Unit> {
     // Going in and out for each value of a generator would cost more than it saves.
     if (hi - lo) * c.regs > 1 << 20 || ops[lo..hi].iter().any(|p| p.o == O::Yield) { return None; }
     let n = hi - lo;
-    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n] };
+    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], kept: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n] };
     let first: St = (0..c.regs).map(|i| { if p.func && i >= c.params.len() && !c.unset.contains(&(i as u16)) { return 0; } let w = j.web(); let m = p.seen[i]; j.mask[w as usize] = if p.func && i >= c.params.len() { 1 } else if p.func && m.count_ones() > 1 { ALL } else if p.func && m & (TI | TF | TB) == 0 { ALL } else { m }; j.force[w as usize] = c.def == 0 && c.shared.get(i) == Some(&true); if j.force[w as usize] { j.mask[w as usize] = ALL; } w }).collect();
     j.flow(first.clone())?; j.kinds(); j.plan(); j.borrow(); j.give();
     let mut u = Box::new(Unit { c, place: p, start: 0, needs: vec![], exits: vec![], bails: 0, dead: false });
@@ -266,7 +266,7 @@ impl J<'_> {
             while q < self.hi && !self.target[q - self.lo] && !self.st[q - self.lo].is_empty() {
                 let o = self.ops[q]; let Some((r, _)) = io(self.c, &o) else { break };
                 let way = self.way[q - self.lo];
-                if r.contains(&(p.a | LAST)) { self.borrowed[w] = matches!((way, o.o), (Way::Item(_), _) | (Way::Attr(..), _)) && o.b == p.a | LAST && o.c != p.a | LAST || matches!(way, Way::SetItem(_)) && o.a == p.a | LAST; break; }
+                if r.contains(&(p.a | LAST)) { self.borrowed[w] = matches!((way, o.o), (Way::Item(_), _) | (Way::Attr(..), _)) && o.b == p.a | LAST && o.c != p.a | LAST || matches!(way, Way::SetItem(_)) && o.a == p.a | LAST || p.o == O::Get && o.b | LAST == p.a | LAST && matches!(way, Way::Call(k) if unsafe { &*(k as *const Code) }.free.is_empty()); break; }
                 let calm = match way { Way::Arith(..) | Way::Cmp(..) => o.o != O::Grow, Way::Move => o.o == O::Move && self.bare(self.defs[q - self.lo][0]), Way::Item(_) | Way::Get | Way::Attr(..) => true, _ => false };
                 if !calm || (io(self.c, &o).unwrap().1.iter().any(|d| (*d as usize) < self.c.vars && self.st[q - self.lo][*d as usize] != 0 && !self.bare(self.st[q - self.lo][*d as usize]))) { break; }
                 q += 1;
@@ -391,8 +391,8 @@ impl J<'_> {
     fn branch(&mut self, pc: usize, c: u8, to: usize) { let j = self.a.jcc(c); self.to(pc, j, to, false); }
 
     fn write(&mut self, first: &St) {
-        self.frame = (self.spills as i32 + SAVES) * 8; if (self.frame + 56) % 16 != 0 { self.frame += 8; }
-        self.a.push(RBP); for r in KEPT { self.a.push(r); } self.a.ri(5, RSP, self.frame); self.a.mov(RBP, RDI);
+        self.frame = (self.spills as i32 + SAVES) * 8; self.kept = KEPT.iter().copied().filter(|r| self.loc.contains(&Loc::G(*r))).collect(); if (self.frame as usize + 16 + self.kept.len() * 8) % 16 != 0 { self.frame += 8; }
+        self.a.push(RBP); for r in self.kept.clone() { self.a.push(r); } self.a.ri(5, RSP, self.frame); self.a.mov(RBP, RDI);
         if self.func {
             for s in &self.c.unset { self.a.mov8(RBP, *s as i32 * 16, 0); }
             self.a.imm(RAX, ptr::addr_of!(g().deep) as i64); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
@@ -419,7 +419,7 @@ impl J<'_> {
         self.a.imm(RDI, self.unit as i64); self.a.mov(RSI, RAX); self.a.mov(RDX, RBP); self.a.mov(RCX, RSP); self.a.go(stop as *const ()); self.end();
         for (j, to) in core::mem::take(&mut self.jumps) { let l = self.label[to - self.lo]; self.a.aim(j, l); }
     }
-    fn end(&mut self) { self.a.ri(0, RSP, self.frame); for r in KEPT.iter().rev() { self.a.pop(*r); } self.a.pop(RBP); self.a.ret(); }
+    fn end(&mut self) { self.a.ri(0, RSP, self.frame); for r in self.kept.clone().into_iter().rev() { self.a.pop(r); } self.a.pop(RBP); self.a.ret(); }
 
     /// One instruction. True if it did the next one as well.
     fn one(&mut self, pc: usize) -> bool {
@@ -506,7 +506,7 @@ impl J<'_> {
             }
             Way::Call(k) => {
                 let f = Self::slot(p.b); self.guard(pc, p.b | LAST, TFUN); self.a.rm(LOAD, RAX, RBP, f + 8); self.a.rm(LOAD, RAX, RAX, (BODY + offset_of!(Fun, code)) as i32); self.a.imm(RCX, k as i64); self.a.rr(CMP, RAX, RCX); self.bail(pc, NE);
-                self.homes(pc); self.enter(k, p.b + 1); self.drop(pc, p.b, TFUN); self.result(pc);
+                self.homes(pc); self.enter(k, p.b + 1); if self.borrowed[self.val(pc, p.b)] { self.a.mov8(RBP, f, 0); } else { self.drop(pc, p.b, TFUN); } self.result(pc);
             }
             Way::Invoke(k, c) => { self.guard(pc, p.b | LAST, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, offset_of!(Body, class) as i32); self.bail(pc, NE); self.homes(pc); self.enter(c, p.b); self.result(pc); }
             Way::New(k, c) => {
