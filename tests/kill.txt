@@ -1,0 +1,12 @@
+env kill -l
+env kill -L
+env kill --list=143
+env kill -l 0xf00000000123
+env kill -l SIGRTMAX-2
+env kill -l 65
+env kill -s bad-signal
+env kill --verbose -p 1 2147483647
+env kill -p -- +23 0 -10 19:456
+env kill --pid 2147483647 bare-no-such-task
+env kill -d 2147483647
+env kill --help

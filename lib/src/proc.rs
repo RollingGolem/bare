@@ -1,5 +1,5 @@
 // Starts programs.
-use crate::{prelude::*, rt, sys};
+use crate::{fs::{self, Fd, Io}, prelude::*, rt, sys};
 use core::{ffi::c_void, ptr::null};
 
 pub const SIGNALS: [&str; 32] = ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE",
@@ -11,6 +11,29 @@ pub fn signal_number(s: &[u8]) -> Option<i32> {
     if s.eq_ignore_ascii_case(b"CLD") { return Some(17); }
     if s.eq_ignore_ascii_case(b"POLL") { return Some(29); }
     SIGNALS[1..].iter().position(|a| a.as_bytes().eq_ignore_ascii_case(s)).map(|i| i as i32 + 1)
+}
+
+/// Keep process identity stable through inspection, delivery and waits.
+pub fn pidfd(pid: i32) -> Io<Fd> {
+    fs::check(unsafe { rt::call(434, pid as usize, 0, 0, 0, 0, 0) }).map(|fd| Fd(fd as i32))
+}
+/// Linux x86-64 siginfo_t with SI_QUEUE and the sender's real IDs.
+fn queued(sig: i32, value: i32) -> [u64; 16] {
+    let mut info = [0; 16];
+    info[0] = sig as u32 as u64;
+    info[1] = u32::MAX as u64;
+    info[2] = unsafe { (sys::getuid() as u64) << 32 | sys::getpid() as u64 };
+    info[3] = value as u32 as u64;
+    info
+}
+pub fn sigqueue(pid: i32, sig: i32, value: i32) -> Io<()> {
+    let info = queued(sig, value);
+    fs::check(unsafe { rt::call(129, pid as usize, sig as usize, info.as_ptr() as usize, 0, 0, 0) }).map(|_| ())
+}
+pub fn send_pidfd(fd: &Fd, sig: i32, value: Option<i32>) -> Io<()> {
+    let info = value.map(|v| queued(sig, v));
+    let ptr = info.as_ref().map_or(0, |s| s.as_ptr() as usize);
+    fs::check(unsafe { rt::call(424, fd.0 as usize, sig as usize, ptr, 0, 0, 0) }).map(|_| ())
 }
 
 struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }

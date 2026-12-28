@@ -5,6 +5,7 @@ use core::fmt::Write;
 
 mod flock;
 mod ionice;
+mod kill;
 mod look;
 mod taskset;
 
@@ -15,6 +16,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     finish(match tool() {
         b"flock" => flock::run(args),
         b"ionice" => ionice::run(args),
+        b"kill" => kill::run(args),
         b"look" => look::run(args),
         b"setsid" => setsid(args),
         b"taskset" => taskset::run(args),

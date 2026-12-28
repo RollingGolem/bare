@@ -65,6 +65,8 @@ join keys keys
 jq -r .path records
 jq -c select(.level=="warn") records
 jq -s add numbers
+kill -l 143
+kill -p 1
 link small work/link
 ln -s small work/link
 logname
