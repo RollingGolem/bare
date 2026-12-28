@@ -256,6 +256,7 @@ impl Func {
             IsNan => V::Bool(v.num().is_some_and(f64::is_nan)), IsInfinite => V::Bool(v.num().is_some_and(f64::is_infinite)),
             IsFinite => V::Bool(v.num().is_some_and(|n| !n.is_infinite())), IsNormal => V::Bool(v.num().is_some_and(f64::is_normal)),
             Decnum | LiteralNumbers => V::Bool(true),
+            Now | FromDate | ToDate | Gmtime | Localtime | Mktime | Strptime | Strftime | Strflocaltime => return date::run(self,&v,arg),
             Env => env(),
             _ => unreachable!(),
         })

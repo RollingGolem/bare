@@ -36,6 +36,9 @@ impl Expr {
     fn binary(self,op:Op,rhs:Expr) -> Self { Binary(op,Box::new(self),Box::new(rhs)) }
     fn index(self,key:Expr,optional:bool) -> Self { Index(Box::new(self),Box::new(key),optional) }
     fn string(s:&str) -> Self { Const(V::s(s)) }
+    pub fn known<'a>(&'a self,globals:&'a value::Object) -> Option<&'a V> {
+        match self { Const(v) => Some(v), Var(i) => Some(&globals.items.get(*i)?.1), _ => None }
+    }
     // At most one result. A loop can take the next step without saving a continuation.
     pub fn single(&self) -> bool {
         match self {
@@ -452,6 +455,7 @@ impl<'a> Parser<'a> {
             return regex::compile(name,args,self.globals);
         }
         let fun = Func::parse(name,args.len())?;
+        if fun == Func::Strptime && !args[0].known(self.globals)?.string().map_or(matches!(args[0],Const(_)),date::supported) { return None; }
         if matches!(fun,Func::Any | Func::All) && args.is_empty() { args.push(Dot); }
         if matches!((fun,args.len()),(Func::Any | Func::All | Func::IndexBy,1) | (Func::Add,0)) {
             args.insert(0,Each(Box::new(Dot),false));

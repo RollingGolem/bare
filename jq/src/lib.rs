@@ -245,6 +245,7 @@ mod parse;
 mod eval;
 mod builtin;
 mod scalar;
+mod date;
 mod ops;
 mod path;
 mod format;

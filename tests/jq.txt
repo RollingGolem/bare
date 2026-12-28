@@ -35,6 +35,8 @@ printf 'null\nfalse\n' | jq -e 'select(.)'
 printf '%s\n' '{"a":"x"}' '{"a":"y"}' | jq --raw-output0 '.a'
 printf '%s\n' '1' 'null' '"abc"' | jq -c 'try .foo catch .'
 jq -nc '[try (1/0) catch ., ("oops"|tonumber?), ("[1,2]"|fromjson)]'
+jq -nc '"2024-02-29T20:01:02Z" | [fromdate, (fromdateiso8601|gmtime|mktime|todate), (strptime("%FT%TZ")|strftime("%a %j")), (try ("bad"|fromdate) catch .)]'
+jq -nc '0,1719964800.25,-1.5 | [gmtime,localtime,todateiso8601,strflocaltime("%F %T %Z")]'
 printf '%s\n' '{"a":1}' '[1,]' | jq -c .
 printf '%s\n' '1' '{"a":2}' 'true' | jq -c '.a'
 jq -n --argjson a bad '$a'

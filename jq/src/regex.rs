@@ -15,10 +15,6 @@ pub struct Pattern {
     replacement: Option<Expr>,
 }
 
-fn known<'a>(e:&'a Expr,globals:&'a Object) -> Option<&'a V> {
-    match e { Expr::Const(v) => Some(v), Expr::Var(i) => Some(&globals.items.get(*i)?.1), _ => None }
-}
-
 // Only compile patterns and modifiers known before any files have been opened.
 pub fn compile(name:&[u8],mut args:Vec<Expr>,globals:&Object) -> Option<Expr> {
     let action = match name {
@@ -35,10 +31,10 @@ pub fn compile(name:&[u8],mut args:Vec<Expr>,globals:&Object) -> Option<Expr> {
         }
         e => e,
     };
-    let pat = known(pattern,globals)?.string()?;
+    let pat = pattern.known(globals)?.string()?;
     let flags = match flags {
         None | Some(Expr::Const(V::Null)) => "",
-        Some(e) => known(e,globals)?.string()?,
+        Some(e) => e.known(globals)?.string()?,
     };
     if !flags.bytes().all(|b| b"gimnpsx".contains(&b)) || pat.len() > 8192 { return None; }
     if ["(?P","(?~","(?(","\\K","\\g","\\h","\\H","\\X","\\G","\\Z","(?-u","(?U"].iter().any(|s| pat.contains(s)) { return None; }

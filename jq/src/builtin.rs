@@ -1,12 +1,12 @@
 use super::*;
 
 macro_rules! functions {
-    ($($fun:ident $name:literal $arity:pat),* $(,)?) => {
+    ($($fun:ident $($name:literal)|+ $arity:pat_param),* $(,)?) => {
         #[derive(Clone,Copy,PartialEq)]
         pub enum Func { $($fun),* }
         impl Func {
             pub fn parse(name:&[u8],arity:usize) -> Option<Self> {
-                Some(match (name,arity) { $(($name,$arity) => Self::$fun,)* _ => return None })
+                Some(match (name,arity) { $(($($name)|+,$arity) => Self::$fun,)* _ => return None })
             }
         }
     }
@@ -32,6 +32,9 @@ functions! {
     Abs b"abs" 0, Floor b"floor" 0, Ceil b"ceil" 0, Sqrt b"sqrt" 0, Round b"round" 0, Trunc b"trunc" 0, Fabs b"fabs" 0,
     Nan b"nan" 0, Infinite b"infinite" 0, IsNan b"isnan" 0, IsInfinite b"isinfinite" 0, IsFinite b"isfinite" 0, IsNormal b"isnormal" 0,
     Decnum b"have_decnum" 0, LiteralNumbers b"have_literal_numbers" 0,
+    Now b"now" 0, FromDate b"fromdate"|b"fromdateiso8601" 0, ToDate b"todate"|b"todateiso8601" 0,
+    Gmtime b"gmtime" 0, Localtime b"localtime" 0, Mktime b"mktime" 0,
+    Strptime b"strptime" 1, Strftime b"strftime" 1, Strflocaltime b"strflocaltime" 1,
     Path b"path" 1, Paths b"paths" 0..=1, GetPath b"getpath" 1, SetPath b"setpath" 2,
     Del b"del" 1, DelPaths b"delpaths" 1, Pick b"pick" 1, Recurse b"recurse" 0..=2,
     ToStream b"tostream" 0, FromStream b"fromstream" 1, TruncateStream b"truncate_stream" 1,
