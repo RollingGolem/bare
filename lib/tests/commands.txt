@@ -44,6 +44,7 @@ expr 123 + 456
 false
 file text text.gz text.zip
 file -bi records
+findmnt -nro FSTYPE -T text
 flock -n work/lock /bin/sh -c :
 fmt -w72 text
 fold -w40 text
@@ -71,6 +72,7 @@ look 012 keys
 ls -la text
 lscpu -p
 lscpu -J -C
+lslocks -p 2147483647 --noheadings -o TYPE,MODE,PATH
 md5sum big
 mkdir work/dir
 mkfifo work/f

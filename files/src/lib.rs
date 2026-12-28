@@ -21,6 +21,7 @@ pub mod lines;
 pub mod ls;
 pub mod lscpu;
 pub mod mode;
+pub mod mounts;
 pub mod names;
 pub mod objects;
 pub mod paste;
