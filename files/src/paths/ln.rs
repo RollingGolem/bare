@@ -26,7 +26,7 @@ fn valid_target(src: &[u8]) -> bool { !src.is_empty() && src.len() < PATH_MAX }
 struct Links {
     symbolic: bool, relative: Option<Relative>, follow: bool, allow_dir: bool, force: bool, interactive: bool,
     backup: Backup, suffix: &'static [u8], versions: BTreeMap<&'static [u8], Vec<u8>>, indexed: bool,
-    verbose: Option<Verbose>, input: Questions,
+    verbose: Option<Verbose>, input: Questions, random: temp::Random,
 }
 fn access_error(p: &[u8], e: i32) -> bool { say(&[b"failed to access ", &named(p), b": ", &sys::strerr(e)]); false }
 
@@ -35,7 +35,7 @@ pub(super) fn main(args: Args) -> i32 {
         "no-target-directory" b'T' 0, "force" b'f' 0, "interactive" b'i' 0, "suffix" b'S' 1, "target-directory" b't' 1,
         "logical" b'L' 0, "physical" b'P' 0, "relative" b'r' 0, "symbolic" b's' 0, "verbose" b'v' 0);
     let mut l = Links { symbolic: false, relative: None, follow: false, allow_dir: false, force: false, interactive: false,
-        backup: Backup::Off, suffix: b"~", versions: BTreeMap::new(), indexed: false, verbose: None, input: Questions(0) };
+        backup: Backup::Off, suffix: b"~", versions: BTreeMap::new(), indexed: false, verbose: None, input: Questions(0), random: temp::Random::new() };
     let mut relative = false;
     let (mut no_follow, mut literal, mut dir, mut backup, mut control, mut suffix) = (false, false, None, false, None, None);
     while let Some((c, a)) = option(&mut o, HELP) {
@@ -92,10 +92,12 @@ pub(super) fn main(args: Args) -> i32 {
     let protect = sources.len() > 1 && l.force && !l.symbolic && l.backup != Backup::Numbered;
     let mut made = BTreeSet::new();
     let mut failed = false;
+    let mut display = if leaf.is_none() { join(trim(dest), b"") } else { vec![] };
+    let prefix = display.len();
     for src in sources {
         let base = basename(src);
-        let joined = leaf.is_none().then(|| join(trim(dest), base));
-        if !l.make(src, dir.0, base, joined.as_deref().unwrap_or(dest), protect && made.contains(base)) { failed = true; }
+        let path = if leaf.is_some() { dest } else { display.truncate(prefix); display.extend(base); &display };
+        if !l.make(src, dir.0, base, path, protect && made.contains(base)) { failed = true; }
         else if protect { made.insert(base); }
     }
     (l.input.failed() || failed) as i32
@@ -117,7 +119,7 @@ fn through(src: &[u8], d: i32, leaf: &[u8], old: &sys::Stat) -> bool {
     let mut p = src.to_vec();
     for _ in 0..=40 {
         if sys::do_stat(&p, false).is_some_and(|s| same_entry(&p, d, leaf, old, &s)) { return true; }
-        let Some(target) = readlink(&p) else { break; };
+        let Ok(target) = path::readlink(&p) else { break; };
         let end = if target.starts_with(b"/") { 0 } else { rt::memrchr(&p, b'/').map_or(0, |i| i + 1) };
         p.truncate(end);
         p.extend(target);
@@ -191,7 +193,7 @@ impl Links {
                 }
             }
             let dst = Destination { d, dest: &to, old: &old, display: path };
-            if let Err((e, saving)) = replace(dst, source.as_ref(), src, self.interactive, backup.as_ref(), make) {
+            if let Err((e, saving)) = replace(dst, source.as_ref(), src, self.interactive, backup.as_ref(), &mut self.random, make) {
                 self.indexed = false;
                 if !saving { return self.error(src, path, e); }
                 say(&[b"cannot backup ", &named(path), b": ", &sys::strerr(e)]); return false;
@@ -260,7 +262,7 @@ struct Destination<'a> { d: i32, dest: &'a [u8], old: &'a sys::Stat, display: &'
 // Publish a finished link atomically. An exchange keeps the old name available
 // for rollback after a prompt or if the requested backup fails.
 fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive: bool, backup: Option<&BackupName>,
-           make: impl Fn(&[u8]) -> Result<i32, i32>) -> Result<(), (i32, bool)> {
+           random: &mut temp::Random, make: impl Fn(&[u8]) -> Result<i32, i32>) -> Result<(), (i32, bool)> {
     let Destination { d, dest, old, display } = dst;
     let matches = |p, s| sys::stat_at(d, p, false).is_ok_and(|cur| same(&cur, s));
     if backup.is_none() && source.is_some_and(|s| same(s, old)) {
@@ -269,7 +271,7 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
     let mut tmp = [0u8; 18];
     tmp[0] = b'.';
     loop {
-        temp::random(&mut tmp[1..17]).map_err(|e| (e, false))?;
+        random.fill(&mut tmp[1..17]).map_err(|e| (e, false))?;
         match make(&tmp) {
             Err(EEXIST) => continue, Err(e) => return Err((e, backup.is_some() && matches!(e, EACCES | EROFS))), Ok(_) => break,
         }
@@ -278,7 +280,7 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
     let cleanup = || { if matches(&tmp, &new) { let _ = unlinkat(d, &tmp, false); } };
     if let Some(s) = source {
         if !same(s, &new) { cleanup(); return Err((ESTALE, false)); }
-    } else if new.mode & sys::S_IFMT != S_IFLNK || readlinkat(d, &tmp).as_deref() != Some(src) {
+    } else if new.mode & sys::S_IFMT != S_IFLNK || !points_to(d, &tmp, src) {
         return Err((ESTALE, false));
     }
     if !matches(dest, old) { cleanup(); return Err((ESTALE, false)); }
@@ -302,11 +304,11 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
     Ok(())
 }
 
-fn readlink(p: &[u8]) -> Option<Vec<u8>> { readlinkat(CWD, &sys::cstr(p)) }
-fn readlinkat(d: i32, p0: &[u8]) -> Option<Vec<u8>> {
-    let mut b = [0u8; PATH_MAX];
-    let n = unsafe { rt::call(267, d as usize, p0.as_ptr() as usize, b.as_mut_ptr() as usize, b.len(), 0, 0) };
-    (n > 0 && n < b.len() as isize).then(|| b[..n as usize].to_vec())
+fn points_to(d: i32, path: &[u8], target: &[u8]) -> bool {
+    let mut buf = core::mem::MaybeUninit::<[u8; PATH_MAX]>::uninit();
+    let p = buf.as_mut_ptr().cast::<u8>();
+    let n = unsafe { rt::call(267, d as usize, path.as_ptr() as usize, p as usize, (target.len() + 1).min(PATH_MAX), 0, 0) };
+    n > 0 && (n as usize) < PATH_MAX && n as usize == target.len() && unsafe { core::slice::from_raw_parts(p, n as usize) } == target
 }
 struct Relative { cwd: Vec<u8>, dir: Vec<u8> }
 impl Relative {

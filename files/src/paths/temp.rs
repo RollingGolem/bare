@@ -11,20 +11,27 @@ The default is tmp.XXXXXXXXXX in $TMPDIR or /tmp.
       --suffix=SUFF   append SUFF after the Xs
 ";
 
-// Discard the last eight byte values so every letter has four representatives.
-pub(super) fn random(out: &mut [u8]) -> Result<(), i32> {
-    const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut i = 0;
-    let mut b = [0u8; 256];
-    while i < out.len() {
-        let n = unsafe { sys::getrandom(b.as_mut_ptr(), (out.len() - i + 8).min(b.len()), 0) };
-        if n < 0 && sys::errno() == sys::EINTR { continue; }
-        if n <= 0 { return Err(if n == 0 { 5 } else { sys::errno() }); }
-        for &c in &b[..n as usize] {
-            if c < 248 { out[i] = DIGITS[c as usize % 62]; i += 1; if i == out.len() { break; } }
+// Keep unused random bytes for the next link or collision retry.
+pub(super) struct Random { bytes: [u8; 256], left: usize }
+impl Random {
+    pub fn new() -> Self { Self { bytes: [0; 256], left: 0 } }
+    pub fn fill(&mut self, out: &mut [u8]) -> Result<(), i32> {
+        const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        for dest in out {
+            loop {
+                if self.left == 0 {
+                    let n = unsafe { sys::getrandom(self.bytes.as_mut_ptr(), self.bytes.len(), 0) };
+                    if n < 0 && sys::errno() == sys::EINTR { continue; }
+                    if n <= 0 { return Err(if n == 0 { 5 } else { sys::errno() }); }
+                    self.left = n as usize;
+                }
+                self.left -= 1;
+                let c = self.bytes[self.left];
+                if c < 248 { *dest = DIGITS[c as usize % 62]; break; }
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(super) fn main(args: Args) -> i32 {
@@ -66,8 +73,9 @@ pub(super) fn main(args: Args) -> i32 {
     let parent = if start == 0 { Fd(CWD) } else {
         match openat(CWD, &sys::cstr(&path[..start]), O_PATH | O_DIRECTORY, 0) { Ok(fd) => fd, Err(e) => return fail(e) }
     };
+    let mut random = Random::new();
     for _ in 0..238328 {
-        if let Err(e) = random(&mut p[end - n..end]) { return fail(e); }
+        if let Err(e) = random.fill(&mut p[end - n..end]) { return fail(e); }
         let name = &p[start..];
         let made = if dry {
             match sys::stat_at(CWD, name, false) { Ok(_) => Err(EEXIST), Err(sys::ENOENT) => Ok(None), Err(e) => Err(e) }
