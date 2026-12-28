@@ -132,15 +132,19 @@ pub fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<F
     let p = sys::cstr(path);
     check(unsafe { rt::call(437, dir as usize, p.as_ptr() as usize, how.as_ptr() as usize, 24, 0, 0) }).map(|n| Fd(n as i32))
 }
+/// Inspect a name without opening a device or following procfs magic links.
+pub fn pin(path: &[u8], flags: i32) -> Io<Fd> {
+    open2(CWD, path, (PATH | flags) as u64, 0, 2) // RESOLVE_NO_MAGICLINKS
+}
 pub fn regular(dir: i32, path: &[u8], confined: bool) -> Io<Fd> {
     open2(dir, path, REGULAR, 0, if confined { 0x0c } else { 0 })
 }
 /// Open a regular destination without truncating it. A new file must not exist.
-pub fn write_regular(path: &[u8], new: bool, append: bool) -> Io<Fd> {
+pub fn write_regular(parent: &Fd, leaf: &[u8], new: bool, append: bool) -> Io<Fd> {
     let mut flags = sys::O_WRONLY | 0o400000; // O_NOFOLLOW
     if new { flags |= sys::O_CREAT | sys::O_EXCL; }
     if append { flags |= sys::O_APPEND; }
-    open2(CWD, path, REGULAR | flags as u64, if new { 0o666 } else { 0 }, 0)
+    open2(parent.0, leaf, REGULAR | flags as u64, if new { 0o666 } else { 0 }, BENEATH)
 }
 /// Pin the regular file already inspected, rejecting a replacement or a borrowed stdio number.
 pub fn checked_regular(path: &[u8], expected: &Stat) -> Io<(Fd, Stat)> {
@@ -169,8 +173,11 @@ impl Fd {
         open2(self.0, name, (DIRECTORY | flags) as u64, 0, 0x0c)
     }
     pub fn dir(&self, name: &[u8]) -> Io<Fd> { self.beneath(name, PATH | DIRECTORY, 0) }
+    pub fn accessible(&self, mode: i32) -> bool {
+        sys::faccessat(self.0, b"\0", mode, AT_EMPTY as i32 | 0x200) == 0 // AT_EACCESS
+    }
     pub fn plain(&self) -> Option<()> {
-        if sys::faccessat(self.0, b"\0", 3, AT_EMPTY as i32 | 0x200) != 0 { return None; }
+        if !self.accessible(3) { return None; }
         let dir = open(self.0, b".", DIRECTORY, 0).ok()?;
         for key in [b"system.posix_acl_default\0".as_slice(), b"system.posix_acl_access\0"] {
             let r = unsafe { rt::call(193, dir.0 as usize, key.as_ptr() as usize, 0, 0, 0, 0) };

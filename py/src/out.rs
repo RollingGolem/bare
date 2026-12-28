@@ -14,6 +14,7 @@ pub struct Out {
     start: sys::Timespec,
 }
 pub struct Pending {
+    parent: fs::Fd,
     pub path: Vec<u8>,
     pub data: Vec<u8>,
     pub append: bool,
@@ -46,11 +47,11 @@ pub fn pieces(v: &[&[u8]]) {
     }
 }
 
-pub fn file(path: Vec<u8>, original: Option<sys::Stat>, append: bool) -> usize {
+pub fn file(parent: fs::Fd, path: Vec<u8>, original: Option<sys::Stat>, append: bool) -> usize {
     let files = &mut g().out.borrow_mut().files;
     if files.len() >= 1024 { over("many output files") }
     let i = files.len();
-    files.push(Pending { path, data: vec![], append, original });
+    files.push(Pending { parent, path, data: vec![], append, original });
     i
 }
 
@@ -63,10 +64,10 @@ pub fn write(i: usize, b: &[u8]) {
 
 impl Pending {
     fn publish(&self) -> fs::Io<()> {
-        let fd = fs::write_regular(&self.path, self.original.is_none(), self.append)?;
+        let fd = fs::write_regular(&self.parent, bare::path::base(&self.path), self.original.is_none(), self.append)?;
         if let Some(old) = &self.original {
             let now = fd.stat()?;
-            if fs::id(&now) != fs::id(old) { return Err(116); }
+            if now.nlink != 1 || fs::id(&now) != fs::id(old) { return Err(116); }
             if !self.append {
                 if (old.ctime, old.ctimensec) != (now.ctime, now.ctimensec) { return Err(116); }
                 fd.truncate(0)?;

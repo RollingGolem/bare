@@ -40,6 +40,19 @@ pub fn ordinary(fd: i32) {
     }
 }
 
+/// Inspect a path without opening a device or a virtual file, then read that inode.
+pub fn input_file(p: &[u8]) -> fs::Io<fs::Fd> {
+    let pin = fs::pin(p, 0)?;
+    ordinary(pin.0);
+    let st = pin.stat()?;
+    if fs::kind(&st) != sys::S_IFREG { over("a non-regular file") }
+    let path = format!("/proc/self/fd/{}", pin.0);
+    let fd = fs::regular(fs::CWD, path.as_bytes(), false)
+        .unwrap_or_else(|_| over("an unreadable file"));
+    if fs::id(&fd.stat()?) != fs::id(&st) { over("a changed file") }
+    Ok(fd)
+}
+
 /// For reading: all of it at once, unless it's big and may be gone through line by line.
 fn reader(p: &[u8], bin: bool, nl: bool, how: u8) -> Py<File> {
     if p.contains(&0) { over("a NUL in a path") }
@@ -47,12 +60,11 @@ fn reader(p: &[u8], bin: bool, nl: bool, how: u8) -> Py<File> {
         if f.append { over("reading after append") }
         Str::new(&f.data)
     } else {
-        let fd = match fs::regular(fs::CWD, p, false) {
+        let fd = match input_file(p) {
             Ok(fd) => fd,
             Err(e @ (2 | 13 | 20)) => return Err(err::os(e, p)),
             Err(_) => over("a non-regular file"),
         };
-        ordinary(fd.0);
         let size = fd.stat().unwrap_or_else(|_| over("missing file size")).size;
         if size > PIECE as i64 * 2 { return Ok(File::Big(Box::new(Big { fd, b: vec![], at: 0, bin, how }))); }
         Str::read(fd.0, size as usize).unwrap_or_else(|| over("a file that can't be read"))
@@ -77,15 +89,26 @@ fn waiting(p: &[u8]) -> Option<core::cell::Ref<'static, out::Pending>> {
 }
 fn create(p: &[u8], append: bool) -> usize {
     if p.contains(&0) || p.ends_with(b"/") || waiting(p).is_some() { over("a special or repeated destination") }
-    let original = sys::do_stat(p, false);
-    match &original {
-        Some(s) if fs::kind(s) == sys::S_IFREG && s.nlink == 1 => {
-            if sys::check_access(p, 2).is_err() { over("a protected file") }
+    let parent = fs::pin(path::dir(p), fs::DIRECTORY)
+        .unwrap_or_else(|_| over("a special or inaccessible directory"));
+    ordinary(parent.0);
+    let leaf = path::base(p);
+    let original = match parent.beneath(leaf, fs::PATH, 0) {
+        Ok(fd) => {
+            let st = fd.stat().unwrap_or_else(|_| over("an inaccessible destination"));
+            if fs::kind(&st) != sys::S_IFREG || st.nlink != 1 ||
+                (0..3).any(|n| sys::do_fstat(n).is_none_or(|s| fs::id(&s) == fs::id(&st))) {
+                over("a special or shared destination")
+            }
+            if !fd.accessible(2) { over("a protected file") }
+            Some(st)
         }
-        None if sys::errno() == sys::ENOENT && sys::check_access(path::dir(p), 3).is_ok() => (),
+        Err(sys::ENOENT) if parent.accessible(3) => None,
         _ => over("a non-regular or inaccessible destination"),
-    }
-    out::file(key(p), original, append)
+    };
+    let k = key(p);
+    if path::base(&k) != leaf { over("a changed destination") }
+    out::file(parent, k, original, append)
 }
 pub fn open(a: &[V], kw: &[(u32, V)]) -> Py<V> {
     only(a, 2, kw, &[N::mode, N::encoding, N::errors, N::newline]);
@@ -181,6 +204,7 @@ fn names(p: &[u8], library: bool) -> Py<Vec<Vec<u8>>> {
 fn fits(p: &[u8], n: &[u8]) -> bool { match p.first() { None => n.is_empty(), Some(b'*') => (0..=n.len()).any(|k| fits(&p[1..], &n[k..])), Some(b'?') => !n.is_empty() && fits(&p[1..], &n[n.iter().skip(1).position(|c| c & 0xC0 != 0x80).map_or(n.len(), |k| k + 1)..]), Some(c) => n.first() == Some(c) && fits(&p[1..], &n[1..]) } }
 /// Hidden: whether a pattern finds hidden names, as it does for paths.
 pub fn glob(pat: &[u8], hidden: bool) -> Py<Vec<Vec<u8>>> {
+    if !g().out.borrow().files.is_empty() { over("matching pending files") }
     if bare::sys::find(pat, b"**").is_some() || pat.contains(&b'[') || pat.ends_with(b"/") || bare::sys::find(pat, b"//").is_some() { over("such a pattern") }
     let mut v: Vec<Vec<u8>> = vec![if pat.first() == Some(&b'/') { b"/".to_vec() } else { vec![] }];
     let parts: Vec<&[u8]> = pat.split(|c| *c == b'/').filter(|c| !c.is_empty()).collect();

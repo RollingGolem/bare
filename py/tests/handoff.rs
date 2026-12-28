@@ -12,6 +12,7 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         ("; import os; os.path.getsize('log'); list({1,2})", true, 125),
         ("; print('live', flush=True); list({1,2})", true, 125),
         ("; list({1,2})", false, 0),
+        ("; import os; os.write(2, b'once'); list({1,2})", false, 0),
     ] {
         fs::write(&log, "before").unwrap();
         let (mut input, mut writer) = io::pipe().unwrap();
@@ -25,6 +26,7 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         let mut left = String::new();
         input.read_to_string(&mut left).unwrap();
         assert_eq!(result.status.code(), Some(status), "{result:?}");
+        if suffix.contains("os.write") { assert_eq!(result.stderr, b"once"); }
         let observed = (left, fs::read_to_string(&log).unwrap(), result.stdout);
         assert_eq!(observed, if status == 125 {
             ("input".into(), "before".into(), vec![])
@@ -32,6 +34,13 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
             ("".into(), "before!".into(), b"input\n".to_vec())
         });
     }
+    // A normal file can also be a live stream for this process.
+    let alias = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+        .current_dir(&dir).env_clear().env("BARE_PY_ONLY", "1").stdout(alias)
+        .args(["-c", "open('log','w').write('wrong')"]).output().unwrap();
+    assert_eq!(r.status.code(), Some(125));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "before!");
     fs::remove_file(log).unwrap();
     fs::remove_dir(dir).unwrap();
 }

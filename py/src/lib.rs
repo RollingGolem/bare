@@ -108,6 +108,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let argv = &*args.to_vec().leak();
     if !ARGS.with(|a| { if a.is_some() { false } else { *a = Some(argv); true } }) { return 125; }
     bare::RESCUE.with(|r| *r = Some(|| over("a mistake of ours")));
+    if !sys::stdio_open() { over("closed standard stream") }
     // Its rules are those of 3.15, and its text is UTF-8.
     if bare::path::readlink(b"/usr/libexec/bare/python3").is_ok_and(|p| !p.ends_with(b"python3.15")) { over("another version") }
     if fs::privileged() { over("a privileged process") }
@@ -121,8 +122,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if a == b"-c" { if i + 1 >= argv.len() { over("an option") } code = Some(argv[i + 1]); name = b"-c"; file = b"<string>".to_vec(); i += 2; break; }
         if a == b"-" { i += 1; break; }
         if a.first() != Some(&b'-') {
-            let Ok(fd) = fs::regular(fs::CWD, a, false) else { over("a non-regular or missing script") };
-            files::ordinary(fd.0);
+            let Ok(fd) = files::input_file(a) else { over("a non-regular or missing script") };
             let mut b = vec![];
             if sys::read_all(fd.0, &mut b).is_err() { over("an unreadable script") }
             code = Some(b.leak());
