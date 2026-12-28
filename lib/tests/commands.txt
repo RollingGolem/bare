@@ -52,6 +52,9 @@ id
 install -m644 text work/copy
 ionice
 join keys keys
+jq -r .path records
+jq -c select(.level=="warn") records
+jq -s add numbers
 link small work/link
 ln -s small work/link
 logname

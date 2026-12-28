@@ -47,12 +47,14 @@ fn fixtures() {
     if pid == 0 {
         let mut text = String::new();
         let mut keys = String::new();
+        let mut records = String::new();
         let mut numbers = String::new();
         let mut pairs = String::new();
         for i in 0..32768 {
             let k = (i * 7919) % 32768;
             let level = if i % 8 == 0 { "warn" } else { "info" };
             text.push_str(&format!("{level}:src/file-{k:05}.rs: line {} returned a result from the buffer\n", i % 317));
+            records.push_str(&format!("{{\"level\":\"{level}\",\"path\":\"src/file-{k:05}.rs\",\"n\":{i}}}\n"));
             keys.push_str(&format!("{i:05} value-{k}\n"));
             numbers.push_str(&format!("{k}\n"));
             pairs.push_str(&format!("{i} {}\n", i + 1));
@@ -61,6 +63,7 @@ fn fixtures() {
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
+        write("records", records.as_bytes());
         write("keys", keys.as_bytes());
         write("numbers", numbers.as_bytes());
         write("base58", &b"theQwickBrnFxJmpsVr9\n".repeat(8192));
