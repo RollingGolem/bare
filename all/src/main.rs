@@ -66,6 +66,7 @@ static TOOLS: &[Tool] = &[
     ("install", "coreutils", files::transfer::main),
     ("ionice", "util-linux-core", files::util::main),
     ("join", "coreutils", files::join::main),
+    ("journalctl", "systemd", files::journal::main),
     ("jq", "jq", jq::main),
     ("kill", "util-linux-core", files::util::main),
     ("link", "coreutils", files::paths::main),

@@ -23,12 +23,10 @@ fn number(s: &[u8]) -> Option<u64> {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    let Some((out, status)) = run(args) else { cli::original(args) };
-    let _ = sys::write_all(1, &out);
-    status
+    run(args).unwrap_or_else(|| cli::original(args))
 }
 
-fn run(args: &[&'static [u8]]) -> Option<(Vec<u8>, i32)> {
+fn run(args: &[&'static [u8]]) -> Option<i32> {
     let mut q = Query::parse(args)?;
     let mut j = file::Journal::open(&q)?;
     let mut status = 0;
@@ -63,5 +61,11 @@ fn run(args: &[&'static [u8]]) -> Option<(Vec<u8>, i32)> {
         }
     };
     j.unchanged()?;
-    Some((out, status))
+    if let Err(e) = sys::write_all(1, &out) {
+        if q.action == Action::Boots {
+            let _ = sys::write_all(2, &[b"Failed to print table: ".as_slice(), &sys::strerr(e), b"\n"].concat());
+            return Some(1);
+        }
+    }
+    Some(status)
 }
