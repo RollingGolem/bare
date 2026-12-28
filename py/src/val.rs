@@ -32,6 +32,11 @@ impl Str {
     fn with(cap: usize) -> Str { if cap > u32::MAX as usize - 32 { over("a huge text") } unsafe { let p = alloc::alloc::alloc(room(cap)) as *mut Head; p.write(Head { n: Cell::new(1), chars: Cell::new(u32::MAX), len: 0, cap: cap as u32 }); Str(NonNull::new_unchecked(p)) } }
     pub fn new(b: &[u8]) -> Str { Str::cat(b, b"") }
     pub fn cat(a: &[u8], b: &[u8]) -> Str { let mut s = Str::with(a.len() + b.len()); unsafe { let p = s.data(); ptr::copy_nonoverlapping(a.as_ptr(), p, a.len()); ptr::copy_nonoverlapping(b.as_ptr(), p.add(a.len()), b.len()); s.0.as_mut().len = (a.len() + b.len()) as u32; } s }
+    /// What a file of about n bytes has from here on.
+    pub fn read(fd: i32, n: usize) -> Option<Str> {
+        let mut s = Str::with(n + 16);
+        loop { unsafe { let h = s.0.as_mut(); if h.len == h.cap { let mut more = [0]; if bare::sys::read(fd, more.as_mut_ptr(), 1) != 1 { return Some(s); } s.push(&more); continue; } let k = bare::sys::read(fd, s.data().add(h.len as usize), (h.cap - h.len) as usize); if k < 0 { return None; } if k == 0 { return Some(s); } s.0.as_mut().len += k as u32; } }
+    }
     fn data(&self) -> *mut u8 { unsafe { (self.0.as_ptr() as *mut u8).add(HEAD) } }
     pub fn b(&self) -> &[u8] { unsafe { core::slice::from_raw_parts(self.data(), self.0.as_ref().len as usize) } }
     pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(unsafe { &self.0.as_ref().chars }) } }
@@ -47,6 +52,17 @@ impl Str {
 }
 impl Clone for Str { fn clone(&self) -> Str { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() + 1); Str(self.0) } }
 impl Drop for Str { fn drop(&mut self) { unsafe { let h = self.0.as_ref(); h.n.set(h.n.get() - 1); if h.n.get() == 0 { alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, room(h.cap as usize)); } } } }
+/// Values in one block that never change: count, how many, and they.
+#[repr(transparent)]
+pub struct Tup(NonNull<(Cell<u32>, u32)>);
+impl Tup {
+    fn lay(n: usize) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(8 + n * 16, 8) } }
+    /// Moves n values here from p.
+    pub unsafe fn from(p: *const V, n: usize) -> Tup { let q = alloc::alloc::alloc(Tup::lay(n)); *(q as *mut [u32; 2]) = [1, n as u32]; ptr::copy_nonoverlapping(p, q.add(8) as *mut V, n); Tup(NonNull::new_unchecked(q as *mut _)) }
+}
+impl core::ops::Deref for Tup { type Target = [V]; #[inline(always)] fn deref(&self) -> &[V] { unsafe { let q = self.0.as_ptr() as *const u8; core::slice::from_raw_parts(q.add(8) as *const V, *(q as *const u32).add(1) as usize) } } }
+impl Clone for Tup { #[inline(always)] fn clone(&self) -> Tup { let n = unsafe { &self.0.as_ref().0 }; n.set(n.get() + 1); Tup(self.0) } }
+impl Drop for Tup { #[inline(always)] fn drop(&mut self) { unsafe { let n = &self.0.as_ref().0; n.set(n.get() - 1); if n.get() == 0 { let n = self.len(); for i in 0..n { drop(ptr::read(&self[i])); } alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, Tup::lay(n)); } } } }
 /// A look at text, short or long.
 #[derive(Clone, Copy)]
 pub struct Text<'a> { pub b: &'a [u8], n: Option<&'a Cell<u32>> }
@@ -65,8 +81,8 @@ pub fn chars(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.iter().ma
 #[repr(u8)]
 pub enum V {
     Undef, None, Bool(bool), Int(i64), Float(f64), /** Up to 14 bytes, the rest of them 0. Text is long only if it has to be. */ Short(u8, [u8; 14]), Mod(Mo), Fn(Mo, N),
-    Str(Str), List(Rc<List>), Tuple(Rc<Box<[V]>>), Dict(Rc<Dict>), Set(Rc<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Rc<It>), View(Rc<(Rc<Dict>, N)>), Bytes(Str), Path(Str), File(Rc<File>),
-    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<V>), Class(Rc<Class>), Obj(Rc<Obj>),
+    Str(Str), List(Rc<List>), Tuple(Tup), Dict(Rc<Dict>), Set(Rc<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Rc<It>), View(Rc<(Rc<Dict>, N)>), Bytes(Str), Path(Str), File(Rc<File>),
+    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<V>), Class(Rc<Class>), Obj(Obj),
 }
 pub const HEAP: u8 = 8;
 impl V {
@@ -79,11 +95,33 @@ impl Clone for V {
     fn clone(&self) -> V { unsafe { if self.tag() >= HEAP { let n = *(self as *const V as *const *mut u32).add(1); *n += 1; } ptr::read(self) } }
 }
 pub struct Fun { pub code: &'static Code, pub defaults: Vec<V>, pub free: Vec<V> }
-pub enum File { /** Text, where it's read next, and whether it's bytes. */ In(Str, usize, bool), Out(Rc<Vec<u8>>, bool), Stdin, Stdout, Stderr }
+pub enum File { /** Text, where it's read next, and whether it's bytes. */ In(Str, usize, bool), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(Rc<Vec<u8>>, bool), Stdin, Stdout, Stderr }
 /// Objects keep their fields in the order of a list that all of a class share.
 pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: Vec<u32> }
+/// In one block: count, how many fields are set, their class, where they are, room for as many as others of the class had. If
+/// there come more, they move out.
+#[repr(transparent)]
+pub struct Obj(NonNull<Body>);
 #[repr(C)]
-pub struct Obj { pub class: Rc<Class>, pub v: Vec<V> }
+pub struct Body { n: Cell<u32>, pub len: u32, pub class: Rc<Class>, pub p: *mut V, own: u32, pub cap: u32 }
+impl Obj {
+    fn lay(n: usize) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(32 + n * 16, 8) } }
+    pub fn new(class: Rc<Class>) -> Obj { unsafe { let n = class.fields.len(); let q = alloc::alloc::alloc(Obj::lay(n)); (q as *mut Body).write(Body { n: Cell::new(1), len: 0, class, p: q.add(32) as *mut V, own: n as u32, cap: n as u32 }); Obj(NonNull::new_unchecked(q as *mut Body)) } }
+    pub fn is(&self, o: &Obj) -> bool { self.0 == o.0 }
+    pub fn addr(&self) -> usize { self.0.as_ptr() as usize }
+    pub fn v(&self) -> &[V] { unsafe { core::slice::from_raw_parts(self.p, self.len as usize) } }
+    pub fn set(&self, i: usize, v: V) {
+        unsafe {
+            let b = &mut *self.0.as_ptr(); if i < b.len as usize { *b.p.add(i) = v; return; }
+            if i >= b.cap as usize { let to = (i + 1).max(4); let l = core::alloc::Layout::from_size_align_unchecked(to * 16, 8); let q = alloc::alloc::alloc(l) as *mut V; ptr::copy_nonoverlapping(b.p, q, b.len as usize); self.free(); b.p = q; b.cap = to as u32; }
+            while (b.len as usize) < i { b.p.add(b.len as usize).write(V::Undef); b.len += 1; } b.p.add(i).write(v); b.len = i as u32 + 1;
+        }
+    }
+    unsafe fn free(&self) { if self.p as usize != self.addr() + 32 { alloc::alloc::dealloc(self.p as *mut u8, core::alloc::Layout::from_size_align_unchecked(self.cap as usize * 16, 8)); } }
+}
+impl core::ops::Deref for Obj { type Target = Body; #[inline(always)] fn deref(&self) -> &Body { unsafe { self.0.as_ref() } } }
+impl Clone for Obj { #[inline(always)] fn clone(&self) -> Obj { self.n.set(self.n.get() + 1); Obj(self.0) } }
+impl Drop for Obj { fn drop(&mut self) { self.n.set(self.n.get() - 1); if self.n.get() == 0 { unsafe { for i in 0..self.len as usize { drop(ptr::read(self.p.add(i))); } self.free(); let n = self.own as usize; ptr::drop_in_place(&mut (*self.0.as_ptr()).class); alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, Obj::lay(n)); } } } }
 impl Class { pub fn find(&self, n: u32) -> Option<&V> { self.own.iter().find(|x| x.0 == n).map(|x| &x.1).or_else(|| self.base.as_ref().and_then(|b| b.find(n))) } }
 
 // ---- lists ----
@@ -204,12 +242,14 @@ pub fn same(a: &V, b: &V) -> bool {
         (V::Fn(a, x), V::Fn(b, y)) => a == b && x == y, (V::Range(_) | V::View(_), V::Range(_) | V::View(_)) => over("comparing such things"),
         (V::Fun(a), V::Fun(b)) => a.is(b), (V::Class(a), V::Class(b)) => a.is(b), (V::Obj(a), V::Obj(b)) => a.is(b),
         (V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_), V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_)) => over("comparing such things"),
-        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => a == b, (Some(a), Some(b)) => a.f() == b.f(), _ => false },
+        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => a == b, (Some(a), Some(b)) => a.exact() == b.exact(), _ => false },
     }
 }
 #[derive(Clone, Copy)]
 pub enum Num { I(i64), F(f64) }
-impl Num { pub fn f(self) -> f64 { match self { Num::I(i) => { if i.unsigned_abs() > 1 << 53 { over("a big whole number as a fraction") } i as f64 } Num::F(f) => f } } }
+impl Num { pub fn f(self) -> f64 { match self { Num::I(i) => i as f64, Num::F(f) => f } }
+    /// The same, where rounding would matter.
+    pub fn exact(self) -> f64 { if let Num::I(i) = self { if i.unsigned_abs() > 1 << 53 { over("a big whole number as a fraction") } } self.f() } }
 #[inline(always)]
 pub fn num(v: &V) -> Option<Num> { Some(match v { V::Int(i) => Num::I(*i), V::Bool(b) => Num::I(*b as i64), V::Float(f) => Num::F(*f), _ => return None }) }
 pub fn cmp(a: &V, b: &V) -> Option<core::cmp::Ordering> {
@@ -218,12 +258,12 @@ pub fn cmp(a: &V, b: &V) -> Option<core::cmp::Ordering> {
         (V::Bytes(a), V::Bytes(b)) => Some(a.b().cmp(b.b())), (V::Path(a), V::Path(b)) => Some(a.b().split(|c| *c == b'/').cmp(b.b().split(|c| *c == b'/'))),
         (V::List(a), V::List(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(&x, &y) { return cmp(&x, &y); } } Some(a.len().cmp(&b.len())) }
         (V::Tuple(a), V::Tuple(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(x, y) { return cmp(x, y); } } Some(a.len().cmp(&b.len())) }
-        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => Some(a.cmp(&b)), (Some(a), Some(b)) => a.f().partial_cmp(&b.f()), _ => over("ordering such things") },
+        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => Some(a.cmp(&b)), (Some(a), Some(b)) => a.exact().partial_cmp(&b.exact()), _ => over("ordering such things") },
     }
 }
 pub fn s(b: impl AsRef<[u8]>) -> V { let b = b.as_ref(); if b.len() <= 14 { let mut x = [0; 14]; for i in 0..b.len() { x[i] = b[i]; } V::Short(b.len() as u8, x) } else { V::Str(Str::new(b)) } }
 pub fn list(v: Vec<V>) -> V { V::List(Rc::new(v.into())) }
-pub fn tuple(v: Vec<V>) -> V { V::Tuple(Rc::new(v.into_boxed_slice())) }
+pub fn tuple(mut v: Vec<V>) -> V { unsafe { let t = Tup::from(v.as_ptr(), v.len()); v.set_len(0); V::Tuple(t) } }
 pub fn iter(v: Vec<V>) -> V { V::Iter(Rc::new(It::Own(v.into_iter()))) }
 pub fn raw(b: &[u8]) -> V { V::Bytes(Str::new(b)) }
 

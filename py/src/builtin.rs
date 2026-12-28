@@ -50,13 +50,13 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
             only(&a, usize::MAX, &kw, &[sep, end, file, flush]);
             let t = |n, d: &[u8]| match named(n) { None | Some(V::None) => d.to_vec(), Some(t) => t.bytes().unwrap_or_else(|| over("such an argument")).to_vec() };
             let (sp, fin) = (t(sep, b" "), t(end, b"\n")); let mut o = vec![];
-            for (i, x) in a.iter().enumerate() { if i > 0 { o.extend(&sp); } if let Some(t) = x.bytes() { o.extend(t); } else { o.extend(text::string(x)); } }
+            for (i, x) in a.iter().enumerate() { if i > 0 { o.extend(&sp); } if let Some(t) = x.bytes() { o.extend(t); } else { text::write(x, &mut o); } }
             o.extend(fin);
             match named(file) { None | Some(V::None) => files::print(1, &o), Some(f) => { method_of(f, write, vec![s(o)]); } } V::None
         }
         open => files::open(&a, &kw),
         N::len => V::Int(crate::vm::len(one()) as i64),
-        str => { if !kw.is_empty() || a.len() > 1 { over("such arguments") } a.first().map_or(s(""), |v| if v.text().is_some() { v.clone() } else { s(text::string(v)) }) }
+        str => { if !kw.is_empty() || a.len() > 1 { over("such arguments") } a.first().map_or(s(""), |v| if v.text().is_some() { v.clone() } else { let mut o = Vec::with_capacity(24); text::write(v, &mut o); s(o) }) }
         repr => s(text::repr(one())),
         int => {
             let base = match arg(&a, &kw, 1, default) { None => 10, Some(V::Int(b)) => *b as u32, _ => over("such an argument") }; if !kw.is_empty() || a.len() > 2 { over("such arguments") }

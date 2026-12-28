@@ -25,6 +25,9 @@ fn general(f: f64, p: usize) -> String {
     if e >= -4 && e < p as i32 { cut(&format!("{:.*}", (p as i32 - 1 - e) as usize, f)) } else { let (m, x) = t.split_once('e').unwrap(); power(&format!("{}e{x}", cut(m))) }
 }
 pub fn repr(v: &V) -> Vec<u8> { let mut o = vec![]; show(v, &mut o); o }
+/// As str() shows it.
+pub fn write(v: &V, o: &mut Vec<u8>) { match v { V::Int(i) => number(*i, o), V::Path(s) => o.extend_from_slice(s.b()), _ => match v.bytes() { Some(b) => o.extend_from_slice(b), None => show(v, o) } } }
+fn number(i: i64, o: &mut Vec<u8>) { let mut b = [0; 20]; let mut k = 20; let mut n = i.unsigned_abs(); loop { k -= 1; b[k] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } } if i < 0 { o.push(b'-'); } o.extend_from_slice(&b[k..]); }
 pub fn string(v: &V) -> Vec<u8> { match v { V::Path(s) => s.b().to_vec(), _ => match v.bytes() { Some(b) => b.to_vec(), None => repr(v) } } }
 fn quoted(s: Text, o: &mut Vec<u8>) {
     let q = if s.b.contains(&b'\'') && !s.b.contains(&b'"') { '"' } else { '\'' };
@@ -42,7 +45,7 @@ fn show(v: &V, o: &mut Vec<u8>) {
     if let Some(t) = v.text() { return quoted(t, o); }
     let mut row = |a: &[u8], z: &[u8], v: &[V]| { o.extend(a); for (i, x) in v.iter().enumerate() { if i > 0 { o.extend(b", "); } show(x, o); } o.extend(z); };
     match v {
-        V::None => o.extend(b"None"), V::Bool(b) => o.extend(if *b { &b"True"[..] } else { b"False" }), V::Int(i) => o.extend(format!("{i}").bytes()), V::Float(f) => o.extend(float(*f).bytes()),
+        V::None => o.extend(b"None"), V::Bool(b) => o.extend(if *b { &b"True"[..] } else { b"False" }), V::Int(i) => number(*i, o), V::Float(f) => o.extend(float(*f).bytes()),
         V::Path(s) => { o.extend(b"PosixPath("); quoted(s.t(), o); o.push(b')'); }
         V::List(l) => row(b"[", b"]", &l.all()), V::Tuple(l) => row(b"(", if l.len() == 1 { b",)" } else { b")" }, l),
         V::Set(d) => if d.n == 0 { o.extend(b"set()") } else { let l = all(v); row(b"{", b"}", &l) },
@@ -136,7 +139,9 @@ pub fn replace(h: &[u8], a: &[u8], b: &[u8], max: usize) -> Vec<u8> { let mut o 
 pub fn word(t: &str, i: usize) -> Option<(&str, usize)> {
     let b = t.as_bytes(); let blank = |c: u8| c == b' ' || (9..=13).contains(&c) || (28..=31).contains(&c);
     let mut a = i; while a < b.len() && blank(b[a]) { a += 1; }
-    let mut e = a; while e < b.len() && b[e] < 128 && !blank(b[e]) { e += 1; }
+    // 16 bytes at a time: up to a blank or another script.
+    let mut e = a; while e + 16 <= b.len() { use core::arch::x86_64::*; let m = unsafe { let v = _mm_loadu_si128(b.as_ptr().add(e) as *const _); _mm_movemask_epi8(_mm_cmpgt_epi8(_mm_set1_epi8(33), v)) }; if m == 0 { e += 16; continue; } e += m.trailing_zeros() as usize; break; }
+    while e < b.len() && b[e] < 128 && !blank(b[e]) { e += 1; }
     if e == b.len() || b[e] < 128 { return if e > a { Some((&t[a..e], e)) } else { None }; }
     // Other scripts have other blanks.
     let r = t[i..].trim_start_matches(space); if r.is_empty() { return None; } let a = t.len() - r.len(); let e = r.find(space).map_or(t.len(), |k| a + k); Some((&t[a..e], e))
@@ -191,6 +196,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
         N::splitlines => { only(a, 1, kw, &[N::keepends]); let i = It::Lines(o.clone(), 0, arg(a, kw, 0, N::keepends).is_some_and(truth)); if lazy { V::Iter(Rc::new(i)) } else { gather(i) } }
         N::strip | N::lstrip | N::rstrip => { let r = trim(t.str(), match a.first() { None | Some(V::None) => None, _ => Some(text(0).str()) }, n != N::rstrip, n != N::lstrip); if r.len() == b.len() { o.clone() } else { s(r) } }
         N::join => { let mut o = vec![]; let mut first = true; if a.is_empty() { over("a missing argument") } each(&a[0], &mut |x| { let Some(x) = x.bytes() else { over("joining other things than text") }; if !first { o.extend(b); } first = false; o.extend(x); true }); s(o) }
+        N::lower if b.is_ascii() => s(b.to_ascii_lowercase()), N::upper if b.is_ascii() => s(b.to_ascii_uppercase()),
         N::lower | N::upper => { if !t.str().is_ascii() && t.str().contains(['Σ', 'ß', 'İ', 'ŉ']) { over("odd letters") } s(if n == N::lower { t.str().to_lowercase() } else { t.str().to_uppercase() }) }
         N::isdigit | N::isalpha | N::isalnum | N::isspace | N::isupper | N::islower => {
             if n == N::isspace { return V::Bool(!b.is_empty() && t.str().chars().all(space)); }

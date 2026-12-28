@@ -24,12 +24,12 @@ pub const CONST: u16 = 0x8000;
 pub const LAST: u16 = 0x4000;
 impl Op { pub fn to(&self) -> usize { self.b as usize | (self.c as usize) << 16 } }
 pub struct Code {
-    pub ops: Vec<Op>, pub k: Vec<V>, pub regs: usize, /** Its variables come first. */ pub vars: usize, pub def: usize, pub params: Vec<(u32, bool)>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub gen: bool, pub class: bool,
+    pub ops: Vec<Op>, pub k: Vec<V>, pub regs: usize, /** Its variables come first. */ pub vars: usize, pub def: usize, pub params: Vec<(u32, bool)>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub gen: bool, pub class: bool, /** Calls nothing that needs registers behind its own. */ pub leaf: bool,
     /** Variables that may be read before they're set. */ pub unset: Vec<u16>, /** Where the variables of outer functions are when it's made: here in a register, or already from outside. */ pub free: Vec<(bool, u16)>, pub inner: Vec<&'static Code>, pub names: Vec<(u32, u32)>, pub calls: Vec<Vec<u32>>, pub formats: Vec<Vec<(Vec<u8>, u8, u16)>>,
     /** Of the module: globals that functions use. */ pub shared: Vec<bool>, pub jit: crate::jit::State,
 }
-struct Loop { breaks: Vec<usize>, again: usize, next: Vec<usize>, iter: Option<u16> }
-struct C<'a> { t: &'a Tree, f: usize, d: Code, top: usize, set: Vec<bool>, loops: Vec<Loop>, free: Vec<(u32, u32)>, shared: &'a [(u32, u32)], globals: &'a [bool] }
+struct Loop { breaks: Vec<usize>, again: usize, next: Vec<usize>, iter: Vec<u16> }
+struct C<'a> { t: &'a Tree, f: usize, d: Code, top: usize, set: Vec<bool>, loops: Vec<Loop>, free: Vec<(u32, u32)>, shared: &'a [(u32, u32)], globals: &'a [bool], /** In a body that's there several times. */ flat: bool }
 
 pub fn compile(t: &Tree) -> &'static Code {
     let mut shared: Vec<(u32, u32)> = vec![]; let mut globals = vec![false; t.scopes[0].n as usize];
@@ -41,9 +41,10 @@ impl<'a> C<'a> {
     fn new(t: &'a Tree, f: usize, shared: &'a [(u32, u32)], globals: &'a [bool]) -> C<'a> {
         let n = t.scopes[f].n as usize;
         let names = t.scopes[f].vars.clone();
-        C { t, f, top: n, set: vec![false; n], loops: vec![], free: vec![], shared, globals, d: Code { ops: vec![], k: vec![], regs: n, vars: n, def: f, params: vec![], only: usize::MAX, star: None, kw: None, gen: false, unset: vec![], free: vec![], inner: vec![], names, class: false, calls: vec![], formats: vec![], shared: vec![], jit: Default::default() } }
+        C { t, f, top: n, set: vec![false; n], loops: vec![], free: vec![], shared, globals, flat: false, d: Code { ops: vec![], k: vec![], regs: n, vars: n, def: f, params: vec![], only: usize::MAX, star: None, kw: None, gen: false, unset: vec![], free: vec![], inner: vec![], names, class: false, leaf: false, calls: vec![], formats: vec![], shared: vec![], jit: Default::default() } }
     }
-    fn end(mut self) -> &'static Code { let n = self.konst(V::None); self.op(O::Return, 0, n, 0); if self.d.regs >= LAST as usize || self.d.ops.len() >= 60000 || self.d.k.len() >= CONST as usize { over("a huge function") } Box::leak(Box::new(self.d)) }
+    fn end(mut self) -> &'static Code { let n = self.konst(V::None); self.op(O::Return, 0, n, 0); if self.d.regs >= LAST as usize || self.d.ops.len() >= 60000 || self.d.k.len() >= CONST as usize { over("a huge function") }
+        self.d.leaf = !self.d.ops.iter().any(|p| matches!(p.o, O::Call | O::CallNamed | O::CallAll | O::Method | O::MethodNamed | O::Class)); Box::leak(Box::new(self.d)) }
     fn op(&mut self, o: O, a: u16, b: u16, c: u16) -> usize { self.d.ops.push(Op { o, t: 0, u: 0, w: 0, a, b, c, x: 0 }); self.d.ops.len() - 1 }
     fn opx(&mut self, o: O, a: u16, b: u16, c: u16, x: usize) -> usize { let i = self.op(o, a, b, c); if x > 65535 { over("a huge script") } self.d.ops[i].x = x as u16; i }
     fn konst(&mut self, v: V) -> u16 { if let Some(i) = self.d.k.iter().position(|k| match (k, &v) { (V::Int(a), V::Int(b)) => a == b, (V::Float(a), V::Float(b)) => a.to_bits() == b.to_bits(), (V::None, V::None) => true, (V::Bool(a), V::Bool(b)) => a == b, (V::Short(..), V::Short(..)) => same(k, &v), _ => false }) { return i as u16 | CONST; } self.d.k.push(v); (self.d.k.len() - 1) as u16 | CONST }
@@ -113,7 +114,7 @@ impl<'a> C<'a> {
                 let forever = matches!(c, E::Const(V::Bool(true))) || matches!(c, E::Const(V::Int(1)));
                 let no = if forever { vec![] } else { self.test(c, false) };
                 let was = self.set.clone(); let head = self.op(O::Loop, 0, 0, 0);
-                self.loops.push(Loop { breaks: vec![], again: head, next: vec![], iter: None }); self.block(b); let l = self.loops.pop().unwrap();
+                self.loops.push(Loop { breaks: vec![], again: head, next: vec![], iter: vec![] }); self.block(b); let l = self.loops.pop().unwrap();
                 self.patch(&l.next);
                 if forever { self.jump(Some(l.again)); } else { for j in self.test(c, true) { self.aim(j, l.again); } }
                 self.set = was; self.patch(&no); self.block(e); self.patch(&l.breaks);
@@ -121,7 +122,7 @@ impl<'a> C<'a> {
             S::Def(t, d) => { let r = self.fun(d, None); self.store(t, r); }
             S::Class(t, b, d) => { let b = b.as_ref().map(|b| self.ex(b, None)); let b = b.unwrap_or_else(|| self.konst(V::None)); let i = self.sub(d); let r = self.temp(); self.opx(O::Class, r, b, i as u16, d.only); self.store(t, r | LAST); }
             S::Return(e) => { let r = match e { Some(e) => self.ex(e, None), None => self.konst(V::None) }; self.op(O::Return, 0, r, 0); }
-            S::Break => { let it = self.loops.last().unwrap_or_else(|| over("break outside")).iter; if let Some(i) = it { self.op(O::Done, i, 0, 0); } let j = self.jump(None); self.loops.last_mut().unwrap().breaks.push(j); }
+            S::Break => { let it = self.loops.last().unwrap_or_else(|| over("break outside")).iter.clone(); for i in it { self.op(O::Done, i, 0, 0); } let j = self.jump(None); self.loops.last_mut().unwrap().breaks.push(j); }
             S::Continue => { let j = self.jump(None); self.loops.last_mut().unwrap_or_else(|| over("continue outside")).next.push(j); }
             S::Import(t, v) => { let k = self.konst(v.clone()); self.store(t, k); }
             S::Assert(e) => { let ok = self.test(e, true); self.op(O::Fail, 0, 0, 0); self.patch(&ok); }
@@ -168,26 +169,57 @@ impl<'a> C<'a> {
     fn keep(&mut self, e: &E) -> u16 { match e { E::Const(_) => self.ex(e, None), E::Name(n) if self.is_reg(*n).is_some_and(|r| !self.moving(r)) => self.load(*n, None), _ => { let r = self.temp(); self.into(e, r); r | LAST } } }
 
     // ---- loops ----
+    /// Whether it calls the builtin n, with some arguments.
+    fn builtin<'e>(&self, e: &'e E, n: N, args: core::ops::Range<usize>) -> Option<&'e [E]> { if let E::Call(f, a, k) = e { if let E::Name(f) = &**f { let (_, o, s) = self.t.at[*f as usize]; if o == BUILTIN && s == n as u32 && k.is_empty() && args.contains(&a.len()) && !a.iter().any(|e| matches!(e, E::Star(_) | E::Comp(3, ..))) { return Some(a); } } } None }
+    fn start(&mut self, i: &E, it: u16) {
+        if let Some(a) = self.builtin(i, N::range, 1..4) { let b = self.row(a); self.op(O::Range, it, b, a.len() as u16); return; }
+        let v = match i { E::Call(f, a, k) => if let E::Attr(o, n) = &**f { self.method(o, *n, a, k, None, true) } else { self.ex(i, None) }, E::Comp(3, g, v) => self.listing(0, g, v), _ => self.ex(i, None) };
+        self.op(O::Iter, it, v, 0);
+    }
     fn each(&mut self, t: &E, i: &E, body: &mut dyn FnMut(&mut C<'a>), last: Option<&[S]>) {
-        let base = self.top; let it = self.temp(); self.temp(); self.temp();
-        match i {
-            E::Call(f, a, k) if k.is_empty() && (1..4).contains(&a.len()) && matches!(&**f, E::Name(n) if self.t.at[*n as usize].1 == BUILTIN && self.t.at[*n as usize].2 == N::range as u32) && !a.iter().any(|e| matches!(e, E::Star(_))) => { let b = self.row(a); self.op(O::Range, it, b, a.len() as u16); }
-            _ => { let v = if let E::Call(f, a, k) = i { if let E::Attr(o, n) = &**f { self.method(o, *n, a, k, None, true) } else { self.ex(i, None) } } else { self.ex(i, None) }; self.op(O::Iter, it, v, 0); }
-        } self.top = it as usize + 3;
+        let base = self.top;
+        let row = match t { E::Tuple(v) if v.len() > 1 && !v.iter().any(|e| matches!(e, E::Star(_))) => Some(&v[..]), _ => None };
+        // A few pairs that are written out: once through for each, without making them.
+        if let (Some(w), E::Tuple(v) | E::List(v)) = (row, i) { if !self.flat && (1..9).contains(&v.len()) && v.iter().all(|e| matches!(e, E::Tuple(x) | E::List(x) if x.len() == w.len() && !x.iter().any(|e| matches!(e, E::Star(_))))) { return self.unroll(w, v, body, last); } }
+        // zip() and enumerate() count and step here.
+        let (mut from, mut count): (Vec<&E>, _) = (vec![i], None);
+        if let Some(w) = row { if let Some(a) = self.builtin(i, N::zip, 2..5) { if a.len() == w.len() { from = a.iter().collect(); } } if w.len() == 2 { if let Some(a) = self.builtin(i, N::enumerate, 1..3) { from = vec![&a[0]]; count = Some(a.get(1)); } } }
+        let its: Vec<u16> = from.iter().map(|_| { let r = self.temp(); self.temp(); self.temp(); r }).collect(); let counter = count.map(|_| self.temp()); let hold = self.top;
+        for (e, it) in from.iter().zip(&its) { self.start(e, *it); self.top = hold; }
+        if let (Some(c), Some(e)) = (counter, count) { match e { Some(e) => self.into(e, c), None => { let z = self.konst(V::Int(0)); self.op(O::Move, c, z, 0); } } }
+        let many = its.len() > 1 || counter.is_some();
         let enter = self.jump(None); let head = self.op(O::Loop, 0, 0, 0); let was = self.set.clone();
         // The step is at the end of a round; the first one jumps there.
-        self.loops.push(Loop { breaks: vec![], again: head, next: vec![enter], iter: Some(it) });
-        let row = match t { E::Tuple(v) if v.len() > 1 && !v.iter().any(|e| matches!(e, E::Star(_))) => Some(v), _ => None };
+        self.loops.push(Loop { breaks: vec![], again: head, next: vec![enter], iter: its.clone() });
         let own = if let E::Name(n) = t { self.is_reg(*n) } else { None };
         let to = own.unwrap_or(self.top as u16); if own.is_none() { for _ in 0..row.map_or(1, |r| r.len()) { self.temp(); } }
         if let Some(r) = own { self.set[r as usize] = true; } else if let Some(v) = row { self.stores(v, to); } else { self.store(t, to | LAST); }
-        self.top = it as usize + 3;
+        self.top = hold;
         body(self);
         let l = self.loops.pop().unwrap(); self.patch(&l.next);
-        let n = if let Some(v) = row { self.opx(O::NextAll, to, it, 0, v.len()) } else { self.op(O::Next, to, it, 0) };
-        self.jump(Some(l.again)); self.patch(&[n]); self.set = was;
+        if many {
+            let ends: Vec<usize> = its.iter().enumerate().map(|(k, it)| self.op(O::Next, to + k as u16 + counter.is_some() as u16, *it, 0)).collect();
+            if let Some(c) = counter { self.op(O::Move, to, c, 0); let one = self.konst(V::Int(1)); self.op(O::Add, c, c, one); }
+            self.jump(Some(l.again)); let mut out = vec![];
+            // One of them is at its end: the values of those before it and the others go.
+            for (k, e) in ends.iter().enumerate() { self.patch(&[*e]); for j in 0..k { self.op(O::Unset, to + j as u16, 0, 0); } for (j, it) in its.iter().enumerate() { if j != k { self.op(O::Done, *it, 0, 0); } } if k + 1 < ends.len() { out.push(self.jump(None)); } }
+            self.patch(&out);
+        } else { let n = if let Some(v) = row { self.opx(O::NextAll, to, its[0], 0, v.len()) } else { self.op(O::Next, to, its[0], 0) }; self.jump(Some(l.again)); self.patch(&[n]); }
+        self.set = was;
         if let Some(e) = last { self.block(e); }
         self.patch(&l.breaks); self.top = base;
+    }
+    fn unroll(&mut self, t: &[E], v: &[E], body: &mut dyn FnMut(&mut C<'a>), last: Option<&[S]>) {
+        let base = self.top; let all: Vec<&E> = v.iter().flat_map(|e| if let E::Tuple(x) | E::List(x) = e { x.iter() } else { [].iter() }).collect();
+        let b = self.top as u16; for _ in &all { self.temp(); } for (i, e) in all.iter().enumerate() { self.into(e, b + i as u16); }
+        let was = self.set.clone(); let mut breaks = vec![]; let top = self.top; self.flat = true;
+        for i in 0..v.len() {
+            self.stores(t, b + (i * t.len()) as u16); self.loops.push(Loop { breaks: vec![], again: 0, next: vec![], iter: vec![] }); body(self); let l = self.loops.pop().unwrap();
+            // Leaving early leaves the rest of the values behind.
+            if !l.breaks.is_empty() { let go = self.jump(None); self.patch(&l.breaks); for r in b as usize + (i + 1) * t.len()..top { self.op(O::Unset, r as u16, 0, 0); } breaks.push(self.jump(None)); self.patch(&[go]); }
+            self.patch(&l.next); self.top = top;
+        }
+        self.flat = false; self.set = was; if let Some(e) = last { self.block(e); } self.patch(&breaks); self.top = base;
     }
     fn comp(&mut self, v: &[(E, E, Vec<E>)], give: &mut dyn FnMut(&mut C<'a>)) {
         let Some((t, i, ifs)) = v.first() else { return give(self) };
@@ -326,11 +358,11 @@ impl<'a> C<'a> {
             N::min | N::max => { self.op(O::Unset, r, 0, 0); self.comp(v, &mut |c| { let top = c.top; let x = c.ex(&g[0], None); c.op(O::Best, r, x, (f == N::max) as u16); c.top = top; }); self.op(O::Check, r, 0, 0); }
             N::any | N::all => {
                 let on = f == N::any; let (y, n) = (self.konst(V::Bool(on)), self.konst(V::Bool(!on)));
-                self.op(O::Move, r, y, 0); let mut out = vec![]; self.comp(v, &mut |c| { let j = c.test(&g[0], on); let past = c.jump(None); c.patch(&j); for i in (0..v.len()).rev() { let k = c.loops[c.loops.len() - v.len() + i].iter.unwrap(); c.op(O::Done, k, 0, 0); } out.push(c.jump(None)); c.patch(&[past]); });
+                self.op(O::Move, r, y, 0); let mut out = vec![]; self.comp(v, &mut |c| { let j = c.test(&g[0], on); let past = c.jump(None); c.patch(&j); for i in (0..v.len()).rev() { let k = c.loops[c.loops.len() - v.len() + i].iter.clone(); for k in k { c.op(O::Done, k, 0, 0); } } out.push(c.jump(None)); c.patch(&[past]); });
                 self.op(O::Move, r, n, 0); self.patch(&out);
             }
             N::next => {
-                let mut out = vec![]; self.comp(v, &mut |c| { c.into(&g[0], r); for i in (0..v.len()).rev() { let k = c.loops[c.loops.len() - v.len() + i].iter.unwrap(); c.op(O::Done, k, 0, 0); } out.push(c.jump(None)); });
+                let mut out = vec![]; self.comp(v, &mut |c| { c.into(&g[0], r); for i in (0..v.len()).rev() { let k = c.loops[c.loops.len() - v.len() + i].iter.clone(); for k in k { c.op(O::Done, k, 0, 0); } } out.push(c.jump(None)); });
                 match or { Some(e) => self.into(e, r), None => { self.op(O::Fail, 0, 0, 0); } } self.patch(&out);
             }
             _ => { self.top = r as usize; return None; }

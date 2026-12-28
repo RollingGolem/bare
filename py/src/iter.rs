@@ -4,7 +4,7 @@ use crate::{files, over, text, val::*, vm};
 use bare::sys::find;
 
 pub enum It {
-    Own(alloc::vec::IntoIter<V>), /** Where it is, how many are left, and the step. */ Range(i64, usize, i64), List(Rc<List>, usize), Back(Rc<List>, usize), Tuple(Rc<Box<[V]>>, usize), /** Place, and how many there were. */ Dict(Rc<Dict>, N, usize, u32),
+    Own(alloc::vec::IntoIter<V>), /** Where it is, how many are left, and the step. */ Range(i64, usize, i64), List(Rc<List>, usize), Back(Rc<List>, usize), Tuple(Tup, usize), /** Place, and how many there were. */ Dict(Rc<Dict>, N, usize, u32),
     Chars(V, usize), Bytes(Str, usize), /** split() without and with a separator, and splitlines() */ Words(V, usize), Parts(V, V, usize), Lines(V, usize, bool), File(Rc<File>),
     Enum(Box<It>, i64), Zip(Vec<It>), Map(V, Vec<It>), Filter(V, Box<It>), Gen(Box<vm::Gen>), Shared(Rc<It>),
 }

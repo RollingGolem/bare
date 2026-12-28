@@ -13,6 +13,37 @@ fn lines(b: Vec<u8>, as_is: bool) -> Vec<u8> {
     while i < b.len() { if b[i] == b'\r' { o.push(b'\n'); if b.get(i + 1) == Some(&b'\n') { i += 1; } } else { o.push(b[i]); } i += 1; }
     o
 }
+/// The same without a copy, if there's nothing to change.
+fn whole(t: Str, as_is: bool) -> Str { if core::str::from_utf8(t.b()).is_err() { over("text in another encoding") } if t.b().contains(&b'\r') { Str::new(&lines(t.b().to_vec(), as_is)) } else { t } }
+/// A file, what was read from it but not used, where that starts, and whether it's bytes.
+pub struct Big { fd: i32, b: Vec<u8>, at: usize, bin: bool }
+const PIECE: usize = 256 << 10;
+impl Drop for Big { fn drop(&mut self) { unsafe { sys::close(self.fd); } } }
+impl Big {
+    /// More of it, behind what's left. False at the end.
+    fn more(&mut self) -> bool {
+        self.b.drain(..self.at); self.at = 0; let n = self.b.len(); self.b.reserve(PIECE);
+        let k = unsafe { sys::read(self.fd, self.b.as_mut_ptr().add(n), PIECE) }; if k < 0 { over("a file that can't be read") }
+        unsafe { self.b.set_len(n + k as usize); } if !self.bin && self.b[n..].contains(&b'\r') { over("line ends in a big file") } k > 0
+    }
+    fn line(&mut self) -> V {
+        let mut from = 0;
+        let n = loop { match bare::rt::memchr(&self.b[self.at + from..], b'\n') { Some(k) => break from + k + 1, None => { from = self.b.len() - self.at; if !self.more() { break from; } } } };
+        let r = &self.b[self.at..self.at + n]; self.at += n; if !self.bin && core::str::from_utf8(r).is_err() { over("text in another encoding") } give(r, self.bin)
+    }
+}
+/// For reading: all of it at once, unless it's big and may be gone through line by line.
+fn reader(p: &[u8], bin: bool, nl: bool) -> File {
+    if waiting(p).is_none() {
+        let st = match sys::do_stat(p, true) { Some(s) if s.mode & 0o170000 == 0o100000 => s, _ => over("no such file") };
+        let fd = unsafe { sys::open(sys::cstr(p).as_ptr(), sys::O_CLOEXEC, 0) }; if fd < 0 { over("a file that can't be read") }
+        if st.size > PIECE as i64 * 2 { return File::Big(Box::new(Big { fd, b: vec![], at: 0, bin })); }
+        let t = Str::read(fd, st.size as usize).unwrap_or_else(|| over("a file that can't be read")); unsafe { sys::close(fd) }; return File::In(if bin { t } else { whole(t, nl) }, 0, bin);
+    }
+    let b = load(p); File::In(Str::new(&if bin { b } else { lines(b, nl) }), 0, bin)
+}
+/// All that's left of a big one.
+fn rest(l: &Rc<File>) { if let File::Big(f) = l.m() { let size = sys::do_fstat(f.fd).map_or(0, |s| s.size as usize); let (t, bin) = (if f.b.is_empty() { Str::read(f.fd, size) } else { Str::read(f.fd, size).map(|t| Str::cat(&f.b[f.at..], t.b())) }.unwrap_or_else(|| over("a file that can't be read")), f.bin); *l.m() = File::In(if bin { t } else { whole(t, false) }, 0, bin); } }
 pub fn plain(v: Option<&V>) { match v { None | Some(V::None) => {} Some(e) if e.bytes().is_some_and(|e| matches!(&e.to_ascii_lowercase()[..], b"utf-8" | b"utf8")) => {} _ => over("another encoding") } }
 pub fn name(v: &V) -> Vec<u8> { match v { V::Path(s) => s.b().to_vec(), _ => v.bytes().unwrap_or_else(|| over("such a file")).to_vec() } }
 fn key(p: &[u8]) -> Vec<u8> {
@@ -43,7 +74,7 @@ pub fn open(a: &[V], kw: &[(u32, V)]) -> V {
     let bin = m.contains(&b'b');
     let nl = match arg(a, kw, 9, N::newline) { None | Some(V::None) => false, _ => true };
     V::File(Rc::new(match &m.iter().copied().filter(|c| !b"bt".contains(c)).collect::<Vec<u8>>()[..] {
-        b"r" => { let b = load(&p); File::In(Str::new(&if bin { b } else { lines(b, nl) }), 0, bin) }
+        b"r" => reader(&p, bin, nl),
         b"w" => { if nl && arg(a, kw, 9, N::newline).and_then(|v| v.bytes()).is_some_and(|b| b.contains(&b'\r')) { over("line ends") } File::Out(create(&p, vec![]), bin) }
         b"a" => { let b = if waiting(&p).is_some() || sys::do_stat(&p, true).is_some() { load(&p) } else { vec![] }; File::Out(create(&p, b), bin) }
         _ => over("such a mode"),
@@ -52,7 +83,7 @@ pub fn open(a: &[V], kw: &[(u32, V)]) -> V {
 fn stdin(l: &Rc<File>) { if let File::Stdin = **l { let b = if g().stdin.is_some() { vec![] } else { came().to_vec() }; g().stdin = Some(vec![]); *l.m() = File::In(Str::new(&lines(b, false)), 0, false); } }
 fn give(b: &[u8], bin: bool) -> V { if bin { raw(b) } else { s(b) } }
 pub fn line(l: &Rc<File>) -> V {
-    stdin(l);
+    stdin(l); if let File::Big(f) = l.m() { return f.line(); }
     let File::In(t, at, bin) = l.m() else { over("reading such a file") };
     let r = &t.b()[*at..]; let n = bare::rt::memchr(r, b'\n').map_or(r.len(), |k| k + 1); *at += n; give(&r[..n], *bin)
 }
@@ -63,7 +94,7 @@ pub fn method(l: &Rc<File>, n: N, a: &[V]) -> V {
     };
     match n {
         N::read => {
-            stdin(l); let File::In(t, at, bin) = l.m() else { over("reading such a file") };
+            stdin(l); rest(l); let File::In(t, at, bin) = l.m() else { over("reading such a file") };
             match a.first() { None | Some(V::None | V::Int(-1)) => { let r = if *at == 0 && *bin { V::Bytes(t.clone()) } else if *at == 0 && t.b().len() > 14 { V::Str(t.clone()) } else { give(&t.b()[*at..], *bin) }; *at = t.b().len(); r } Some(V::Int(n)) if *n >= 0 => { let e = if *bin { (*at + *n as usize).min(t.b().len()) } else { *at + Text::from(&t.b()[*at..]).byte(*n as usize) }; let r = give(&t.b()[*at..e], *bin); *at = e; r } _ => over("such an argument") }
         }
         N::readline if a.is_empty() => line(l),
@@ -119,12 +150,13 @@ pub fn glob(pat: &[u8], hidden: bool) -> Vec<Vec<u8>> {
     }
     v
 }
+fn text(p: &Str, bin: bool, nl: bool) -> V { let l = Rc::new(reader(p.b(), bin, nl)); method(&l, N::read, &[]) }
 pub fn path(p: &Str, n: N, a: &[V], kw: &[(u32, V)]) -> V {
     let b = p.b();
     let read = |k: usize| { only(a, k, kw, &[N::encoding, N::errors, N::newline]); plain(arg(a, kw, 0, N::encoding)); };
     match n {
-        N::read_text => { read(1); s(lines(load(b), arg(a, kw, 9, N::newline).is_some())) }
-        N::read_bytes => raw(&load(b)),
+        N::read_text => { read(1); text(p, false, arg(a, kw, 9, N::newline).is_some()) }
+        N::read_bytes => text(p, true, false),
         N::write_text => { only(a, 2, kw, &[N::encoding, N::errors, N::newline]); plain(arg(a, kw, 1, N::encoding)); if arg(a, kw, 9, N::newline).is_some_and(|v| v.bytes().is_none_or(|b| b.contains(&b'\r'))) { over("line ends") } let Some(t) = a.first().and_then(|v| v.text()) else { over("writing such a thing") }; create(b, t.b.to_vec()); V::Int(t.len() as i64) }
         N::write_bytes => { let Some(V::Bytes(t)) = a.first() else { over("writing such a thing") }; create(b, t.b().to_vec()); V::Int(t.b().len() as i64) }
         N::open => { let mut v = vec![V::Path(p.clone())]; v.extend_from_slice(a); open(&v, kw) }
