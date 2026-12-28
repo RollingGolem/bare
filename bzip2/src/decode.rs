@@ -3,30 +3,33 @@ use super::*;
 /// Decode a file range with pread. Only success verifies every block and member CRC.
 pub fn decode(fd: i32, start: usize, len: usize, limit: usize, mut emit: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<usize> {
     let range = Some((start, start.checked_add(len)?));
-    streams(Input { fd, range }, 0, limit, &mut |pos, b| emit(pos, b).ok_or(Stop)).ok()
+    Decoder::default().streams(Input { fd, range }, 0, limit, &mut |pos, b| emit(pos, b).ok_or(Stop)).ok()
 }
 
 type Emit<'a> = dyn FnMut(usize, &[u8]) -> Result<()> + 'a;
-pub(super) fn streams(input: Input, verbose: usize, limit: usize, emit: &mut Emit) -> Result<usize> {
-    let mut bits = Bits { input, buf: vec![0; BUFFER + 8], at: 0, end: 0 };
-    let mut out = Output { emit, mode: Mode::new(false, false), limit, offset: 0, used: 0, buf: vec![0; CHUNK + 259] };
-    let mut tt = Vec::new();
-    let mut first = true;
-    loop {
-        match bits.member(&mut tt, &mut out, verbose) {
-            Ok(()) => out.send(out.used)?,
-            Err(Magic) if !first => return Err(Trailing),
-            Err(e @ (Short | Data)) => {
-                // The command publishes complete 5000-byte reads before an error.
-                let n = out.used.saturating_sub((e == Data) as usize);
-                out.send(n - n % 5000)?;
-                return Err(e);
+#[derive(Default)]
+pub(super) struct Decoder { rows: Vec<u32>, stream: Vec<[u8; LANES]> }
+impl Decoder {
+    pub(super) fn streams(&mut self, input: Input, verbose: usize, limit: usize, emit: &mut Emit) -> Result<usize> {
+        let mut bits = Bits { input, buf: vec![0; BUFFER + 8], at: 0, end: 0 };
+        let mut out = Output { emit, mode: Mode::new(false, false), limit, offset: 0, used: 0, buf: vec![0; CHUNK + 259] };
+        let mut first = true;
+        loop {
+            match bits.member(self, &mut out, verbose) {
+                Ok(()) => out.send(out.used)?,
+                Err(Magic) if !first => return Err(Trailing),
+                Err(e @ (Short | Data)) => {
+                    // The command publishes complete 5000-byte reads before an error.
+                    let n = out.used.saturating_sub((e == Data) as usize);
+                    out.send(n - n % 5000)?;
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+            bits.at = bits.at.next_multiple_of(8);
+            if bits.at == bits.end && !bits.more()? { return Ok(out.offset); }
+            first = false;
         }
-        bits.at = bits.at.next_multiple_of(8);
-        if bits.at == bits.end && !bits.more()? { return Ok(out.offset); }
-        first = false;
     }
 }
 
@@ -53,7 +56,7 @@ impl Bits {
         self.at += width;
         Ok(x)
     }
-    fn member(&mut self, tt: &mut Vec<u32>, out: &mut Output, verbose: usize) -> Result<()> {
+    fn member(&mut self, workspace: &mut Decoder, out: &mut Output, verbose: usize) -> Result<()> {
         for &b in MAGIC { if self.get(8)? != b as u32 { return Err(Magic); } }
         let level = self.get(8)? as u8;
         if !(b'1'..=b'9').contains(&level) { return Err(Magic); }
@@ -74,10 +77,11 @@ impl Bits {
             let random = self.get(1)? != 0;
             let start = self.get(24)? as usize;
             if start > size + 10 { return Err(Data); }
+            let tt = &mut workspace.rows;
             self.block(tt, size)?;
             if start >= tt.len() { return Err(Data); }
             if verbose >= 2 { note(b"rt+rld"); }
-            let actual = out.expand(tt, start, random)?;
+            let actual = out.expand(tt, start, random, &mut workspace.stream)?;
             if verbose >= 3 { note(format!(" {{0x{crc:08x}, 0x{actual:08x}}}").as_bytes()); }
             if verbose >= 2 { note(b"]"); }
             if actual != crc { return Err(Data); }
@@ -232,13 +236,15 @@ impl Output<'_> {
         Ok(())
     }
     #[inline(never)]
-    fn expand(&mut self, tt: &mut [u32], start: usize, random: bool) -> Result<u32> {
+    fn expand(&mut self, tt: &mut [u32], start: usize, random: bool, stream: &mut Vec<[u8; LANES]>) -> Result<u32> {
         let mut at = tt[start] >> 8;
         let first = tt[at as usize] as u8;
-        let (pieces, stream) = if tt.len() >= 65536 {
+        let pieces = if tt.len() >= 65536 {
             at = MARK;
-            split(tt, start)
-        } else { (Vec::new(), Vec::new()) };
+            stream.clear();
+            stream.try_reserve_exact(tt.len() / LANES).map_err(|_| Io(12))?;
+            split(tt, start, stream)
+        } else { Vec::new() };
         let mut carry = 0;
         let (mut next, mut index) = (RANDOM[0] as usize - 2, 1);
         let mut base = self.used;
@@ -314,7 +320,7 @@ const LANES: usize = 8;
 const MARK: u32 = 1 << 23;
 struct Piece { begin: usize, end: usize, next: u32 }
 
-fn split(tt: &mut [u32], start: usize) -> (Vec<Piece>, Vec<[u8; LANES]>) {
+fn split(tt: &mut [u32], start: usize, stream: &mut Vec<[u8; LANES]>) -> Vec<Piece> {
     let mut pieces = Vec::with_capacity(2 + tt.len() / 4096);
     for i in core::iter::once(start).chain((0..tt.len()).step_by(4096).filter(|&i| i != start)) {
         let k = pieces.len();
@@ -322,7 +328,6 @@ fn split(tt: &mut [u32], start: usize) -> (Vec<Piece>, Vec<[u8; LANES]>) {
         tt[i] = ((MARK | k as u32) << 8) | (tt[i] & 255);
     }
     // Each row belongs to at most one piece. Finish the last partial batch in order.
-    let mut stream = Vec::with_capacity(tt.len() / LANES);
     let mut active: [usize; LANES] = core::array::from_fn(|i| i);
     let mut row: [u32; LANES] = core::array::from_fn(|i| pieces[i].next);
     let mut free = LANES;
@@ -348,7 +353,7 @@ fn split(tt: &mut [u32], start: usize) -> (Vec<Piece>, Vec<[u8; LANES]>) {
         p.end = stream.len();
         p.next = row[i];
     }
-    (pieces, stream)
+    pieces
 }
 
 // Bit-flip intervals in legacy randomised blocks.

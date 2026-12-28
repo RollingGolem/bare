@@ -79,6 +79,7 @@ impl Options {
         let width = self.names.iter().map(|s| s.len()).max().unwrap_or(0).max(7);
         let stdin = self.names.is_empty();
         let mut status = 0;
+        let mut decoder = decode::Decoder::default();
         let mut reason = if stdin { 25 } else { 0 };
         let mut names = self.names.iter().copied();
         for left in (0..self.names.len().max(1)).rev() {
@@ -111,7 +112,7 @@ impl Options {
                 continue;
             }
             if self.verbose > 0 { note(&[&b"  "[..], name, b":", &vec![b' '; width + 1 - name.len()]].concat()); }
-            let r = decode::streams(Input { fd, range: None }, self.verbose, usize::MAX, &mut |_, b| {
+            let r = decoder.streams(Input { fd, range: None }, self.verbose, usize::MAX, &mut |_, b| {
                 if self.test { Ok(()) } else { sys::write_all(1, b).map_err(Io) }
             });
             match r {

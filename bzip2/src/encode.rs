@@ -1,51 +1,78 @@
 use super::*;
+use bare::fs;
 use crate::sort::rotations;
 
 pub(super) fn compress(mut input: Input, level: u8) -> Result<()> {
-    let size = level as usize * 100000;
+    let mut encoder = Encoder::new(1, level).map_err(Io)?;
     let mut data = vec![0; BUFFER];
-    let mut block = Vec::with_capacity(size);
-    let mut rows = Vec::with_capacity(size + 1);
-    let mut out = Writer { bytes: Vec::with_capacity(BUFFER + 16384), word: 0, bits: 0, combined: 0 };
-    out.bytes.extend(MAGIC);
-    out.bytes.push(b'0' + level);
-    let mode = Mode::new(false, false);
-    let (mut last, mut count, mut crc) = (0, 0, !0);
     loop {
         let n = input.read(&mut data)?;
-        if n == 0 { break; }
+        if n == 0 { return encoder.finish().map_err(Io); }
+        encoder.write(&data[..n]).map_err(Io)?;
+    }
+}
+
+/// A single bzip2 member. The caller owns the output descriptor.
+pub struct Encoder {
+    block: Vec<u8>, rows: Vec<u32>, limit: usize, mode: Mode,
+    last: u8, count: u8, crc: u32, out: Writer,
+}
+impl Encoder {
+    pub fn new(fd: i32, level: u8) -> fs::Io<Self> {
+        if !(1..=9).contains(&level) { return Err(22); }
+        let size = level as usize * 100000;
+        let mut out = Writer { fd, bytes: Vec::with_capacity(BUFFER + 16384), word: 0, bits: 0, combined: 0 };
+        out.bytes.extend(MAGIC);
+        out.bytes.push(b'0' + level);
+        let mut block = Vec::new();
+        let mut rows = Vec::new();
+        block.try_reserve_exact(size).map_err(|_| 12)?;
+        rows.try_reserve_exact(size + 1).map_err(|_| 12)?;
+        Ok(Self {
+            block, rows, limit: size - 19, mode: Mode::new(false, false),
+            last: 0, count: 0, crc: !0, out,
+        })
+    }
+    pub fn write(&mut self, data: &[u8]) -> fs::Io<()> {
         let mut begin = 0;
-        for (i, &b) in data[..n].iter().enumerate() {
+        let (mut last, mut count) = (self.last, self.count);
+        for (i, &b) in data.iter().enumerate() {
             if b != last || count == 255 {
-                run(&mut block, last, count);
-                if block.len() >= size - 19 {
-                    crc = mode.update::<false>(crc, &data[begin..i]);
-                    out.block(&block, &mut rows, !crc)?;
-                    crc = !0;
+                run(&mut self.block, last, count);
+                if self.block.len() >= self.limit {
+                    self.crc = self.mode.update::<false>(self.crc, &data[begin..i]);
+                    self.out.block(&self.block, &mut self.rows, !self.crc)?;
+                    self.crc = !0;
                     begin = i;
-                    block.clear();
+                    self.block.clear();
                 }
                 last = b;
                 count = 0;
             }
             count += 1;
         }
-        crc = mode.update::<false>(crc, &data[begin..n]);
+        (self.last, self.count) = (last, count);
+        self.crc = self.mode.update::<false>(self.crc, &data[begin..]);
+        Ok(())
     }
-    run(&mut block, last, count);
-    if !block.is_empty() { out.block(&block, &mut rows, !crc)?; }
-    out.marker(END, out.combined);
-    let tail = ((out.word << (32 - out.bits)) as u32).to_be_bytes();
-    out.bytes.extend_from_slice(&tail[..out.bits.div_ceil(8) as usize]);
-    out.flush()
+    pub fn finish(mut self) -> fs::Io<()> {
+        run(&mut self.block, self.last, self.count);
+        if !self.block.is_empty() { self.out.block(&self.block, &mut self.rows, !self.crc)?; }
+        let out = &mut self.out;
+        out.marker(END, out.combined);
+        let tail = ((out.word << (32 - out.bits)) as u32).to_be_bytes();
+        out.bytes.extend_from_slice(&tail[..out.bits.div_ceil(8) as usize]);
+        out.flush()
+    }
 }
+
 fn run(block: &mut Vec<u8>, b: u8, count: u8) {
     if count == 1 { block.push(b); return; }
     block.resize(block.len() + count.min(4) as usize, b);
     if count >= 4 { block.push(count - 4); }
 }
 
-struct Writer { bytes: Vec<u8>, word: u64, bits: u32, combined: u32 }
+struct Writer { fd: i32, bytes: Vec<u8>, word: u64, bits: u32, combined: u32 }
 impl Writer {
     fn put(&mut self, n: u32, value: u32) {
         self.word = (self.word << n) | value as u64;
@@ -55,8 +82,8 @@ impl Writer {
             self.bytes.extend_from_slice(&((self.word >> self.bits) as u32).to_be_bytes());
         }
     }
-    fn flush(&mut self) -> Result<()> {
-        sys::write_all(1, &self.bytes).map_err(Io)?;
+    fn flush(&mut self) -> fs::Io<()> {
+        sys::write_all(self.fd, &self.bytes)?;
         self.bytes.clear();
         Ok(())
     }
@@ -64,7 +91,7 @@ impl Writer {
         for &b in tag { self.put(8, b as u32); }
         self.put(32, crc);
     }
-    fn block(&mut self, data: &[u8], rows: &mut Vec<u32>, crc: u32) -> Result<()> {
+    fn block(&mut self, data: &[u8], rows: &mut Vec<u32>, crc: u32) -> fs::Io<()> {
         self.combined = self.combined.rotate_left(1) ^ crc;
         self.marker(BLOCK, crc);
         rows.resize(data.len() + 1, 0);
@@ -88,7 +115,7 @@ impl Writer {
         self.symbols(&rows[..len], used + 2)
     }
 
-    fn symbols(&mut self, data: &[u32], n: usize) -> Result<()> {
+    fn symbols(&mut self, data: &[u32], n: usize) -> fs::Io<()> {
         let groups = match data.len() { 0..200 => 2, 200..600 => 3, 600..1200 => 4, 1200..2400 => 5, _ => 6 };
         let mut freq = [0usize; SYMBOLS];
         for &s in data { freq[s as usize] += 1; }

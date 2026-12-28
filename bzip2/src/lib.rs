@@ -10,6 +10,7 @@ mod sort;
 
 pub use command::main;
 pub use decode::decode;
+pub use encode::Encoder;
 pub const MAGIC: &[u8] = b"BZh";
 const BLOCK: &[u8; 6] = b"1AY&SY";
 const END: &[u8; 6] = b"\x17rE8P\x90";
@@ -36,7 +37,10 @@ impl Input {
             let n = unsafe { rt::call(call, self.fd as usize, dst.as_mut_ptr() as usize, size, pos, 0, 0) };
             if n == -(sys::EINTR as isize) { continue; }
             if n < 0 { return Err(Io(-n as i32)); }
-            if let Some((pos, _)) = &mut self.range { *pos += n as usize; }
+            if let Some((pos, _)) = &mut self.range {
+                if n == 0 { return Err(Short); }
+                *pos += n as usize;
+            }
             return Ok(n as usize);
         }
     }
