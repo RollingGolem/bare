@@ -148,7 +148,7 @@ pub fn show(r: &Repo, w: &Want, v: Vec<Pair>, o: &mut Vec<u8>) -> Result {
         if w.check { o.extend_from_slice(&m.check); res.bad |= m.bad; continue; }
         if w.raw || w.statuses {
             let tab = if w.null { 0 } else { b'\t' };
-            if w.raw && !w.statuses { let s = |s: &Side| if s.disk || s.mode == 0 { vec![b'0'; r.store.short(&[0; 20], None).len()] } else { r.store.short(&s.oid, None) }; o.extend([format!(":{:06o} {:06o} ", p.old.mode, p.new.mode).as_bytes(), &s(&p.old), b" ", &s(&p.new), b" "].concat()); }
+            if w.raw && !w.statuses { o.extend([format!(":{:06o} {:06o} ", p.old.mode, p.new.mode).as_bytes(), &r.store.short(&p.old.oid, None), b" ", &r.store.short(&p.new.oid, None), b" "].concat()); }
             o.push(p.status);
             if p.status == b'R' { o.extend(format!("{:03}", p.score / 600).bytes()); o.push(tab); o.extend(name(&p.from)); }
             o.push(tab); o.extend(name(&p.path)); o.push(end);
