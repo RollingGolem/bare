@@ -42,9 +42,7 @@ fn pids(dir: &[u8]) -> Option<Vec<u32>> {
     }).collect())
 }
 fn processes(args: Args) -> Vec<u32> {
-    if path::readlink(b"/proc/self").ok().as_deref().and_then(number) != Some(unsafe { sys::getpid() as u64 }) {
-        cli::original(args);
-    }
+    if !bare::proc::local_pids() { cli::original(args); }
     pids(b"/proc\0").unwrap_or_else(|| cli::original(args))
 }
 

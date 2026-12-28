@@ -13,6 +13,12 @@ pub fn signal_number(s: &[u8]) -> Option<i32> {
     SIGNALS[1..].iter().position(|a| a.as_bytes().eq_ignore_ascii_case(s)).map(|i| i as i32 + 1)
 }
 
+/// PID numbers read from procfs must refer to processes in our namespace.
+pub fn local_pids() -> bool {
+    crate::path::readlink(b"/proc/self").is_ok_and(|s|
+        s == crate::num::digits(unsafe { sys::getpid() } as u64, &mut [0; 20]))
+}
+
 /// Keep process identity stable through inspection, delivery and waits.
 pub fn pidfd(pid: i32) -> Io<Fd> {
     fs::check(unsafe { rt::call(434, pid as usize, 0, 0, 0, 0, 0) }).map(|fd| Fd(fd as i32))

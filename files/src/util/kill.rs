@@ -316,6 +316,9 @@ pub(super) fn run(args: Args) -> i32 {
         }
     }
     if operands.is_empty() { missing(); }
-    if !c.show && (operands.len() > 1 || c.queue.is_some()) && operands.iter().any(|a| a.contains(&b':')) { cli::original(args); }
+    if !c.show {
+        if (operands.len() > 1 || c.queue.is_some()) && operands.iter().any(|a| a.contains(&b':')) { cli::original(args); }
+        if (c.require || operands.iter().any(|a| target(a).is_none())) && !proc::local_pids() { cli::original(args); }
+    }
     c.run(operands)
 }

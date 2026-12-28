@@ -309,7 +309,7 @@ pub(super) fn run(args: Args) -> i32 {
         // Never restart after reading a pidfile or sending a signal.
         if file.is_some() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 })
             || unsafe { sys::geteuid() == 0 || sys::geteuid() != sys::getuid() }
-            || bare::path::readlink(b"/proc/self").ok().and_then(|v| number(&v)) != Some(unsafe { sys::getpid() } as u64)
+            || !bare::proc::local_pids()
         { cli::original(args); }
     }
     if let Some(path) = file { f.pid.push(pidfile(path)); }
