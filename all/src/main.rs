@@ -130,6 +130,7 @@ static TOOLS: &[Tool] = &[
     ("sync", "coreutils", files::streams::main),
     ("tac", "coreutils", files::lines::main),
     ("tail", "coreutils", files::tail::main),
+    ("tar", "tar", tar::main),
     ("taskset", "util-linux-core", files::util::main),
     ("tee", "coreutils", files::streams::main),
     ("test", "coreutils", files::values::main),

@@ -20,3 +20,4 @@ grep = { path = "../grep" }
 git = { path = "../git" }
 jq = { path = "../jq" }
 py = { path = "../py" }
+tar = { path = "../tar" }

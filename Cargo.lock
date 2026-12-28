@@ -25,6 +25,7 @@ dependencies = [
  "jq",
  "py",
  "sed",
+ "tar",
 ]
 
 [[package]]
@@ -111,6 +112,14 @@ name = "sed"
 version = "0.7.0"
 dependencies = [
  "bare",
+]
+
+[[package]]
+name = "tar"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "zip",
 ]
 
 [[package]]
