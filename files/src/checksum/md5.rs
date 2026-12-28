@@ -21,14 +21,16 @@ pub(super) fn blocks(state: &mut [u32; 8], data: &[u8]) {
                 let (f, rot) = match I / 16 {
                     0 => (d ^ (b & (c ^ d)), [7, 12, 17, 22]),
                     1 => (d & b, [5, 9, 14, 20]),
-                    2 => (parity(c ^ d, b), [4, 11, 16, 23]),
+                    2 => (b ^ c ^ d, [4, 11, 16, 23]),
                     _ => (c ^ (b | !d), [6, 10, 15, 21]),
                 };
+                let word = u32::from_le_bytes(block.as_chunks::<4>().0[WORD]);
                 let mut sum: u32;
+                #[expect(unsafe_code, reason = "one register-only LEA keeps two additions off the dependency chain")]
                 unsafe {
-                    core::arch::asm!("mov {s:e}, [{p} + {i}]", "lea {s:e}, [{a:r} + {s:r} + {k}]",
-                        s = out(reg) sum, a = in(reg) a, p = in(reg) block.as_ptr(), i = const WORD * 4, k = const T[I] as i32,
-                        options(nostack, readonly, pure, preserves_flags));
+                    core::arch::asm!("lea {s:e}, [{a:r} + {s:r} + {k}]",
+                        s = inout(reg) word => sum, a = in(reg) a, k = const T[I] as i32,
+                        options(nostack, nomem, pure, preserves_flags));
                 }
                 if I / 16 == 1 { sum = sum.wrapping_add(!d & c); }
                 let sum = sum.wrapping_add(f);
@@ -46,13 +48,6 @@ pub(super) fn blocks(state: &mut [u32; 8], data: &[u8]) {
     }
     state[..4].copy_from_slice(&[a, b, c, d]);
 }
-
-#[inline(always)]
-fn parity(mut x: u32, b: u32) -> u32 {
-    unsafe { core::arch::asm!("xor {x:e}, {b:e}", x = inout(reg) x, b = in(reg) b, options(nostack, nomem, pure)); }
-    x
-}
-
 
 pub(super) fn finish(state: &mut [u32; 8], tail: &mut [u8], len: u64) -> [u8; 16] {
     let n = len as usize & 63;

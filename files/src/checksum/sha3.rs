@@ -42,12 +42,12 @@ pub(super) fn blocks(a: &mut [u64; 25], data: &[u8], size: usize) {
 
 // One lane per register. This leaves the permutation in the register allocation.
 #[target_feature(enable = "avx512f,avx512vl")]
-pub(super) unsafe fn wide(state: &mut [u64; 25], data: &[u8], size: usize) {
+pub(super) fn wide(state: &mut [u64; 25], data: &[u8], size: usize) {
     use core::arch::x86_64::*;
     let mut a = [_mm_setzero_si128(); 25];
     for i in 0..25 { a[i] = _mm_cvtsi64_si128(state[i] as i64); }
     for block in data.chunks_exact(size) {
-        for (x, word) in a.iter_mut().zip(block.as_chunks::<8>().0) { *x = _mm_xor_si128(*x, _mm_loadl_epi64(word.as_ptr().cast())); }
+        for (x, word) in a.iter_mut().zip(block.as_chunks::<8>().0) { *x = _mm_xor_si128(*x, _mm_cvtsi64_si128(i64::from_le_bytes(*word))); }
         for &rc in &RC {
             macro_rules! parity {
                 ($x:expr) => {

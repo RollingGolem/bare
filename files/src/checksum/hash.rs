@@ -25,6 +25,7 @@ impl Input {
             avx512vl: rt::has(2) && cpu.seven_b & (1 << 31) != 0,
         }
     }
+    #[expect(unsafe_code, reason = "dispatch on checked AVX-512, VL and BMI features")]
     pub fn hash(&mut self, fd: i32, d: Digest) -> Result<Value, i32> {
         let k = d.kind;
         let mut h = match k {

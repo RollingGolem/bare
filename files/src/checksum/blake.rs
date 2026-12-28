@@ -45,7 +45,7 @@ pub(super) fn blocks(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) 
 
 // Four columns at once. Two permutations of the message serve each round.
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
-pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) {
+pub(super) fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) {
     const ORDER: [[u8; 16]; 10] = {
         let mut table = [[0; 16]; 10];
         let mut i = 0;
@@ -56,16 +56,17 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
         }
         table
     };
-    let mut low = _mm256_loadu_si256(h.as_ptr().cast());
-    let mut high = _mm256_loadu_si256(h.as_ptr().add(4).cast());
-    let iv0 = _mm256_loadu_si256(IV512.as_ptr().cast());
-    let iv1 = _mm256_loadu_si256(IV512.as_ptr().add(4).cast());
+    let vector = |&[a,b,c,d]: &[u64; 4]| _mm256_setr_epi64x(a as i64, b as i64, c as i64, d as i64);
+    let mut low = vector(h.first_chunk().unwrap());
+    let mut high = vector(h.last_chunk().unwrap());
+    let iv0 = vector(IV512.first_chunk().unwrap());
+    let iv1 = vector(IV512.last_chunk().unwrap());
     for block in data.as_chunks::<128>().0 {
         if !end { offset += 128; }
         let (mut a, mut b, mut c) = (low, high, iv0);
         let mut d = _mm256_xor_si256(iv1, _mm256_set_epi64x(0, -(end as i64), 0, offset as i64));
-        let m0 = _mm512_loadu_si512(block.as_ptr().cast());
-        let m1 = _mm512_loadu_si512(block.as_ptr().add(64).cast());
+        let m0 = bare::simd::load64(block.first_chunk().unwrap());
+        let m1 = bare::simd::load64(block.last_chunk().unwrap());
         macro_rules! mix {
             ($x:expr, $y:expr) => {{
                 a = _mm256_add_epi64(a, _mm256_add_epi64(b, $x));
@@ -81,7 +82,10 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
         // Constant indices let LLVM schedule each permutation ahead of its round.
         let mut round = |index: usize| {
             let row = &ORDER[index];
-            let msg = |i| _mm512_permutex2var_epi64(m0, _mm512_cvtepu8_epi64(_mm_loadl_epi64(row.as_ptr().add(i).cast())), m1);
+            let msg = |i: usize| {
+                let indices = _mm_cvtsi64_si128(i64::from_le_bytes(*row[i..].first_chunk().unwrap()));
+                _mm512_permutex2var_epi64(m0, _mm512_cvtepu8_epi64(indices), m1)
+            };
             let (x, y) = (msg(0), msg(8));
             mix!(_mm512_castsi512_si256(x), _mm512_castsi512_si256(y));
             a = _mm256_permute4x64_epi64(a, 0x93);
@@ -97,6 +101,8 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
         low = _mm256_ternarylogic_epi64(low, a, c, 0x96);
         high = _mm256_ternarylogic_epi64(high, b, d, 0x96);
     }
-    _mm256_storeu_si256(h.as_mut_ptr().cast(), low);
-    _mm256_storeu_si256(h.as_mut_ptr().add(4).cast(), high);
+    for (dst, v) in h.as_chunks_mut::<4>().0.iter_mut().zip([low, high]) {
+        *dst = [_mm256_extract_epi64::<0>(v) as u64, _mm256_extract_epi64::<1>(v) as u64,
+                _mm256_extract_epi64::<2>(v) as u64, _mm256_extract_epi64::<3>(v) as u64];
+    }
 }
