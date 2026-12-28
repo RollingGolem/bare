@@ -1,0 +1,7 @@
+tr '[:lower:]' '[:upper:]' < bin
+tr -cs '[:alnum:]' '[\n*]' < utf
+tr -ds '\000-\037' '[:blank:]' < bin
+printf 'a%70000saabxbcaac' '' | tr -ds ' x' ab
+tr -st 'a-z' '[x*3]a-c[y*]' < long
+tr -d '\777' < bin
+tr 'abc' '[:upper:]'

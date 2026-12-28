@@ -1,0 +1,7 @@
+cut -c1,2-3,5- -O: utf bin
+cut -nb1,2,4-6 --complement -O: utf
+cut -zb2-4,9- bin zero
+cut -f2 long t
+printf 'a::b:c:\nplain\n:x:y' | cut -sd: -f1,3- -O'|'
+printf '  α　β   γ  \nδ\n' | cut -F1,3 --whitespace-delimited=trimmed
+cut -f5-3

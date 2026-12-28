@@ -1,0 +1,4 @@
+printf '中\té́\tZ\n1234\b\tX\n' | expand -t 2,4,+3
+printf '  \tx\ty\n' | expand -i
+expand -t 3,6,/4 bin nonl t
+expand -t 3,2

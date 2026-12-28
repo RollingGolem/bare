@@ -1,0 +1,5 @@
+paste -d 'α\0:' t empty nonl utf
+paste -sz -d '\t,' zero empty bin
+paste - - - < t
+paste -s nonl missing long
+paste -d $'\xff\\' t

@@ -1,0 +1,4 @@
+printf '        a    b       c\nx   \ty\n' | unexpand -a -t 4
+printf '  x    y\n　　z\n' | unexpand -t 4 --first-only
+unexpand -a -t 2,4,+4 bin nonl t
+unexpand -t 1,+2,/3

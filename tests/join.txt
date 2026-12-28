@@ -1,0 +1,6 @@
+join --header -a1 -a2 -e NA -o auto -t: <(printf 'id:a\n1:x\n1:y\n2:z\n') <(printf 'key:b\n1:B\n1:C\n3:D\n')
+join -i -j1 2 -j2 1 -o 0 1.1 2.2 <(printf 'x A\ny b\n') <(printf 'a Z\nb W\n')
+join -z -t '' zero zero
+join -v1 -v2 --nocheck-order t nonl
+join --check-order t t
+join -a1 -a2 <(printf '01a\n') <(printf '01\u0378a\n')
