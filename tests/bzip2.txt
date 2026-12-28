@@ -2,3 +2,6 @@
 printf 'BZh1\x17rE8P\x90\x00\x00\x00\x01' | bzip2 -dc
 printf 'BZh9' | bzip2 --test
 bzip2 -t t empty missing
+bzip2 -1c num bin empty
+printf 'aaabaaabaaabaaab' | bzip2
+bzip2 --best --stdout long t | bzcat

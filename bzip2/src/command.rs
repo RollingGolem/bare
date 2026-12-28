@@ -6,7 +6,7 @@ const RECOVER: &[u8] = b"\nYou can use the `bzip2recover' program to attempt to 
 const TRAILING: &[u8] = b"trailing garbage after EOF ignored\n";
 
 struct Options {
-    names: Vec<Arg>, test: bool, verbose: usize, quiet: bool,
+    names: Vec<Arg>, level: u8, test: bool, verbose: usize, quiet: bool,
 }
 
 pub fn main(args: &[Arg]) -> i32 {
@@ -18,7 +18,7 @@ pub fn main(args: &[Arg]) -> i32 {
 
 fn parse(args: &[Arg], tool: Arg) -> Option<Options> {
     if rt::getenv(b"BZIP2").is_some() || rt::getenv(b"BZIP").is_some() { return None; }
-    let mut o = Options { names: Vec::new(), test: false, verbose: 0, quiet: false };
+    let mut o = Options { names: Vec::new(), level: 9, test: false, verbose: 0, quiet: false };
     let mut action = if tool == b"bzip2" { b'z' } else { b'd' };
     let (mut stdout, mut force, mut small) = (false, false, false);
     let tail = &args[1..];
@@ -43,7 +43,7 @@ fn parse(args: &[Arg], tool: Arg) -> Option<Options> {
                     b'd' | b'z' | b't' => action = f,
                     b'c' => stdout = true, b'f' => force = true, b's' => small = true,
                     b'q' => o.quiet = true, b'v' => o.verbose += 1,
-                    b'k' | b'1'..=b'9' => (), _ => return None,
+                    b'1'..=b'9' => o.level = f - b'0', b'k' => (), _ => return None,
                 }
             }
         }
@@ -53,7 +53,14 @@ fn parse(args: &[Arg], tool: Arg) -> Option<Options> {
     stdout |= tool == b"bzcat" && !stdin;
     o.test = action == b't';
     if o.test && stdout { cli::die(1, &[b"-c and -t cannot be used together."]); }
-    if action == b'z' || !stdin && !stdout && !o.test || force && !o.test || small { return None; }
+    if !stdin && !stdout && !o.test { return None; }
+    if action == b'z' {
+        if o.verbose > 0 || unsafe { sys::isatty(1) } != 0 { return None; }
+        if small { o.level = o.level.min(2); }
+    } else {
+        if force && !o.test || small { return None; }
+        o.level = 0;
+    }
     if stdin && unsafe { sys::isatty(0) } != 0 || o.names.iter().any(|s| s.len() > 1000) { return None; }
     let output = sys::do_fstat(1)?;
     if stdin {
@@ -94,6 +101,15 @@ impl Options {
                     }
                 }
             };
+            if self.level != 0 {
+                if let Some(suffix) = [b".bz2".as_slice(), b".bz", b".tbz2", b".tbz"].iter().find(|&&s| name.ends_with(s)) {
+                    if !self.quiet { cli::say(&[b"Input file ", name, b" already has ", suffix, b" suffix."]); }
+                    status = status.max(1);
+                    continue;
+                }
+                if let Err(e) = encode::compress(Input { fd, range: None }, self.level) { return self.fatal(name, e, reason, left); }
+                continue;
+            }
             if self.verbose > 0 { note(&[&b"  "[..], name, b":", &vec![b' '; width + 1 - name.len()]].concat()); }
             let r = decode::streams(Input { fd, range: None }, self.verbose, usize::MAX, &mut |_, b| {
                 if self.test { Ok(()) } else { sys::write_all(1, b).map_err(Io) }

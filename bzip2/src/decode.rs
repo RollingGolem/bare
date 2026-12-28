@@ -87,19 +87,12 @@ impl Bits {
     }
 
     fn block(&mut self, tt: &mut Vec<u32>, size: usize) -> Result<()> {
-        let mut mtf = [0u8; 256];
-        let mut used = 0;
         let ranges = self.get(16)?;
-        for i in 0..16 {
-            if ranges & (0x8000 >> i) == 0 { continue; }
-            let mask = self.get(16)?;
-            for j in 0..16 {
-                if mask & (0x8000 >> j) != 0 {
-                    mtf[used] = i * 16 + j;
-                    used += 1;
-                }
-            }
+        let mut masks = [0; 16];
+        for (i, mask) in masks.iter_mut().enumerate() {
+            if ranges & (0x8000 >> i) != 0 { *mask = self.get(16)? as u16; }
         }
+        let (mut mtf, used) = alphabet(masks);
         if used == 0 { return Err(Data); }
         let groups = self.get(3)? as usize;
         let count = self.get(15)? as usize;
@@ -162,14 +155,6 @@ impl Bits {
         }
         Ok(())
     }
-}
-
-#[inline(always)]
-fn move_front(list: &mut [u8], i: usize) -> u8 {
-    let b = list[i];
-    list.copy_within(..i, 1);
-    list[0] = b;
-    b
 }
 
 const FAST: usize = 10;

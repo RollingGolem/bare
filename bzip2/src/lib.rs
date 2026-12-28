@@ -5,6 +5,8 @@ extern crate alloc;
 use bare::{crc::Mode, prelude::*, rt, sys};
 mod command;
 mod decode;
+mod encode;
+mod sort;
 
 pub use command::main;
 pub use decode::decode;
@@ -38,4 +40,26 @@ impl Input {
             return Ok(n as usize);
         }
     }
+}
+
+#[inline(always)]
+fn move_front(list: &mut [u8], i: usize) -> u8 {
+    let b = list[i];
+    list.copy_within(..i, 1);
+    list[0] = b;
+    b
+}
+
+fn alphabet(masks: [u16; 16]) -> ([u8; 256], usize) {
+    let mut letters = [0; 256];
+    let mut n = 0;
+    for (i, mut mask) in masks.into_iter().enumerate() {
+        while mask != 0 {
+            let j = mask.leading_zeros() as usize;
+            letters[n] = (16 * i + j) as u8;
+            n += 1;
+            mask ^= 0x8000 >> j;
+        }
+    }
+    (letters, n)
 }
