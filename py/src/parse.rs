@@ -13,8 +13,7 @@ pub enum Piece { Lit(Vec<u8>), /** r, s or 0, and a format of its own. */ Val(E,
 pub type P = (u32, u32);
 /// for a in b if ...: and where a and b are. Start: what is to blame if b isn't for this.
 pub struct Loop { pub to: E, pub of: E, pub ifs: Vec<E>, pub at: P, pub from: P, pub start: P }
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Op { Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot }
+pub use crate::code::Binary as Op;
 pub enum S { Expr(E), Assign(Vec<(E, P)>, E), Aug(E, Op, E, P), If(E, Vec<S>, Vec<S>), For(Box<Loop>, Vec<S>, Vec<S>), While(E, Vec<S>, Vec<S>), Def(E, Arc<Def>), /** Its body is a function whose variables end up in the class. */ Class(E, Option<E>, Arc<Def>, P), Return(Option<E>), Break, Continue, Import(E, V), Assert(E, Option<E>, P), Del(E), Block(Vec<S>), Raise(Option<E>, Option<E>, P), Try(Vec<S>, Vec<Except>, Vec<S>, Vec<S>) }
 pub struct Except { pub kind: Option<(E, P)>, pub name: Option<E>, pub body: Vec<S> }
 pub struct Def { /** MAX for a lambda */ pub name: u32, /** Slots 0.. are the parameters: name, and whether it has a default. */ pub params: Vec<(u32, bool)>, pub defaults: Vec<E>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub scope: usize, pub body: Vec<S>, pub gen: bool }

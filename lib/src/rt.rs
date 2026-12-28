@@ -31,6 +31,8 @@ unsafe extern "C" fn relocate(base: usize, first: usize, last: usize, ro: usize,
         // Never start a tool with incomplete relocations or writable RELRO.
         loop { call(231, 127, 0, 0, 0, 0, 0); }
     }
+    // Also prevent remapping the image through RELRO on kernels with mseal.
+    call(462, base, rw - base, 0, 0, 0, 0);
 }
 
 // ELF64 RELR alternates byte offsets with bitmaps of up to 63 subsequent words.

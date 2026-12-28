@@ -2,11 +2,22 @@
 use crate::prelude::*;
 use crate::{over, parse::{Def, Except, Loop as Go, Op as B, Piece, Tree, BUILTIN, E, P, S}, val::*};
 
-/// What there is to do. The arithmetic is in the order of parse::Op.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd)]
-#[repr(u8)]
-pub enum O {
-    Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot,
+use core::cell::Cell;
+
+// The parser, interpreter and JIT share one numbering of binary operators.
+macro_rules! instructions {
+    ($($bin:ident),+; $($more:tt)*) => {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum Binary { $($bin),+ }
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd)]
+        #[repr(u8)]
+        pub enum O { $($bin),+, $($more)* }
+        pub fn binary_op(n: u8) -> Binary { [$(Binary::$bin),+][n as usize] }
+        pub fn ar(b: Binary) -> O { [$(O::$bin),+][b as usize] }
+    }
+}
+instructions! {
+    Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot;
     /** a += b, where text and lists grow in place */ Grow, Neg, Pos, Not,
     /** a = b */ Move, /** a = global b */ Get, /** global a = b */ Set, /** The same for a variable shared with inner functions: b is where its cell is. */ CellGet, CellSet, /** and for one of an outer function: b is which. */ FreeGet, FreeSet, /** Makes a shared one of register a. */ Share, /** Over if a isn't set. */ Check, CheckGlobal, Unset, UnsetGlobal,
     Attr, SetAttr, Item, SetItem, DelItem, /** a = b[from c on: start, end, step] */ Slice, SetSlice,
@@ -18,9 +29,9 @@ pub enum O {
     Jump, /** Past, if a is false or true. */ Unless, When, Return, Yield, YieldAll, /** The start of a loop, and how often it ran. */ Loop,
 }
 /// t and u say what kinds of values came by, for the JIT. Operands: a register, or with CONST a constant. LAST: nobody needs it afterwards.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 #[repr(C)]
-pub struct Op { pub o: O, pub t: u8, pub u: u8, pub w: u8, pub a: u16, pub b: u16, pub c: u16, pub x: u16 }
+pub struct Op { pub o: O, pub t: Cell<u8>, pub u: Cell<u8>, pub w: Cell<u8>, pub a: u16, pub b: u16, pub c: u16, pub x: u16 }
 pub const CONST: u16 = 0x8000;
 pub const LAST: u16 = 0x4000;
 impl Op { pub fn to(&self) -> usize { self.b as usize | (self.c as usize) << 16 } }
@@ -49,7 +60,7 @@ impl<'a> C<'a> {
     }
     fn end(mut self) -> &'static Code { let n = self.konst(V::None); self.op(O::Return, 0, n, 0); if self.d.regs >= LAST as usize || self.d.ops.len() >= 60000 || self.d.k.len() >= CONST as usize { over("a huge function") }
         let leaf = !self.d.ops.iter().any(|p| matches!(p.o, O::Call | O::CallNamed | O::CallAll | O::Method | O::MethodNamed | O::Class | O::Try)); self.d.leaf = leaf; let c: &'static Code = Box::leak(Box::new(self.d)); crate::g().codes.push(c); c }
-    fn op(&mut self, o: O, a: u16, b: u16, c: u16) -> usize { self.d.pos.push(self.loc); self.d.ops.push(Op { o, t: 0, u: 0, w: 0, a, b, c, x: 0 }); self.d.ops.len() - 1 }
+    fn op(&mut self, o: O, a: u16, b: u16, c: u16) -> usize { self.d.pos.push(self.loc); self.d.ops.push(Op { o, t: Cell::new(0), u: Cell::new(0), w: Cell::new(0), a, b, c, x: 0 }); self.d.ops.len() - 1 }
     fn opx(&mut self, o: O, a: u16, b: u16, c: u16, x: usize) -> usize { let i = self.op(o, a, b, c); if x > 65535 { over("a huge script") } self.d.ops[i].x = x as u16; i }
     fn konst(&mut self, v: V) -> u16 { if let Some(i) = self.d.k.iter().position(|k| match (k, &v) { (V::Int(a), V::Int(b)) => a == b, (V::Float(a), V::Float(b)) => a.to_bits() == b.to_bits(), (V::None, V::None) => true, (V::Bool(a), V::Bool(b)) => a == b, (V::Short(..), V::Short(..)) => same(k, &v), (V::Class(a), V::Class(b)) => a.is(b), _ => false }) { return i as u16 | CONST; } self.d.k.push(v); (self.d.k.len() - 1) as u16 | CONST }
     fn temp(&mut self) -> u16 { self.top += 1; self.d.regs = self.d.regs.max(self.top); (self.top - 1) as u16 }
@@ -214,7 +225,7 @@ impl<'a> C<'a> {
             _ => over("changing such a thing"),
         }
     }
-    fn grow(&mut self, op: B, r: u16, v: u16) { if matches!(op, B::Add | B::Or | B::And | B::Sub | B::Xor) { let i = self.op(O::Grow, r, v, 0); self.d.ops[i].w = op as u8; } else { let i = self.op(ar(op), r, r, v); self.d.ops[i].w = 1; } }
+    fn grow(&mut self, op: B, r: u16, v: u16) { if matches!(op, B::Add | B::Or | B::And | B::Sub | B::Xor) { let i = self.op(O::Grow, r, v, 0); self.d.ops[i].w.set(op as u8); } else { let i = self.op(ar(op), r, r, v); self.d.ops[i].w.set(1); } }
     /// Whether a function may change this variable at any call.
     fn moving(&self, r: u16) -> bool { self.f == 0 && self.globals.get(r as usize) == Some(&true) }
     /// Used twice: a value that stays the same while the rest is worked out.
@@ -406,8 +417,8 @@ impl<'a> C<'a> {
         let plain = matches!(known(n), Some(N::join | N::extend | N::update | N::union | N::writelines));
         for (i, e) in a.iter().chain(k.iter().map(|k| &k.1)).enumerate() { self.arg(e, b + 1 + i as u16, plain, at); }
         self.loc = at; self.top = base; let r = want.unwrap_or_else(|| self.temp()); let c = (a.len() + k.len()) as u16;
-        let i = if k.is_empty() { self.opx(O::Method, r, b, c, n as usize) } else { self.d.calls.push(k.iter().map(|k| k.0.unwrap()).collect()); let i = self.d.calls.len(); let j = self.opx(O::MethodNamed, r, b, c, n as usize); self.d.ops[j].t = i as u8; if i > 255 { over("a huge function") } j };
-        self.d.ops[i].w = lazy as u8; self.d.dots.push((i as u16, dot));
+        let i = if k.is_empty() { self.opx(O::Method, r, b, c, n as usize) } else { self.d.calls.push(k.iter().map(|k| k.0.unwrap()).collect()); let i = self.d.calls.len(); let j = self.opx(O::MethodNamed, r, b, c, n as usize); self.d.ops[j].t.set(i as u8); if i > 255 { over("a huge function") } j };
+        self.d.ops[i].w.set(lazy as u8); self.d.dots.push((i as u16, dot));
         if want.is_some() { r } else { r | LAST }
     }
     /// sum(x for ...) and the like, without a list in between.
@@ -444,5 +455,3 @@ impl<'a> C<'a> {
 }
 struct Emit<F>(F);
 fn has_put(e: &E) -> bool { !pure(e) && match e { E::Put(..) | E::Comp(..) | E::Gen(..) | E::Yield(..) => true, E::Call(f, a, k, _) => has_put(f) || a.iter().any(has_put) || k.iter().any(|k| has_put(&k.1)), E::Bin(_, a, b, _) | E::And(a, b) | E::Or(a, b) | E::Sub(a, b, _) => has_put(a) || has_put(b), E::Attr(a, ..) | E::Neg(a, ..) | E::Not(a) => has_put(a), E::Cmp(a, v, _) => has_put(a) || v.iter().any(|v| has_put(&v.1)), E::Tuple(v) | E::List(v) => v.iter().any(has_put), E::Text(_) | E::Slice(_) | E::Dict(..) | E::Set(..) | E::Lambda(_) => true, _ => true } }
-/// The arithmetic and comparisons have the same numbers in both.
-fn ar(b: B) -> O { unsafe { core::mem::transmute::<u8, O>(b as u8) } }

@@ -28,7 +28,7 @@ use val::*;
 pub struct All {
     pub syms: Vec<&'static [u8]>, /** The module's registers, and where the next function's may begin. */ pub base: *mut V, pub top: *mut V, /** How many functions are running, where each was when it called the next, and where the last one is. */ pub deep: usize, pub calls: [usize; vm::DEEP + 8], pub at: usize, /** Where a generator stopped, and where a guarded part did. */ pub pause: usize, /** How deep the last running one is. */ pub gen: usize, pub flow: usize,
     pub argv: Vec<V>, pub stdin: Option<V>, pub cache: Vec<(Vec<u8>, Rc<re::Re>)>, pub out: out::Out,
-    /** Exceptions: their classes, who catches them, the one on its way, and those being dealt with. */ pub kinds: Vec<(N, V)>, pub guards: Vec<*mut err::Back>, pub exc: V, pub handled: Vec<V>, /** Location, library frames and suggested names for tracebacks. */ pub dot: usize, pub piece: usize, pub library: Option<Obj>, pub near: Option<(Obj, V)>, /** The same of the next one. */ pub in_library: bool, pub hint: Option<V>, pub codes: Vec<&'static code::Code>, pub src: &'static [u8], pub file: Vec<u8>,
+    /** Exceptions: their classes, who catches them, the one on its way, and those being dealt with. */ pub kinds: Vec<(N, V)>, pub guards: Vec<*mut err::Back>, pub exc: V, pub handled: Vec<V>, /** Location, library frames and suggested names for tracebacks. */ pub dot: usize, pub piece: usize, pub library: Option<Obj>, pub near: Option<(Obj, V)>, /** The same of the next one. */ pub in_library: bool, pub hint: Option<V>, pub codes: Vec<&'static code::Code>, pub src: &'static [u8], pub file: Vec<u8>, pub code_bytes: usize,
 }
 static mut ALL: Option<All> = None;
 static mut ARGS: Vec<&'static [u8]> = vec![];
@@ -93,7 +93,7 @@ unsafe fn run(args: &[&'static [u8]]) -> i32 {
     // Pages of it exist once they're used.
     let regs = rt::call(9, 0, 1 << 28, 3, 0x4022, usize::MAX, 0) as *mut V; // mmap, NORESERVE
     if regs as usize > -4096isize as usize { over("too little memory") }
-    ALL = Some(All { syms: vec![], base: regs, top: regs, deep: 0, calls: [0; vm::DEEP + 8], at: 0, pause: usize::MAX, gen: 0, flow: 0, argv: args, stdin: None, cache: vec![], out: out::Out::new(source), kinds: vec![], guards: vec![], exc: V::None, handled: vec![], dot: 0, piece: 0, library: None, near: None, in_library: false, hint: None, codes: vec![], src: code, file });
+    ALL = Some(All { syms: vec![], base: regs, top: regs, deep: 0, calls: [0; vm::DEEP + 8], at: 0, pause: usize::MAX, gen: 0, flow: 0, argv: args, stdin: None, cache: vec![], out: out::Out::new(source), kinds: vec![], guards: vec![], exc: V::None, handled: vec![], dot: 0, piece: 0, library: None, near: None, in_library: false, hint: None, codes: vec![], src: code, file, code_bytes: 0 });
     let t = parse::parse(code);
     // A file of the same name goes before a module.
     for m in &t.mods { for e in [&b".py"[..], b""] { if *m != b"sys" && *m != b"time" && sys::check_access(&[&dir[..], m, e].concat(), 0).is_ok() { over("a module of its own") } } }
