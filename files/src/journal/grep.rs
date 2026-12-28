@@ -210,7 +210,7 @@ impl Grep {
             nodes: Vec::with_capacity(2*body.len()+1) };
         let root = re.expr(&mut body, 0)?;
         if !body.is_empty() { return None; }
-        if re.node(root).has_repeat { re.auto_possess(root, 0); }
+        if re.node(root).has_repeat { re.auto_possess(root, 0, false); }
         if !re.explicit_possessive {
             if let Some(engine) = re.literal() { re.engine = engine; }
             else if let Some(bits) = Automaton::compile(&re) { re.engine = Engine::Bits(bits); }
@@ -333,19 +333,32 @@ impl Grep {
         (bytes, if n.groups > 0 && state == Skip { Group(false) } else { state })
     }
 
-    fn auto_possess(&mut self, j: usize, blocked: u128) {
-        match self.node(j).op {
-            Alt(a, b) => { self.auto_possess(a, blocked); self.auto_possess(b, blocked); }
+    fn auto_possess(&mut self, j: usize, blocked: u128, lazy: bool) {
+        // Lazy bytes need a required successor before the group closes.
+        let n = self.node(j);
+        let lazy = lazy && n.groups == 0;
+        match n.op {
+            Alt(a, b) => { self.auto_possess(a, blocked, lazy); self.auto_possess(b, blocked, lazy); }
             Cat(a, b) => {
                 let (bytes, state) = self.prefix_bytes(b);
-                self.auto_possess(a, if state == Stop { bytes } else { bytes | blocked });
-                self.auto_possess(b, blocked);
+                let right = self.node(b);
+                let required = matches!(right.op, End) || right.starts & !bytes == 0 && match state {
+                    Stop => right.min != 0,
+                    Skip|Group(true) => lazy,
+                    Group(false) => false,
+                };
+                self.auto_possess(a, if state == Stop { bytes } else { bytes | blocked }, required);
+                self.auto_possess(b, blocked, lazy);
             }
             Repeat(a, q, true, mode) => {
-                let following = if mode == Possessive { 0 } else if q == b'?' { blocked } else { u128::MAX };
-                self.auto_possess(a, following);
+                let following = match (mode, q) {
+                    (Possessive, b'?') => 0,
+                    (Possessive, _) | (_, b'?') => blocked,
+                    _ => u128::MAX,
+                };
+                self.auto_possess(a, following, false);
             }
-            Repeat(a, q, false, Greedy) => {
+            Repeat(a, q, false, mode) if mode == Greedy || mode == Lazy && lazy => {
                 if let Byte(c) = self.node(a).op {
                     if blocked >> c & 1 == 0 {
                         self.nodes[j].op = Repeat(a, q, false, Possessive);
