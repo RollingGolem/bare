@@ -22,10 +22,11 @@ impl Geometry {
     pub fn dimensions(self, w: usize, h: usize) -> (usize,usize) {
         let Self { x,y,flag } = self;
         if flag == b'!' { return (x,y); }
+        if flag == b'%' { return ((w*x+50)/100,(h*x+50)/100); }
         let a = x as f64 / w as f64;
         let b = y as f64 / h as f64;
         let scale = match flag {
-            b'%' => x as f64/100.0,
+            b'^' if x*y == 0 => x.max(y) as f64/w.min(h) as f64,
             b'^' => a.max(b),
             _ if x == 0 || y == 0 => a.max(b),
             _ => a.min(b),
