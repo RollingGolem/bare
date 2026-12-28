@@ -1,10 +1,11 @@
 use bare::prelude::*;
-use crate::{db::{Database, ALL}, sql::{tokens, Sql}, value::{Collation, Row, Value, ROWID}};
+use crate::{db::{Database, ALL}, sql::{tokens, Sql}, value::{Collation, Value, ROWID}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Affinity { None, Text, Numeric, Real }
 pub struct Column {
     pub name: Vec<u8>, pub affinity: Affinity, pub collate: Collation, pub width: usize,
+    pub not_null: bool,
 }
 pub struct Index { pub root: u32, pub column: usize, pub collate: Collation, pub reverse: bool }
 #[derive(Default)]
@@ -19,6 +20,14 @@ fn collation(sql: &mut Sql) -> Option<Collation> {
     }
 }
 fn descending(sql: &mut Sql) -> bool { !sql.take(b"asc") && sql.take(b"desc") }
+fn conflict(sql: &mut Sql) -> Option<()> {
+    if sql.take(b"on") {
+        sql.require(b"conflict")?;
+        if !sql.take(b"rollback") && !sql.take(b"abort") && !sql.take(b"fail")
+            && !sql.take(b"ignore") && !sql.take(b"replace") { return None; }
+    }
+    Some(())
+}
 
 impl Column {
     fn parse(sql: &mut Sql) -> Option<(Self, bool)> {
@@ -48,7 +57,7 @@ impl Column {
             else { Affinity::Numeric };
         let width = if kind.is_empty() || matches!(affinity, Affinity::Numeric | Affinity::Real) { 1 }
             else if has(b"char") || has(b"blob") && width.is_some() { 1 + width.unwrap_or(0)/4 } else { 5 };
-        Some((Self { name, affinity, collate: Collation::Binary, width }, integer))
+        Some((Self { name, affinity, collate: Collation::Binary, width, not_null: false }, integer))
     }
 }
 
@@ -84,9 +93,11 @@ impl Table {
                 primary = true;
                 sql.require(b"key")?;
                 let index = table.index(&mut sql, 0)?;
+                conflict(&mut sql)?;
                 if integer[index.column] { table.key = Some(index.column); } else { table.indexes.push(index); }
             } else if sql.take(b"unique") {
                 table.indexes.push(table.index(&mut sql, 0)?);
+                conflict(&mut sql)?;
             } else {
                 let (mut col, int) = Column::parse(&mut sql)?;
                 if table.cols.iter().any(|c| c.name == col.name) || table.cols.len() >= 256 { return None; }
@@ -99,9 +110,10 @@ impl Table {
                         primary = true;
                         sql.require(b"key")?;
                         let reverse = descending(&mut sql);
+                        conflict(&mut sql)?;
                         if int && !reverse { table.key = Some(column); sql.take(b"autoincrement"); }
                         else { indexed = Some(reverse); }
-                    } else if sql.take(b"unique") { indexed = Some(false); }
+                    } else if sql.take(b"unique") { conflict(&mut sql)?; indexed = Some(false); }
                     else if sql.take(b"collate") { col.collate = collation(&mut sql)?; }
                     else if sql.take(b"default") {
                         if !sql.take(b"current_timestamp") && !sql.take(b"current_date") && !sql.take(b"current_time") {
@@ -110,7 +122,7 @@ impl Table {
                     } else if sql.take(b"references") {
                         sql.name()?;
                         if sql.take(b"(") { sql.name()?; sql.require(b")")?; }
-                    } else { sql.take(b"not"); sql.require(b"null")?; }
+                    } else { col.not_null |= sql.take(b"not"); sql.require(b"null")?; conflict(&mut sql)?; }
                 }
                 if let Some(reverse) = indexed {
                     table.indexes.push(Index { root: 0, column, collate: col.collate, reverse });
@@ -131,10 +143,8 @@ impl Table {
             table = Some(Self::parse(1, b"sqlite_schema",
                 b"CREATE TABLE sqlite_schema(type text,name text,tbl_name text,rootpage int,sql text)")?);
         }
-        let mut fields = vec![];
         let mut analyzed = false;
-        db.rows(1, ALL, &mut |id, data| {
-            let row = Row::read(id, data, &mut fields)?;
+        db.rows(1, ALL, &mut |row| {
             let (Value::Text(kind), Value::Text(object), Value::Text(owner), Value::Int(page)) =
                 (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?) else { return None; };
             let root = u32::try_from(page).ok()?;

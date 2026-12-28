@@ -1,11 +1,15 @@
 use bare::{num, prelude::*, rt};
 use core::cmp::Ordering;
 
-#[inline]
+#[inline(always)]
 pub fn varint(src: &mut &[u8]) -> Option<u64> {
     let (&first, rest) = src.split_first()?;
     *src = rest;
     if first < 128 { return Some(first as u64); }
+    longer(first, src)
+}
+
+fn longer(first: u8, src: &mut &[u8]) -> Option<u64> {
     let mut n = (first & 127) as u64;
     for _ in 1..8 {
         let (&byte, rest) = src.split_first()?;
@@ -30,7 +34,7 @@ impl Literal {
 
 pub struct Field { code: u32, end: u32 }
 pub struct Row<'a> {
-    id: i64, body: &'a [u8], fields: &'a [Field],
+    pub id: i64, body: &'a [u8], fields: &'a [Field], index: usize,
 }
 impl<'a> Row<'a> {
     pub fn read(id: i64, data: &'a [u8], fields: &'a mut Vec<Field>) -> Option<Self> {
@@ -42,18 +46,27 @@ impl<'a> Row<'a> {
         let mut end = 0;
         while !header.is_empty() {
             let code = varint(&mut header)?;
-            let len = match code {
-                0..=4 => code, 5 => 6, 6|7 => 8, 8|9 => 0, 10|11 => return None, _ => (code-12)/2,
-            };
+            let len = if code >= 12 { (code-12)/2 } else { *[0u64,1,2,3,4,6,8,8,0,0].get(code as usize)? };
             end += len;
             if end > body.len() as u64 || fields.len() == 2000 { return None; }
             fields.push(Field { code: code as u32, end: end as u32 });
         }
-        (end == body.len() as u64).then_some(Self { id, body, fields })
+        (end == body.len() as u64).then_some(Self { id, body, fields, index: ROWID })
     }
     pub fn len(&self) -> usize { self.fields.len() }
+    pub fn fits(&self, columns: usize, key: Option<usize>) -> bool {
+        self.index != ROWID || self.len() == columns && key.is_none_or(|k| self.fields[k].code == 0)
+    }
+    pub fn bind_index(&mut self, column: usize) -> Option<()> {
+        let Value::Int(id) = self.get(1)? else { return None };
+        self.index = column;
+        self.id = id;
+        (self.len() == 2).then_some(())
+    }
+    #[inline(always)]
     pub fn get(&self, i: usize) -> Option<Value<'a>> {
         if i == ROWID { return Some(Value::Int(self.id)); }
+        let i = if self.index != ROWID { if self.index != i { return None; } 0 } else { i };
         let field = self.fields.get(i)?;
         let start = if i == 0 { 0 } else { self.fields[i-1].end };
         let bytes = &self.body[start as usize..field.end as usize];

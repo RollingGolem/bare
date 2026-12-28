@@ -4,6 +4,8 @@
 
 use bare::{cli, ids, prelude::*, rt, sys};
 mod db;
+mod index;
+mod like;
 mod query;
 mod schema;
 mod sql;

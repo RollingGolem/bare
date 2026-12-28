@@ -1,5 +1,5 @@
 use bare::{fs::{self, Fd}, prelude::*, rt, sys};
-use crate::{absent, value::varint};
+use crate::{absent, value::{varint, Field, Row}};
 
 const PENDING: usize = 0x40000000;
 const MAX_RECORD: usize = 16 << 20;
@@ -81,9 +81,14 @@ impl<'d> Database<'d> {
         Some(Page { data, pointers, top, n, leaf })
     }
 
+    #[inline(always)]
     pub fn payload<'a>(&self, cell: &'a [u8], len: usize, index: bool, scratch: &'a mut Vec<u8>) -> Option<&'a [u8]> {
         let max = if index { (self.size - 12)*64/255 - 23 } else { self.size - 35 };
         if len <= max { return cell.get(..len); }
+        self.overflow(cell, len, max, scratch)
+    }
+    #[cold]
+    fn overflow<'a>(&self, cell: &[u8], len: usize, max: usize, scratch: &'a mut Vec<u8>) -> Option<&'a [u8]> {
         if len > MAX_RECORD || len > self.stat.size as usize { return None; }
         let min = (self.size - 12)*32/255 - 23;
         let local = min + (len-min) % (self.size-4);
@@ -106,7 +111,7 @@ impl<'d> Database<'d> {
     }
 
     pub fn rows(&self, root: u32, bounds: Bounds, visit: &mut Visitor) -> Option<()> {
-        let mut scan = Scan { bounds, visit, remaining: self.pages, last: None, scratch: vec![] };
+        let mut scan = Scan { bounds, visit, remaining: self.pages, last: None, scratch: vec![], fields: vec![] };
         if bounds.lo <= bounds.hi { scan.walk(self, root, 0)?; }
         Some(())
     }
@@ -135,6 +140,7 @@ pub struct Page {
     data: Vec<u8>, pointers: usize, top: usize, pub n: usize, pub leaf: bool,
 }
 impl Page {
+    #[inline(always)]
     pub fn cell(&self, i: usize) -> Option<&[u8]> {
         let offset = short(&self.data, self.pointers+2*i);
         if offset < self.top { return None; }
@@ -162,9 +168,9 @@ impl Page {
 #[derive(Clone, Copy)]
 pub struct Bounds { pub lo: i64, pub hi: i64, pub reverse: bool }
 pub const ALL: Bounds = Bounds { lo: i64::MIN, hi: i64::MAX, reverse: false };
-type Visitor<'a> = dyn FnMut(i64, &[u8]) -> Option<bool> + 'a;
+pub type Visitor<'a> = dyn FnMut(&Row) -> Option<bool> + 'a;
 struct Scan<'a> {
-    bounds: Bounds, visit: &'a mut Visitor<'a>, remaining: u32, last: Option<i64>, scratch: Vec<u8>,
+    bounds: Bounds, visit: &'a mut Visitor<'a>, remaining: u32, last: Option<i64>, scratch: Vec<u8>, fields: Vec<Field>,
 }
 impl Scan<'_> {
     fn walk(&mut self, db: &Database, number: u32, depth: usize) -> Option<bool> {
@@ -190,8 +196,34 @@ impl Scan<'_> {
             if self.last.is_some_and(|prev| if reverse { prev <= id } else { prev >= id }) { return None; }
             self.last = Some(id);
             let data = db.payload(cell, len, false, &mut self.scratch)?;
-            if !(self.visit)(id, data)? { return Some(false); }
+            if !(self.visit)(&Row::read(id, data, &mut self.fields)?)? { return Some(false); }
         }
         Some(true)
+    }
+}
+
+/// Retain the search path across successive rowids from a secondary index.
+#[derive(Default)]
+pub struct Lookup { path: Vec<(u32, Page)>, scratch: Vec<u8>, fields: Vec<Field> }
+impl Lookup {
+    pub fn seek(&mut self, db: &Database, mut number: u32, id: i64) -> Option<Row<'_>> {
+        let mut depth = 0;
+        let i = loop {
+            if depth >= 20 { return None; }
+            if self.path.get(depth).is_none_or(|(n, _)| *n != number) {
+                self.path.truncate(depth);
+                self.path.push((number, db.page(number, false)?));
+            }
+            let p = &self.path[depth].1;
+            let i = p.seek(id)?;
+            if p.leaf { if i == p.n { return None; } break i; }
+            number = p.child(i)?;
+            depth += 1;
+        };
+        let mut cell = self.path[depth].1.cell(i)?;
+        let len = varint(&mut cell)? as usize;
+        if varint(&mut cell)? as i64 != id { return None; }
+        let data = db.payload(cell, len, false, &mut self.scratch)?;
+        Row::read(id, data, &mut self.fields)
     }
 }
