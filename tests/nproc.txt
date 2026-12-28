@@ -1,0 +1,5 @@
+nproc
+nproc --all
+OMP_NUM_THREADS=' 7,3' OMP_THREAD_LIMIT=4 nproc --ignore 1
+OMP_NUM_THREADS=2 nproc --ignore=8
+nproc --ignore=-1

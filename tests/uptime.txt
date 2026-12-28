@@ -1,0 +1,3 @@
+uptime --help
+uptime -r | awk '{print NF, $2 ~ /^[0-9]+\.[0-9]+$/}'
+uptime extra

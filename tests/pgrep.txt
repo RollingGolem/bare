@@ -1,0 +1,6 @@
+pgrep -p 1 -lx '.+'
+pgrep -p 2147483647,1,1 -c
+pgrep --quiet -p 2147483647
+printf '1\n' | pgrep -F - -c
+pgrep -p 1 -x '['
+pgrep -n -o .

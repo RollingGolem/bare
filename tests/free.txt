@@ -1,0 +1,5 @@
+free --pebi -wlt -c 1
+free --pebi -L
+free --mega -k
+free -c 0
+free -s invalid

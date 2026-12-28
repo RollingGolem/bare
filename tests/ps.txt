@@ -1,0 +1,9 @@
+ps L
+ps -p 1 -o pid,ppid,pgid,sid,uid,gid,tty,slice,unit,comm
+ps -q 1,2147483647,1 --delimiter '|' -o pid=P,comm:4=NAME,ppid
+ps -p 1,1 --sort=-pid -o pid= -o comm=
+ps --forest --pid 1 --cols 13 -o pid,comm
+ps -p 2147483647 -o pid,user,stat,time,args
+ps -p 2147483647 --no-headers
+ps -q 1 --sort=pid
+ps -p 0
