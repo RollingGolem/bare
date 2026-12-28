@@ -85,6 +85,7 @@ install -m644 text work/copy
 ionice
 join keys keys
 jq -r .path records
+jq -r -f report.jq records
 jq -c select(.level=="warn") records
 jq -s add numbers
 kill -l 143
