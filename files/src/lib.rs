@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod cat;
 pub mod dircolors;
 pub mod du;
+pub mod exec;
 pub mod head;
 pub mod identity;
 pub mod ls;

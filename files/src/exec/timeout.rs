@@ -12,7 +12,7 @@ const ALWAYS: u64 = bit(CHLD) | bit(ALRM);
 fn interval(s: &[u8], args: Args) -> u64 {
     if s.contains(&b',') || !s.is_ascii() {
         let locale = [b"LC_ALL".as_slice(), b"LC_NUMERIC", b"LANG"].into_iter().find_map(|k| rt::getenv(k).filter(|v| !v.is_empty())).unwrap_or(b"C");
-        if !matches!(locale, b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8") && !locale.starts_with(b"en_") { original(args); }
+        if !matches!(locale, b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8") && !locale.starts_with(b"en_") { cli::original(args); }
     }
     let bad = || mistake(&[b"invalid time interval ", &quoted(s)]);
     let (v, len) = num::parse(s);
@@ -61,7 +61,7 @@ pub(super) fn run(args: Args) -> i32 {
     let duration = interval(o.free[0], args);
     let cmd = &o.free[1..];
     // STOP suspends the monitor itself; ignoring CHLD can discard the exit status.
-    if !foreground && matches!(sig, CHLD | 19) { original(args); }
+    if !foreground && matches!(sig, CHLD | 19) { cli::original(args); }
     if !foreground {
         // Never broadcast into the caller's group, even if setpgid is denied.
         let r = unsafe { rt::ret(rt::call(109, 0, 0, 0, 0, 0, 0)) };

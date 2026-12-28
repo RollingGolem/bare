@@ -12,12 +12,7 @@ type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    let run = command(cli::base(args[0])).or_else(|| command(file())).unwrap_or_else(|| cli::original(args));
-    run(args)
-}
-
-fn command(name: &[u8]) -> Option<fn(Args) -> i32> {
-    Some(match name {
+    let run = match tool() {
         b"env" => env::run,
         b"printenv" => env::printenv,
         b"nice" => nice,
@@ -26,20 +21,11 @@ fn command(name: &[u8]) -> Option<fn(Args) -> i32> {
         b"timeout" => timeout::run,
         b"tty" => tty,
         b"stty" => stty::run,
-        _ => return None,
-    })
+        _ => cli::original(args),
+    };
+    run(args)
 }
-
-// With exec -a, keep argv[0] for messages but select the command by its file.
-fn file() -> Arg { unsafe { cli::file(rt::ENVP) }.map(cli::base).unwrap_or_default() }
-fn tool() -> Arg {
-    let name = cli::base(cli::name());
-    if command(name).is_some() { name } else { file() }
-}
-fn original(args: Args) -> ! {
-    if command(cli::base(cli::name())).is_none() { cli::set_name(file()); }
-    cli::original(args)
-}
+fn tool() -> Arg { cli::base(cli::name()) }
 
 const HELP: Long = Long("help", 256, 0);
 const VERSION: Long = Long("version", 257, 0);
@@ -213,10 +199,10 @@ fn tty(args: Args) -> i32 {
     let mut buf = [0u8; 4096];
     let n = unsafe { rt::call(89, c"/proc/self/fd/0".as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len() - 1, 0, 0, 0) };
     // In another mount namespace the same path may name a different terminal.
-    if n <= 0 { original(args); }
+    if n <= 0 { cli::original(args); }
     let n = n as usize;
-    let Some((a, b)) = sys::do_fstat(0).zip(sys::do_stat(&buf[..n], true)) else { original(args) };
-    if (a.dev, a.ino, a.rdev) != (b.dev, b.ino, b.rdev) { original(args); }
+    let Some((a, b)) = sys::do_fstat(0).zip(sys::do_stat(&buf[..n], true)) else { cli::original(args) };
+    if (a.dev, a.ino, a.rdev) != (b.dev, b.ino, b.rdev) { cli::original(args); }
     buf[n] = b'\n';
     write(&buf[..=n]);
     0
@@ -262,7 +248,7 @@ fn stdbuf(args: Args) -> i32 {
     if modes.iter().all(Option::is_none) { mistake(&[b"you must specify a buffering mode option"]); }
     // The target's dynamic loader applies the modes to its own C streams.
     let lib = b"/usr/libexec/coreutils/libstdbuf.so";
-    if sys::do_stat(lib, true).is_none() { original(args); }
+    if sys::do_stat(lib, true).is_none() { cli::original(args); }
     let mut set = vec![];
     for (i, m) in modes.iter().enumerate() {
         if let Some(m) = m { set.push([&b"_STDBUF_"[..], &[b"IOE"[i]], b"=", m, b"\0"].concat()); }
