@@ -69,7 +69,7 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
         macro_rules! mix {
             ($x:expr, $y:expr) => {{
                 a = _mm256_add_epi64(a, _mm256_add_epi64(b, $x));
-                d = _mm256_ror_epi64(_mm256_xor_si256(d, a), 32);
+                d = _mm256_shuffle_epi32(_mm256_xor_si256(d, a), 0xb1);
                 c = _mm256_add_epi64(c, d);
                 b = _mm256_ror_epi64(_mm256_xor_si256(b, c), 24);
                 a = _mm256_add_epi64(a, _mm256_add_epi64(b, $y));
