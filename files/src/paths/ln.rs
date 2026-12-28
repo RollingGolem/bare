@@ -24,7 +24,7 @@ const PATH_MAX: usize = 4096;
 fn valid_target(src: &[u8]) -> bool { !src.is_empty() && src.len() < PATH_MAX }
 
 struct Links {
-    symbolic: bool, relative: Option<Relative>, follow: bool, allow_dir: bool, force: bool, interactive: bool,
+    private: Option<u32>, symbolic: bool, relative: Option<Relative>, follow: bool, allow_dir: bool, force: bool, interactive: bool,
     backup: Backup, suffix: &'static [u8], versions: BTreeMap<&'static [u8], Vec<u8>>, indexed: bool,
     verbose: Option<Verbose>, input: Questions, random: temp::Random,
 }
@@ -34,7 +34,7 @@ pub(super) fn main(args: Args) -> i32 {
     let mut o = opts!(args, b"St", "backup" b'b' 2, "directory" b'd' 0, "no-dereference" b'n' 0,
         "no-target-directory" b'T' 0, "force" b'f' 0, "interactive" b'i' 0, "suffix" b'S' 1, "target-directory" b't' 1,
         "logical" b'L' 0, "physical" b'P' 0, "relative" b'r' 0, "symbolic" b's' 0, "verbose" b'v' 0);
-    let mut l = Links { symbolic: false, relative: None, follow: false, allow_dir: false, force: false, interactive: false,
+    let mut l = Links { private: None, symbolic: false, relative: None, follow: false, allow_dir: false, force: false, interactive: false,
         backup: Backup::Off, suffix: b"~", versions: BTreeMap::new(), indexed: false, verbose: None, input: Questions(0), random: temp::Random::new() };
     let mut relative = false;
     let (mut no_follow, mut literal, mut dir, mut backup, mut control, mut suffix) = (false, false, None, false, None, None);
@@ -85,6 +85,12 @@ pub(super) fn main(args: Args) -> i32 {
             (fd, Some(name))
         } else { (Fd(CWD), Some(dest)) };
     if relative { l.relative = Some(Relative::new(dir.0, leaf.unwrap_or_default()).unwrap_or_else(|| cli::original(args))); }
+    if l.force && l.symbolic && l.backup == Backup::Off {
+        // Reading back a symlink changes its atime. Skip it only where no other uid can write.
+        let who = unsafe { sys::geteuid() };
+        let st = if dir.0 == CWD { sys::stat_at(CWD, b".\0", true) } else { dir.stat() };
+        if st.is_ok_and(|s| s.uid == who && s.mode & 0o022 == 0) { l.private = Some(who); }
+    }
     let basename = |s: &'static [u8]| leaf.unwrap_or_else(|| cli::base(trim(s)));
     if matches!(l.backup, Backup::Existing | Backup::Numbered) {
         for &src in &sources { l.versions.entry(basename(src)).or_default(); }
@@ -192,7 +198,7 @@ impl Links {
                     }
                 }
             }
-            let dst = Destination { d, dest: &to, old: &old, display: path };
+            let dst = Destination { d, dest: &to, old: &old, display: path, private: self.private };
             if let Err((e, saving)) = replace(dst, source.as_ref(), src, self.interactive, backup.as_ref(), &mut self.random, make) {
                 self.indexed = false;
                 if !saving { return self.error(src, path, e); }
@@ -258,12 +264,12 @@ fn rename(d: i32, a: &[u8], b: &[u8], flags: usize) -> Result<i32, i32> {
     result(unsafe { rt::call(316, d as usize, a.as_ptr() as usize, d as usize, b.as_ptr() as usize, flags, 0) })
 }
 
-struct Destination<'a> { d: i32, dest: &'a [u8], old: &'a sys::Stat, display: &'a [u8] }
+struct Destination<'a> { d: i32, dest: &'a [u8], old: &'a sys::Stat, display: &'a [u8], private: Option<u32> }
 // Publish a finished link atomically. An exchange keeps the old name available
 // for rollback after a prompt or if the requested backup fails.
 fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive: bool, backup: Option<&BackupName>,
            random: &mut temp::Random, make: impl Fn(&[u8]) -> Result<i32, i32>) -> Result<(), (i32, bool)> {
-    let Destination { d, dest, old, display } = dst;
+    let Destination { d, dest, old, display, private } = dst;
     let matches = |p, s| sys::stat_at(d, p, false).is_ok_and(|cur| same(&cur, s));
     if backup.is_none() && source.is_some_and(|s| same(s, old)) {
         return if matches(dest, old) { Ok(()) } else { Err((ESTALE, false)) };
@@ -280,7 +286,8 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
     let cleanup = || { if matches(&tmp, &new) { let _ = unlinkat(d, &tmp, false); } };
     if let Some(s) = source {
         if !same(s, &new) { cleanup(); return Err((ESTALE, false)); }
-    } else if new.mode & sys::S_IFMT != S_IFLNK || !points_to(d, &tmp, src) {
+    } else if new.mode & sys::S_IFMT != S_IFLNK ||
+        (private != Some(new.uid) || new.nlink != 1 || new.size != src.len() as i64) && !points_to(d, &tmp, src) {
         return Err((ESTALE, false));
     }
     if !matches(dest, old) { cleanup(); return Err((ESTALE, false)); }
