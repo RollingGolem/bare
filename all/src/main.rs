@@ -112,6 +112,7 @@ static TOOLS: &[Tool] = &[
     ("patch", "patch", files::patch::main),
     ("pathchk", "coreutils", files::names::main),
     ("pdftotext", "poppler-utils", pdf::main),
+    ("perf", "perf", perf::main),
     ("pgrep", "procps-ng", files::procs::main),
     ("pidof", "procps-ng", files::procs::main),
     ("pidwait", "procps-ng", files::procs::main),

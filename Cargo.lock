@@ -30,6 +30,7 @@ dependencies = [
  "jq",
  "media",
  "pdf",
+ "perf",
  "py",
  "sed",
  "sqlite",
@@ -164,6 +165,13 @@ version = "0.7.0"
 dependencies = [
  "bare",
  "zip",
+]
+
+[[package]]
+name = "perf"
+version = "0.7.0"
+dependencies = [
+ "bare",
 ]
 
 [[package]]

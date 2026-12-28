@@ -26,6 +26,7 @@ image = { path = "../image" }
 jq = { path = "../jq" }
 media = { path = "../media" }
 pdf = { path = "../pdf" }
+perf = { path = "../perf" }
 py = { path = "../py" }
 sqlite = { path = "../sqlite" }
 systemctl = { path = "../systemctl" }
