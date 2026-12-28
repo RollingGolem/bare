@@ -1,0 +1,2 @@
+!mknod -m 660 pipe p; mknod -m 'u=rwx,go=' other pipe
+!mknod wrong p 1 2; mknod wrong c; mknod wrong b invalid 0

@@ -1,0 +1,2 @@
+!unlink dir/tosub && test -d dir/sub; unlink dir; unlink missing
+!unlink t nonl

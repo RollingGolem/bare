@@ -1,0 +1,3 @@
+!rmdir -v dir/void dir/ dir/tosub/ dir/bad/
+!rmdir --ignore-fail-on-non-empty -pv dir/void///
+!rmdir -p ./dir/void dir/sticky

@@ -1,0 +1,2 @@
+!umask 077; mkfifo -m 'u=rw,g=u,o=' a b
+!mkfifo x x missing/y; mkfifo -m 1777 invalid

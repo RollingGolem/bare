@@ -1,0 +1,4 @@
+!p=$(TMPDIR=. mktemp -d) && [[ $p =~ ^\./tmp\.[[:alnum:]]{10}$ && -d $p ]] && rmdir -- "$p"
+!p=$(mktemp --suffix=.log f.XXXX) && [[ $p =~ ^f\.[[:alnum:]]{4}\.log$ && -f $p ]] && rm -- "$p"
+!p=$(mktemp -up dir f.XXX.txt) && [[ $p =~ ^dir/f\.[[:alnum:]]{3}\.txt$ && ! -e $p ]]
+!mktemp -q xXX; mktemp -p missing zXXX; mktemp --suffix=x/y zXXX

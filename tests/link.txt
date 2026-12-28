@@ -1,0 +1,2 @@
+!link dir/good x && test -L x
+!link t x && test t -ef x; link t x; link missing y

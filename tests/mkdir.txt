@@ -1,0 +1,5 @@
+!mkdir -pv -m 750 a//b/c a/b/c a/b/d
+!umask 077; mkdir -m 'u=rwx,g=u,o=' x; mkdir -m '=rwx' y
+!mkdir -m 1777 sticky; mkdir -m 2750 group; mkdir -m 00750 group/sub
+!mkdir -p dir/tosub/x dir/good/y dir/bad/z
+!mkdir -m bad q

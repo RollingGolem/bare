@@ -1,0 +1,8 @@
+!rm -fv missing dir/bad dir/tosub dir/hard; test -f dir/a.c && test -d dir/sub
+!rm -rfv dir/sub dir/void dir/sub t/
+!rm -d dir dir/void; rm -rf dir/. dir/sub/.. ./
+!rm -rv dir/sub/deep/../..//sub
+!printf 'n\n' | rm -Irv dir
+!printf 'y\ny\ny\ny\ny\n' | rm -riv dir/sub
+!printf 'y\nn\ny\n' | rm -iv t empty dir/good
+!rm --one-file-system --preserve-root=all -rf dir

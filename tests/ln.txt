@@ -1,0 +1,11 @@
+!ln -v t new && test new -ef t
+!ln -vP dir/good copied && test -L copied; ln -vL dir/good real && test real -ef dir/a.c
+!ln -srv dir/good dir/bad dir/void
+!ln -sfnv missing dir/tosub; ln -sfTv dir dir/void
+!ln -bv -S .old t nonl; ln --backup=numbered -v t empty; ln -bv nonl empty
+!mkdir nonl~; ln -bv t nonl
+!ln -s b a; ln -s c b; ln -s a c; ln -srv a dir/void
+!ln --backup=numbered -v dir/a.c dir/a.c dir/a.c dir/void
+!ln -sv -S .~9~ t ./t ./t dir/void
+!ln -f t t; ln -f dir/a.c dir/hard; ln -fv dir/a.c dir/a.c dir/void
+!printf 'n\ny\n' | ln -iv dir/a.c dir/b.h dir

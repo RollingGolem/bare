@@ -1,0 +1,4 @@
+!truncate --size=1KiB a b; truncate -c -s 0 missing t
+!truncate -r t -s +10 empty; truncate -s -1 nonl; truncate -s %16 t; truncate -s /10 t
+!truncate -s '<2' t; truncate -s '>3' empty; truncate -o -s 1 zero
+!truncate -s /0 t; truncate -r t -s 3 nonl; truncate -s 999Q overflow
