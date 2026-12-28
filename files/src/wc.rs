@@ -35,7 +35,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     };
     while let Some((c, v)) = opt.next() {
         match c {
-            256 => { cli::write(HELP); return 0; }
+            256 => { crate::info(HELP, true); return 0; }
             257 => return about(),
             258 => w.debug = true,
             259 => w.list = v,

@@ -24,7 +24,7 @@ impl<'a> Output<'a> {
     fn fail(&self, why: &[u8], e: i32) -> ! {
         if self.temp { error(if e == 32 { b"close failed" } else { why }, self.name, e); }
         say(&[why, b": ", &prefix(self.name), b": ", &sys::strerr(e)]);
-        die(2, &[b"write error"])
+        cli::write_error(if e == 9 { e } else { 0 })
     }
     fn flush(&mut self) {
         if self.buf.is_empty() { return; }

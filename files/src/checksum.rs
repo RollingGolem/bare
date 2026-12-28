@@ -60,18 +60,18 @@ struct Flags {
 }
 
 fn help(tool: &[u8]) {
-    cli::write(&[b"Usage: ", cli::name(), b" [OPTION]... [FILE]...\nRead each FILE, or standard input for - or no FILE.\n"].concat());
+    crate::info(&[b"Usage: ", cli::name(), b" [OPTION]... [FILE]...\nRead each FILE, or standard input for - or no FILE.\n"].concat(), true);
     if tool == b"sum" {
-        cli::write(b"  -r                  BSD sum, 1024-byte blocks (default)\n  -s, --sysv          System V sum, 512-byte blocks\n");
+        crate::info(b"  -r                  BSD sum, 1024-byte blocks (default)\n  -s, --sysv          System V sum, 512-byte blocks\n", true);
         return;
     }
     if tool == b"cksum" {
-        cli::write(b"  -a, --algorithm=TYPE   crc (default), crc32b, bsd, sysv, md5, sha1, sha2,\n                         sha224, sha256, sha384, sha512, sha3, blake2b, sm3\n      --raw              output only the digest bytes for one file\n      --base64           use base64 instead of hex\n      --untagged         omit the algorithm name\n      --debug            report hardware support\n");
+        crate::info(b"  -a, --algorithm=TYPE   crc (default), crc32b, bsd, sysv, md5, sha1, sha2,\n                         sha224, sha256, sha384, sha512, sha3, blake2b, sm3\n      --raw              output only the digest bytes for one file\n      --base64           use base64 instead of hex\n      --untagged         omit the algorithm name\n      --debug            report hardware support\n", true);
     }
     if matches!(tool, b"b2sum" | b"cksum") {
-        cli::write(b"  -l, --length=BITS      BLAKE2b (8 to 512 in steps of 8), SHA2 or SHA3 (224, 256, 384, 512)\n");
+        crate::info(b"  -l, --length=BITS      BLAKE2b (8 to 512 in steps of 8), SHA2 or SHA3 (224, 256, 384, 512)\n", true);
     }
-    cli::write(b"  -b, --binary        mark files as binary\n  -t, --text          mark files as text\n      --tag           include the algorithm name (default for cksum)\n  -z, --zero          end with NUL and leave names unescaped\n  -c, --check         verify the files listed in each FILE\n      --ignore-missing  skip missing files\n      --quiet         omit successful checks\n      --status        report the result by exit status\n      --strict        fail for malformed lines\n  -w, --warn          identify malformed lines\n");
+    crate::info(b"  -b, --binary        mark files as binary\n  -t, --text          mark files as text\n      --tag           include the algorithm name (default for cksum)\n  -z, --zero          end with NUL and leave names unescaped\n  -c, --check         verify the files listed in each FILE\n      --ignore-missing  skip missing files\n      --quiet         omit successful checks\n      --status        report the result by exit status\n      --strict        fail for malformed lines\n  -w, --warn          identify malformed lines\n", true);
 }
 
 fn algorithm(s: &[u8]) -> Kind {

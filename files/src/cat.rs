@@ -29,15 +29,16 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     let plain = !(s.num || s.filled || s.ends || s.tabs || s.all || s.squeeze);
     let files = if o.free.is_empty() { vec![&b"-"[..]] } else { o.free };
-    let (out, mut buf, mut st) = (sys::do_fstat(1), Buf::new(SIZE), 0);
+    let out = sys::do_fstat(1).unwrap_or_else(|| die(1, &[b"standard output: ", &sys::strerr(sys::errno())]));
+    let (mut buf, mut st) = (Buf::new(SIZE), 0);
     let mut f = Format { s, out: Out::new(), line: 0, start: true, blank: 0, cr: false };
     for name in files {
         let mut fail = |f: &mut Format, m: &[&[u8]]| { f.out.flush(); say(m); st = 1; };
         let fd = match open(name) { Ok(fd) => fd, Err(e) => { fail(&mut f, &[&prefix(name), b": ", &sys::strerr(e)]); continue; } };
         let i = sys::do_fstat(fd);
         // Copying a file to its own end would never stop.
-        if let (Some(i), Some(o)) = (i, out) {
-            if i.mode & sys::S_IFMT == sys::S_IFREG && (i.dev, i.ino) == (o.dev, o.ino) {
+        if let Some(i) = i {
+            if i.mode & sys::S_IFMT == sys::S_IFREG && (i.dev, i.ino) == (out.dev, out.ino) {
                 let at = unsafe { sys::lseek(fd, 0, 1) };
                 let to = unsafe { if sys::fcntl(1, 3, 0) & sys::O_APPEND != 0 { sys::lseek(1, 0, 2) } else { sys::lseek(1, 0, 1) } };
                 if at < to { fail(&mut f, &[&prefix(name), b": input file is output file"]); close(fd); continue; }

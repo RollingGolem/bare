@@ -163,7 +163,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     while let Some((c, val)) = p.next() {
         let arg = val.unwrap_or(b"");
         let c = match c {
-            256 => { cli::write(HELP); return 0; }
+            256 => { crate::info(HELP, true); return 0; }
             257 => return about(),
             258 => ls::word(val.unwrap_or(b"diagnose-first"), b"--check", &[("quiet", b'C'), ("silent", b'C'), ("diagnose-first", b'c')], |x, y| x == y, 1),
             259 => {

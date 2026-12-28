@@ -87,7 +87,15 @@ fn die(st: i32, m: &[&[u8]]) -> ! { say(m); cli::exit(st) }
 /// For a mistake in the options.
 fn usage(st: i32) -> ! { let _ = sys::write_all(2, &[b"Try '", cli::name(), b" --help' for more information.\n"].concat()); cli::exit(st) }
 fn usage1() -> ! { usage(1) }
-fn about() -> i32 { cli::write(&[cli::base(cli::name()), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat()); 0 }
+fn info(text: &[u8], help: bool) {
+    if let Err(e) = sys::write_all(1, text) {
+        let n = cli::base(cli::name());
+        // These tools can detect a buffered write failure only when closing stdout.
+        let deferred = n.ends_with(b"sum") || n == b"wc" || n == b"sort" && help;
+        cli::write_error(if deferred && e != 9 { 0 } else { e });
+    }
+}
+fn about() -> i32 { info(&[cli::base(cli::name()), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat(), false); 0 }
 /// Opens for reading; standard input for "-".
 fn open(f: &[u8]) -> Result<i32, i32> { if f == b"-" { return Ok(0); } let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) }; if fd < 0 { Err(sys::errno()) } else { Ok(fd) } }
 fn close(fd: i32) { if fd > 0 { unsafe { sys::close(fd) }; } }

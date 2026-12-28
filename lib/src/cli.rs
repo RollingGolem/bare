@@ -137,11 +137,12 @@ impl Out {
 /// Writes to standard output, or ends the program.
 pub fn write(b: &[u8]) { if let Err(e) = sys::write_all(1, b) { write_error(e); } }
 #[cold]
-fn write_error(e: i32) -> ! {
+pub fn write_error(e: i32) -> ! {
     let n = base(name());
-    let code = match n { b"ls" | b"dir" | b"vdir" | b"grep" | b"egrep" | b"fgrep" => 2, b"tty" => 3, _ => 1 };
+    let code = match n { b"ls" | b"dir" | b"vdir" | b"grep" | b"egrep" | b"fgrep" | b"sort" | b"[" => 2, b"tty" | b"expr" => 3, _ => 1 };
     let prefix = match n { b"grep" | b"egrep" | b"fgrep" | b"rg" | b"sed" | b"find" | b"xargs" | b"git" => name(), _ => n };
-    let _ = sys::write_all(2, &[prefix, b": write error: ", &sys::strerr(e), b"\n"].concat());
+    let detail = if e == 0 { vec![] } else { [&b": "[..], &sys::strerr(e)].concat() };
+    let _ = sys::write_all(2, &[prefix, b": write error", &detail, b"\n"].concat());
     exit(code)
 }
 /// The path that this program was started from, which the kernel leaves behind the environment.
