@@ -1,0 +1,7 @@
+!printf '%s\n' '--- a/t' '+++ b/t' '@@ -1,2 +1,3 @@' '-one' '+ONE' '+extra' ' two' '@@ -9,2 +10,2 @@' ' seven' '-eight' '+EIGHT' > changes && patch -p1 --dry-run < changes && patch -sp1 -i changes && patch -Rp1 -i changes
+!printf '%s\n' 'diff --git a/dir/run.sh b/dir/run.sh' 'index 1234567..badcafe 100755' '--- a/dir/run.sh' '+++ b/dir/run.sh' '@@ -1 +1 @@ function' '-#!/bin/sh' '+#!/bin/bash' | (umask 077 && patch -Np1) && test -x dir/run.sh
+!printf '%s\n' '--- nonl' '+++ nonl' '@@ -2,2 +2,2 @@' ' b' '-c' '\ No newline at end of file' '+C' '\ No newline at end of file' > p && patch --output=- nonl p && patch -s -o result -i p
+!printf '%s\n' '--- /dev/null' '+++ b/dir/f' '@@ -0,0 +1,2 @@' '+a' '+b' > p && umask 027 && patch --strip=1 --input=p
+!printf '%s\n' '--- dir/b.h' '+++ dir/b.h' '@@ -1 +1 @@' '-int b;' '+int c;' '--- empty' '+++ empty' '@@ -0,0 +1 @@' '+text' > p && patch -p0 -i p --dry-run -o out && patch -p0 -i p
+!printf '%s\n' '@@ -2 +2 @@' '-two' '+changed' > p && patch -u -o - t p
+!printf '%s\n' '--- a/num' '+++ b/num' '@@ -25000 +25000 @@' '-25000' '+middle' > p && patch -p1 -s -o out < p && patch -R -p1 -so - out p | cmp - num
