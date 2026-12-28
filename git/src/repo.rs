@@ -266,6 +266,11 @@ pub fn entries(d: &[u8]) -> impl Iterator<Item = Entry<'_>> {
 pub struct File { pub path: &'static [u8], pub mode: u32, pub oid: &'static Oid, /** The file's times, inode and so on when it was added. */ pub stat: &'static [u8], /** 0, or 1 to 3 in a conflict. */ pub stage: u8, /** Never looked at on disk. */ pub fixed: bool }
 /// A folder whose tree is known.
 pub struct Known { pub name: &'static [u8], pub files: usize, pub oid: Option<&'static Oid>, pub subs: Vec<Known> }
+impl Known {
+    // Git orders siblings by length, then by name.
+    fn key(&self) -> (usize, &'static [u8]) { (self.name.len(), self.name) }
+    pub fn child(&self, name: &[u8]) -> Option<&Known> { self.subs.binary_search_by(|s| s.key().cmp(&(name.len(), name))).ok().map(|i| &self.subs[i]) }
+}
 pub struct Index { pub files: Vec<File>, pub root: Option<Known>, pub time: (u32, u32) }
 impl Index {
     pub fn read(r: &Repo) -> Index { Index::load(r).unwrap_or_else(|| other()) }
@@ -274,14 +279,15 @@ impl Index {
         let Some(s) = exists(&path) else { return Some(Index { files: vec![], root: None, time: (0, 0) }); };
         let d = map(&path)?;
         if d.len() < 32 || &d[..4] != b"DIRC" { return None; }
+        let d = &d[..d.len() - 20];
         let (v, n) = (be32(&d[4..]), be32(&d[8..]) as usize);
-        if !(2..=4).contains(&v) { return None; }
+        if !(2..=4).contains(&v) || n > (d.len() - 12) / 64 { return None; }
         let mut files: Vec<File> = Vec::with_capacity(n);
         let mut i = 12;
         for _ in 0..n {
             let e = d.get(i..)?;
-            let flags = u16::from_be_bytes([*e.get(60)?, e[61]]);
-            let more = if flags & 0x4000 != 0 { u16::from_be_bytes([*e.get(62)?, e[63]]) } else { 0 };
+            let flags = u16::from_be_bytes(e.get(60..62)?.try_into().ok()?);
+            let more = if flags & 0x4000 != 0 { u16::from_be_bytes(e.get(62..64)?.try_into().ok()?) } else { 0 };
             // Files that are only meant to be added.
             if more & 0x2000 != 0 { return None; }
             let mut at = if flags & 0x4000 != 0 { 64 } else { 62 };
@@ -296,32 +302,47 @@ impl Index {
                 Box::leak(p.into_boxed_slice())
             } else {
                 let z = if flags & 0xFFF < 0xFFF { (flags & 0xFFF) as usize } else { sys::find_byte(&e[at..], 0)? };
+                if *e.get(at + z)? != 0 { return None; }
                 i += (at + z + 8) & !7;
                 e.get(at..at + z)?
             };
             files.push(File { path, mode: be32(&e[24..]), oid: e[40..60].try_into().ok()?, stat: &e[..40], stage: (flags >> 12 & 3) as u8, fixed: flags & 0x8000 != 0 || more & 0x4000 != 0 });
         }
         let mut root = None;
-        while i + 28 <= d.len() {
+        while i + 8 <= d.len() {
             let (name, size) = (&d[i..i + 4], be32(&d[i + 4..]) as usize);
             let x = d.get(i + 8..i + 8 + size)?;
-            match name { b"TREE" => root = known(x, &mut 0), b"link" | b"sdir" => return None, _ if name[0].is_ascii_lowercase() => return None, _ => {} }
+            match name {
+                b"TREE" if root.is_none() => {
+                    let mut at = 0;
+                    let tree = known(x, &mut at, 0)?;
+                    if at != x.len() || tree.oid.is_some() && tree.files != n { return None; }
+                    root = Some(tree);
+                }
+                b"REUC" | b"UNTR" | b"FSMN" | b"EOIE" | b"IEOT" => {}
+                _ => return None,
+            }
             i += 8 + size;
         }
+        if i != d.len() { return None; }
         Some(Index { files, root, time: (s.mtime as u32, s.mtimensec as u32) })
     }
     /// The files whose paths start like this.
     pub fn under(&self, p: &[u8]) -> (usize, usize) { let a = self.files.partition_point(|f| f.path < p); (a, a + self.files[a..].partition_point(|f| f.path.starts_with(p))) }
     pub fn conflicts(&self) -> bool { self.files.iter().any(|f| f.stage > 0) }
 }
-fn known(d: &'static [u8], i: &mut usize) -> Option<Known> {
+fn known(d: &'static [u8], i: &mut usize, depth: usize) -> Option<Known> {
+    if depth > 128 { return None; }
     let z = *i + sys::find_byte(&d[*i..], 0)?;
     let e = z + sys::find_byte(&d[z..], b'\n')?;
     let name = &d[*i..z];
-    let mut w = core::str::from_utf8(&d[z + 1..e]).ok()?.split(' ');
-    let (n, k): (i64, usize) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?);
+    if name.is_empty() != (depth == 0) || name.contains(&b'/') { return None; }
+    let (n, k) = core::str::from_utf8(&d[z + 1..e]).ok()?.split_once(' ')?;
+    let (n, k): (i32, usize) = (n.parse().ok()?, k.parse().ok()?);
     *i = e + 1;
+    if n < -1 || n == 0 && depth != 0 || k > (d.len() - *i) / 6 { return None; }
     let oid = if n >= 0 { *i += 20; Some(d.get(*i - 20..*i)?.try_into().ok()?) } else { None };
-    let subs = (0..k).map(|_| known(d, i)).collect::<Option<Vec<_>>>()?;
+    let subs = (0..k).map(|_| known(d, i, depth + 1)).collect::<Option<Vec<_>>>()?;
+    if subs.windows(2).any(|w| w[0].key() >= w[1].key()) || n >= 0 && subs.iter().map(|s| s.files).sum::<usize>() > n as usize { return None; }
     Some(Known { name, files: n.max(0) as usize, oid, subs })
 }

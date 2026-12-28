@@ -65,8 +65,15 @@ fn against(r: &Repo, tree: Option<Oid>, ix: &Index, (mut i, end): (usize, usize)
         }
         if f.unwrap().1 {
             let sub = [&path[..], b"/"].concat();
-            let k = known.and_then(|k| k.subs.iter().find(|s| s.name == &path[base.len()..]));
-            let n = match k { Some(k) if k.oid.is_some() => k.files, _ => ix.files[i..end].partition_point(|f| f.path.starts_with(&sub)) };
+            let k = known.and_then(|k| k.child(&path[base.len()..]));
+            let n = match k {
+                Some(k) if k.oid.is_some() => {
+                    let next = i + k.files;
+                    if next > end || !ix.files[next - 1].path.starts_with(&sub) || next < end && ix.files[next].path.starts_with(&sub) { other() }
+                    k.files
+                }
+                _ => ix.files[i..end].partition_point(|f| f.path.starts_with(&sub)),
+            };
             if inside(want, &path) { against(r, p.map(|p| *p.oid), ix, (i, i + n), &sub, k, want, out); }
             i += n;
             continue;
