@@ -199,15 +199,26 @@ fn put(o: &mut Vec<u8>, c: u32) {
 fn swaps(a: u32, b: u32) -> bool { (0xE40..=0xE44).contains(&a) && (0xE01..=0xE2E).contains(&b) || (0xEC0..=0xEC4).contains(&a) && (0xE81..=0xEAE).contains(&b) && entry(b).is_some() }
 /// Level 2, where runs of digits, punctuation and marks (everything that sorts before letters) go backwards.
 /// glibc's strcoll loses the last but one of a run when a letter follows, and that is the order everybody knows.
-struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]>, coll: bool }
+struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]>, coll: bool, skipped: usize }
 impl<'a> Second<'a> {
     fn add(&mut self, first: u32, w: &'a [u32]) {
         if first < 0x51 { self.back.push(w); return; }
         self.next();
         for &x in w { put(&mut self.o, x); }
     }
-    fn next(&mut self) { let n = self.back.len(); if self.coll && n > 1 { self.back.remove(n - 2); } self.turn(); }
-    fn turn(&mut self) { while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } } }
+    fn ideograph(&mut self) {
+        if self.back.is_empty() { self.skipped += 1; } else { self.next(); }
+    }
+    fn next(&mut self) { self.turn(true); }
+    fn turn(&mut self, followed: bool) {
+        // strcoll walks back from the previous weight, including any intervening weightless ideographs.
+        if let Some(last) = self.back.pop() {
+            for &x in last { put(&mut self.o, x); }
+            if self.coll { self.back.truncate(self.back.len().saturating_sub(self.skipped + followed as usize)); }
+            while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } }
+        }
+        self.skipped = 0;
+    }
 }
 /// Sort key: comparing keys as bytes orders strings as strcoll does.
 pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) { transform(s, l, o, true); }
@@ -215,7 +226,7 @@ pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) { transform(s, l, o, true); }
 pub fn xfrm(s: &[u8], l: Loc, o: &mut Vec<u8>) { transform(s, l, o, false); }
 fn transform(s: &[u8], l: Loc, o: &mut Vec<u8>, coll: bool) {
     if !l.iso { o.extend_from_slice(s); return; }
-    let (mut l2, mut l3, mut l4) = (Second { o: vec![], back: vec![], coll }, vec![], vec![]);
+    let (mut l2, mut l3, mut l4) = (Second { o: vec![], back: vec![], coll, skipped: 0 }, vec![], vec![]);
     let mut gap = 1;
     let mut i = 0;
     let one = |c: u32, o: &mut Vec<u8>, l2: &mut Second, l3: &mut Vec<u8>| {
@@ -230,7 +241,7 @@ fn transform(s: &[u8], l: Loc, o: &mut Vec<u8>, coll: bool) {
     while i < s.len() {
         let (c, n) = if s[i] < 128 { (s[i] as u32, 1) } else { decode(s, i, l.utf8) };
         i += n;
-        if (0x4E00..=0x9FA5).contains(&c) { l2.next(); put(o, c - 0x4E00 + 0x3A7D); gap += 1; continue; }
+        if (0x4E00..=0x9FA5).contains(&c) { l2.ideograph(); put(o, c - 0x4E00 + 0x3A7D); gap += 1; continue; }
         if (0xE40..0xEC5).contains(&c) && i < s.len() {
             let (d, m) = decode(s, i, l.utf8);
             if swaps(c, d) {
@@ -243,14 +254,21 @@ fn transform(s: &[u8], l: Loc, o: &mut Vec<u8>, coll: bool) {
             }
         }
         let w = one(c, o, &mut l2, &mut l3);
-        if w == 0 { for _ in 0..n { put(&mut l4, gap); l4.push(3); gap = 1; } continue; }
+        if w == 0 {
+            // strcoll counts each unassigned byte in its reversed secondary run.
+            for _ in 0..n {
+                if coll && c >= 128 { l2.add(0, &[]); }
+                put(&mut l4, gap); l4.push(3); gap = 1;
+            }
+            continue;
+        }
         put(&mut l4, gap);
         put(&mut l4, w);
         gap = 1;
     }
     if s.is_empty() { return; }
     o.push(1);
-    l2.turn();
+    l2.turn(false);
     o.append(&mut l2.o);
     o.push(1);
     o.append(&mut l3);
