@@ -89,11 +89,7 @@ fn against(r: &Repo, tree: Option<Oid>, ix: &Index, (mut i, end): (usize, usize)
 pub fn on_disk(r: &Repo, path: &[u8], mode: u32) -> Option<Vec<u8>> {
     let p = [&r.root[..], b"/", path].concat();
     if mode & 0o170000 == 0o120000 && r.is("core.symlinks", true) {
-        let mut b = vec![0u8; 4096];
-        let n = unsafe { rt::call(89, sys::cstr(&p).as_ptr() as usize, b.as_mut_ptr() as usize, 4096, 0, 0, 0) }; // readlink
-        if n < 0 { return None; }
-        b.truncate(n as usize);
-        return Some(b);
+        return bare::path::readlink(&p).ok();
     }
     let t = sys::read_file(&p).ok()?;
     if r.text.load(Relaxed) && sys::find(&t, b"\r\n").is_some() { other() }

@@ -1,5 +1,6 @@
-// Git's commands that read. All others, and any option that isn't known here, go to the original git before anything is printed.
+// Read-only Git commands. Unsupported operations go to the original Git.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 mod graph;
@@ -11,7 +12,7 @@ pub mod show;
 pub mod status;
 pub mod store;
 
-use bare::{cli, prelude::*, rt, sys, thread::Lock};
+use bare::{cli, fs, prelude::*, proc, rt, sys, thread::Lock};
 use pairs::Paths;
 use repo::{Index, Repo};
 use store::*;
@@ -29,32 +30,34 @@ pub fn other() -> ! {
     let args = ARGS.with(|a| a.clone());
     // It starts where we did, before any -C.
     let home = HOME.load(core::sync::atomic::Ordering::Relaxed);
-    if home >= 0 { unsafe { rt::call(81, home as usize, 0, 0, 0, 0, 0) }; } // fchdir
-    let v: Vec<Vec<u8>> = args.iter().map(|a| sys::cstr(a)).collect();
-    let mut p: Vec<*const u8> = v.iter().map(|a| a.as_ptr()).collect();
-    p.push(core::ptr::null());
-    // Some of it may be printed already. The original's output goes on from there.
+    if home >= 0 && sys::fchdir(home).is_err() { cli::die(128, &[b"cannot return to the original directory"]); }
+    let programs = rt::getenv(b"BARE_GIT").into_iter().chain(ORIGINALS.iter().map(|g| g.as_bytes()));
     let mut skip = PRINTED.load(core::sync::atomic::Ordering::Relaxed);
-    if skip > 0 {
+    if skip == 0 {
+        for path in programs { proc::exec(path, &args); }
+    } else {
+        // The original's output continues after the prefix already delivered.
         let Some((from, to)) = sys::pipe() else { cli::exit(128) };
-        let pid = unsafe { rt::call(57, 0, 0, 0, 0, 0, 0) }; // fork
-        if pid != 0 {
-            sys::close(to);
+        let pid = proc::start_exact(programs, &args, [-1, to]);
+        sys::close(to);
+        if let Ok(pid) = pid {
             let mut b = vec![0u8; 64 << 10];
+            let mut failed = false;
             loop {
-                let n = unsafe { rt::call(0, from as usize, b.as_mut_ptr() as usize, b.len(), 0, 0, 0) }.max(0) as usize; // read
-                if n == 0 { break; }
+                let n = match fs::read_some(from, None, &mut b) {
+                    Ok(0) => break, Ok(n) => n, Err(_) => { failed = true; break; }
+                };
                 let k = skip.min(n);
                 skip -= k;
                 cli::write(&b[k..n]);
             }
-            let st = bare::proc::wait(pid as i32).1;
+            sys::close(from);
+            let (child, st) = proc::wait(pid);
+            if failed || child != pid { cli::exit(128); }
             cli::exit(if st & 127 != 0 { 128 + (st & 127) } else { st >> 8 & 255 });
         }
-        unsafe { rt::call(33, to as usize, 1, 0, 0, 0, 0) }; // dup2
+        sys::close(from);
     }
-    // BARE_GIT names another one, for tests.
-    for g in rt::getenv(b"BARE_GIT").into_iter().chain(ORIGINALS.iter().map(|g| g.as_bytes())) { let g = sys::cstr(g); unsafe { rt::call(59, g.as_ptr() as usize, p.as_ptr() as usize, rt::envp() as usize, 0, 0, 0) }; } // execve
     cli::die(127, &[b"the original git isn't there"])
 }
 /// Output, written once there is much of it.
@@ -293,7 +296,19 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let (mut i, mut config) = (1, vec![]);
     while i < args.len() && args[i].first() == Some(&b'-') {
         match args[i] {
-            b"-C" => { if HOME.load(core::sync::atomic::Ordering::Relaxed) < 0 { HOME.store(sys::open(b".\0", 0o10200000 | sys::O_CLOEXEC, 0), core::sync::atomic::Ordering::Relaxed); } let d = args.get(i + 1).copied().unwrap_or_else(|| other()); if !d.is_empty() && unsafe { rt::call(80, sys::cstr(d).as_ptr() as usize, 0, 0, 0, 0, 0) } < 0 { other() } i += 1; } // chdir
+            b"-C" => {
+                use core::sync::atomic::Ordering::Relaxed;
+                let d = args.get(i + 1).copied().unwrap_or_else(|| other());
+                if !d.is_empty() {
+                    if HOME.load(Relaxed) < 0 {
+                        let fd = sys::open(b".", fs::PATH | fs::DIRECTORY | sys::O_CLOEXEC, 0);
+                        if fd < 0 { other(); }
+                        HOME.store(fd, Relaxed);
+                    }
+                    if sys::chdir(d) < 0 { other(); }
+                }
+                i += 1;
+            }
             b"-c" => { let v = args.get(i + 1).copied().unwrap_or_else(|| other()); let k = sys::find_byte(v, b'=').unwrap_or_else(|| other()); if v[..k].iter().filter(|c| **c == b'.').count() != 1 { other() } config.push((v[..k].to_ascii_lowercase(), v[k + 1..].to_vec())); i += 1; }
             b"--no-pager" | b"--no-optional-locks" | b"-P" => {}
             _ => other(),

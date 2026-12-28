@@ -72,13 +72,12 @@ pub fn exec(path: &[u8], args: &[&[u8]]) -> i32 {
     unsafe { sys::execve(sys::cstr(path).as_ptr(), argv.ptrs.as_ptr(), rt::envp()) }
 }
 
-struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a mut [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
+struct Start<'a> { search: bool, paths: &'a [Vec<u8>], argv: &'a mut [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
 /// CLONE_VFORK suspends the owner of Start until execve or exit. Do not allocate here.
 extern "C" fn child(s: *mut c_void) -> i32 {
     let s = unsafe { &mut *s.cast::<Start>() };
     if s.dir >= 0 {
-        let r = unsafe { rt::call(81, s.dir as usize, 0, 0, 0, 0, 0) }; // fchdir
-        if r < 0 { s.error = -r as i32; return 127; }
+        if let Err(e) = sys::fchdir(s.dir) { s.error = e; return 127; }
     }
     for (k, &fd) in s.io.iter().enumerate() {
         if fd >= 0 && fd != k as i32 && sys::dup2(fd, k as i32) < 0 { s.error = sys::errno(); return 127; }
@@ -90,6 +89,7 @@ extern "C" fn child(s: *mut c_void) -> i32 {
     };
     for p in s.paths {
         let e = run(p.as_ptr(), &s.argv[1..]);
+        if !s.search { why = e; continue; }
         if e == sys::ENOEXEC {
             // A script without #! is the shell's. argv[0] was reserved for it.
             s.argv[1] = p.as_ptr();
@@ -112,10 +112,22 @@ pub fn start<'a>(args: impl Iterator<Item = &'a [u8]>, env: Option<&[Vec<u8>]>, 
         rt::getenv(b"PATH").unwrap_or(b"/usr/local/bin:/bin:/usr/bin").split(|c| *c == b':')
             .map(|d| [d, if d.is_empty() { b"" } else { b"/" }, name, b"\0"].concat()).collect()
     };
+    launch(&paths, true, args, env, dir, io)
+}
+
+/// Try explicit executables in order, preserving argv[0] and never invoking a shell.
+pub fn start_exact<'a>(paths: impl Iterator<Item = &'a [u8]>, args: &[&[u8]], io: [i32; 2]) -> Result<i32, i32> {
+    if args.is_empty() { return Err(22); }
+    let paths: Vec<_> = paths.map(sys::cstr).collect();
+    launch(&paths, false, args.iter().copied(), None, -1, io)
+}
+
+fn launch<'a>(paths: &[Vec<u8>], search: bool, args: impl Iterator<Item = &'a [u8]>,
+              env: Option<&[Vec<u8>]>, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
     let mut argv = Words::new(core::iter::once(b"/bin/sh\0".as_slice()).chain(args));
     let vars = env.map(|v| Words::new(v.iter().map(Vec::as_slice)));
     let envp = vars.as_ref().map_or_else(rt::envp, |v| v.ptrs.as_ptr());
-    let mut s = Start { paths: &paths, argv: &mut argv.ptrs, envp, dir, io, error: 0 };
+    let mut s = Start { search, paths, argv: &mut argv.ptrs, envp, dir, io, error: 0 };
     let mut stack = Vec::<u128>::with_capacity(4096);
     let top = stack.as_mut_ptr().wrapping_add(stack.capacity());
     // A separate, 16-byte aligned stack. CLONE_VM | CLONE_VFORK keeps the borrows valid.

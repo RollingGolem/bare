@@ -47,6 +47,9 @@ syscalls! {
 #[inline] pub fn close(fd: i32) -> i32 { unsafe { sc!(3, fd) as i32 } }
 #[inline] pub fn dup2(a: i32, b: i32) -> i32 { unsafe { sc!(33, a, b) as i32 } }
 #[inline] pub fn access(p: &[u8], m: i32) -> i32 { unsafe { sc!(21, terminated(p).as_ptr(), m) as i32 } }
+#[inline] pub fn fchdir(fd: i32) -> Result<(), i32> {
+    crate::fs::check(unsafe { rt::call(81, fd as usize, 0, 0, 0, 0, 0) }).map(|_| ())
+}
 #[inline] pub fn chdir(p: &[u8]) -> i32 { unsafe { sc!(80, terminated(p).as_ptr()) as i32 } }
 #[inline] pub fn fstat(fd: i32, st: &mut Stat) -> i32 { unsafe { sc!(5, fd, st as *mut _) as i32 } }
 #[inline] pub fn lseek(fd: i32, off: i64, wh: i32) -> i64 { unsafe { sc!(8, fd, off, wh) as i64 } }

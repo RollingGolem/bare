@@ -1,6 +1,6 @@
 // Where a repository keeps its objects: loose files and packs, which are read in place.
 use crate::{graph::{multi_index, Graph}, repo::Commit};
-use bare::{prelude::*, rt, sha, sys, thread::{self, Lock}};
+use bare::{fs, prelude::*, rt, sha, sys, thread::{self, Lock}};
 use alloc::{collections::BTreeMap, sync::Arc};
 use zip::{inflate, some};
 
@@ -9,17 +9,29 @@ pub type Oid = [u8; 20];
 pub enum Kind { Commit = 1, Tree, Blob, Tag }
 impl Kind { pub fn name(self) -> &'static str { match self { Kind::Commit => "commit", Kind::Tree => "tree", Kind::Blob => "blob", Kind::Tag => "tag" } } }
 
-/// A file in memory for as long as the program runs.
-pub fn map(path: &[u8]) -> Option<&'static [u8]> {
-    unsafe {
-        let fd = sys::open(path, sys::O_RDONLY | sys::O_CLOEXEC, 0);
-        if fd < 0 { return None; }
-        let n = sys::do_fstat(fd).map_or(0, |s| s.size as usize);
-        let p = if n == 0 { 0 } else { rt::call(9, 0, n, 1, 2, fd as usize, 0) }; // mmap, PROT_READ, MAP_PRIVATE
-        sys::close(fd);
-        if p < 0 { return None; }
-        Some(if n == 0 { &[] } else { core::slice::from_raw_parts(p as *const u8, n) })
+/// Git installs these files by rename. Only large indexes and packs need a
+/// mapping: a log or lookup may touch only a few pages of a multi-GB pack.
+pub(crate) fn map(path: &[u8]) -> Option<&'static [u8]> {
+    let fd = fs::regular(fs::CWD, path, false).inspect_err(|&e| sys::set_errno(e)).ok()?;
+    let n = usize::try_from(fd.stat().ok()?.size).ok()?;
+    if n <= 64 << 10 {
+        let mut b = Vec::with_capacity(n);
+        while b.len() < n {
+            let left = n - b.len();
+            if sys::read_more(fd.0, &mut b, left).ok()? == 0 { return None; }
+        }
+        return Some(b.leak());
     }
+    mapped(&fd, n)
+}
+
+#[expect(unsafe_code, reason = "demand-page immutable Git data without reading and copying the entire pack")]
+fn mapped(fd: &fs::Fd, n: usize) -> Option<&'static [u8]> {
+    // n is a positive off_t for this regular file. A private read-only
+    // mapping survives close and is never unmapped during the command.
+    let p = unsafe { rt::call(9, 0, n, 1, 2, fd.0 as usize, 0) };
+    if p <= 0 { return None; }
+    Some(unsafe { core::slice::from_raw_parts(p as *const u8, n) })
 }
 pub fn be32(b: &[u8]) -> u32 { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) }
 pub fn hex(o: &[u8]) -> Vec<u8> { let mut v = vec![]; put_hex(&mut v, o, 2 * o.len()); v }
