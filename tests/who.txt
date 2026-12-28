@@ -1,0 +1,9 @@
+who
+who -aH
+who -qu
+who -ms
+who --heading /dev/null
+users
+users /dev/null
+pinky -q
+pinky -lhp root

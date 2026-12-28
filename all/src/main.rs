@@ -28,6 +28,7 @@ static TOOLS: &[Tool] = &[
     ("logname", "coreutils", files::identity::main),
     ("ls", "coreutils", files::ls::main),
     ("pathchk", "coreutils", files::names::main),
+    ("pinky", "coreutils", files::sessions::main),
     ("pwd", "coreutils", files::names::main),
     ("python", "alias", py::main),
     ("python3", "python3", py::main),
@@ -37,8 +38,10 @@ static TOOLS: &[Tool] = &[
     ("sed", "bundled", sed::main),
     ("tail", "coreutils", files::tail::main),
     ("uname", "coreutils", files::identity::main),
+    ("users", "coreutils", files::sessions::main),
     ("vdir", "coreutils", files::ls::main),
     ("wc", "coreutils", files::wc::main),
+    ("who", "coreutils", files::sessions::main),
     ("whoami", "coreutils", files::identity::main),
     ("xargs", "bundled", find::xargs::main),
 ];

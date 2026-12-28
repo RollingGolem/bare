@@ -9,6 +9,7 @@ pub mod head;
 pub mod identity;
 pub mod ls;
 pub mod names;
+pub mod sessions;
 pub mod tail;
 pub mod wc;
 
