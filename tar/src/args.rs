@@ -40,6 +40,7 @@ impl Rule {
 }
 impl Flags {
     pub fn excluded(&self, s: &[u8]) -> bool { self.exclude.iter().any(|r| r.matches(s, !self.flat)) }
+    pub fn whole(&self) -> bool { self.include.is_empty() && self.exclude.is_empty() && self.strip == 0 }
     pub fn selected(&mut self, s: &[u8]) -> bool {
         if !self.include.is_empty() {
             let Some(r) = self.include.iter_mut().find(|r| r.matches(s, !self.flat)) else { return false };

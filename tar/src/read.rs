@@ -27,11 +27,10 @@ impl Archive {
         Some(tail)
     }
     fn bytes(&mut self, pos: usize, n: usize) -> Option<&[u8]> {
-        let Source::Zstd(ref mut z) = self.source else { return self.window(pos, n)?.get(..n) };
-        z.bytes(self.fd.0, pos, n)
+        self.window(pos, n)?.get(..n)
     }
     fn copy(&mut self, mut pos: usize, mut len: usize, out: i32) -> Io<()> {
-        if matches!(self.source, Source::Plain) && len >= BUFFER / 2 {
+        if len >= BUFFER / 2 {
             let n = send(self.fd.0, out, self.base + pos, len)?;
             pos += n;
             len -= n;
@@ -45,10 +44,11 @@ impl Archive {
         Ok(())
     }
     pub fn deliver(&mut self, mut emit: impl FnMut(Payload) -> bool) -> bool {
-        match &self.source {
+        match &mut self.source {
             Source::Cached(bytes) => emit(Payload::Chunk(0, bytes)),
             Source::Gzip => gzip::decode(self, self.len, |base, b| emit(Payload::Chunk(base, b)).then_some(())).is_some(),
-            _ => emit(Payload::Archive(self)),
+            Source::Zstd(z) => z.decode(self.fd.0, |base, b| emit(Payload::Chunk(base, b)).then_some(())).is_some(),
+            Source::Plain => emit(Payload::Archive(self)),
         }
     }
 }
@@ -110,11 +110,12 @@ impl Scan {
         self.pending = 0;
         Some(())
     }
-    fn gzip(&mut self, a: &mut Archive, f: &mut Flags, plan: &mut Plan) -> Option<()> {
+    fn compressed(&mut self, a: &mut Archive, f: &mut Flags, plan: &mut Plan, mut z: Option<Box<zstd::Decoder>>) -> Option<()> {
         let mut capture = Capture::default();
         let mut carry = Vec::new();
-        gzip::decode(a, a.len, |base, chunk| {
-            // A header or long name can straddle arbitrary DEFLATE output boundaries.
+        let retained = z.as_ref().is_some_and(|d| d.retained());
+        let mut feed = |base: usize, chunk: &[u8]| {
+            // A header or long name can straddle compressed blocks.
             while let Some(n) = self.want() {
                 let off = (self.pos + carry.len()).checked_sub(base)?;
                 if off >= chunk.len() { break; }
@@ -127,11 +128,17 @@ impl Scan {
                     carry.clear();
                 }
             }
-            if f.op == b'x' { capture.collect(plan, base, chunk); }
+            if f.op == b'x' && !retained { capture.collect(plan, base, chunk); }
             Some(())
-        })?;
+        };
+        if let Some(ref mut d) = z { d.decode(a.fd.0, &mut feed)?; }
+        else { gzip::decode(a, a.len, &mut feed)?; }
         if self.want().is_some() { return None; }
-        a.source = capture.finish(plan).map_or(Source::Gzip, Source::Cached);
+        if f.op == b'x' {
+            a.source = if retained { Source::Cached(z?.into_bytes()?) }
+                else if let Some(b) = capture.finish(plan) { Source::Cached(b) }
+                else { z.map_or(Source::Gzip, Source::Zstd) };
+        }
         Some(())
     }
 }
@@ -156,12 +163,13 @@ pub fn run(f: &mut Flags) -> Option<i32> {
     let mut scan = Scan::default();
     let header = a.bytes(0, len.min(18))?;
     if f.zstd || !f.gzip && !stdin && header.starts_with(zstd::MAGIC) {
-        a.source = Source::Zstd(zstd::Decoder::new(base, len, header, f.op == b'x')?);
+        let cache = if f.op == b'x' && f.whole() { 32 << 20 } else { 0 };
+        let z = zstd::Decoder::new(base, len, header, cache)?;
+        scan.compressed(&mut a, f, &mut plan, Some(z))?;
     } else if f.gzip || !stdin && header.starts_with(gzip::MAGIC) {
-        scan.gzip(&mut a, f, &mut plan)?;
+        scan.compressed(&mut a, f, &mut plan, None)?;
     }
     while let Some(n) = scan.want() { scan.accept(f, &mut plan, a.bytes(scan.pos, n)?)?; }
-    if let Source::Zstd(z) = &mut a.source { z.verify(a.fd.0)?; }
     let root = root(&f.dirs).ok()?;
     if f.op == b'x' && !f.stdout { plan.check(f, &root)?; }
     let after = a.fd.stat().ok()?;

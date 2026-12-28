@@ -1,5 +1,9 @@
-// One independent RFC 8878 frame. Keep enough history for matches plus a complete tar read.
-use super::*;
+//! Checked, dictionary-free Zstandard frames (RFC 8878).
+#![no_std]
+extern crate alloc;
+use bare::{fs::pread, prelude::*, rt};
+const BUFFER: usize = 128 << 10;
+const MAX_FRAME: usize = 1 << 30;
 mod checksum;
 mod entropy;
 use entropy::{Bits, Fse, Huffman};
@@ -24,7 +28,7 @@ pub struct Decoder {
     base: usize, data: Vec<u8>,
 }
 impl Decoder {
-    pub fn new(start: usize, len: usize, mut header: &[u8], extract: bool) -> Option<Box<Self>> {
+    pub fn new(start: usize, len: usize, mut header: &[u8], retain: usize) -> Option<Box<Self>> {
         let end = start.checked_add(len)?;
         let available = header.len();
         if take(&mut header, 4)? != MAGIC { return None; }
@@ -39,23 +43,30 @@ impl Decoder {
             Some(n)
         };
         let window = if single { size? } else { (8 + (desc & 7) as usize) << (7 + (desc >> 3)) };
-        if window == 0 || window > 8 << 20 { return None; }
-        let first = start + (available - header.len());
-        // Retain small frames for extraction so a verified payload never needs a second decode.
-        let capacity = match size {
-            Some(n) if extract && n <= CACHE => n,
-            _ => (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(MAX_FRAME)),
-        };
+        if window > 8 << 20 { return None; }
+        let first = start.checked_add(available - header.len()).filter(|&n| n <= end)?;
+        let rolling = (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(MAX_FRAME));
+        let capacity = size.filter(|&s| s <= retain).unwrap_or(rolling);
+        let mut data = Vec::new();
+        if data.try_reserve_exact(capacity + 16).is_err() { data.try_reserve_exact(rolling + 16).ok()?; }
+        // Large allocations are page-aligned. A sequential writer benefits from transparent huge pages.
+        if data.capacity() >= 2 << 20 {
+            unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity() & !4095, 14, 0, 0, 0); }
+        }
         Some(Box::new(Self {
             first, end, window, size, check: flags & 4 != 0, pos: first, last: false,
             state: Tables::new(), hash: checksum::SEED, block: Vec::new(), base: 0,
-            data: Vec::with_capacity(capacity + 16),
+            data,
         }))
     }
-    pub fn bytes(&mut self, fd: i32, pos: usize, n: usize) -> Option<&[u8]> {
-        if n > BUFFER { return None; }
-        let end = pos.checked_add(n)?;
-        if pos < self.base {
+    /// Whether the entire decoded frame fits without moving history.
+    pub fn retained(&self) -> bool { self.size.is_some_and(|s| s + 16 <= self.data.capacity()) }
+    pub fn into_bytes(self: Box<Self>) -> Option<Vec<u8>> {
+        (self.last && self.base == 0).then_some(self.data)
+    }
+    /// Emit consecutive blocks with their decompressed offsets. Only success verifies the checksum.
+    pub fn decode(&mut self, fd: i32, mut emit: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<usize> {
+        if self.pos != self.first {
             self.pos = self.first;
             self.last = false;
             self.base = 0;
@@ -63,14 +74,13 @@ impl Decoder {
             self.state = Tables::new();
             self.hash = checksum::SEED;
         }
-        while end > self.base + self.data.len() { self.more(fd)?; }
-        self.data.get(pos.checked_sub(self.base)?..end - self.base)
+        while !self.last {
+            let (offset, bytes) = self.more(fd)?;
+            emit(offset, bytes)?;
+        }
+        Some(self.base + self.data.len())
     }
-    pub fn verify(&mut self, fd: i32) -> Option<()> {
-        while !self.last { self.more(fd)?; }
-        Some(())
-    }
-    fn more(&mut self, fd: i32) -> Option<()> {
+    fn more(&mut self, fd: i32) -> Option<(usize, &[u8])> {
         if self.last || self.end - self.pos < 3 { return None; }
         let mut head = [0; 4];
         pread(fd, self.pos, &mut head[..3]).ok()?;
@@ -101,8 +111,7 @@ impl Decoder {
             _ => return None,
         }
         if self.check { checksum::update(&mut self.hash, &self.data[start - total % 32..]); }
-        self.last = h & 1 != 0;
-        if self.last {
+        if h & 1 != 0 {
             let n = self.base + self.data.len();
             if self.size.is_some_and(|s| n != s) || self.end - self.pos != 4 * self.check as usize { return None; }
             if self.check {
@@ -110,8 +119,9 @@ impl Decoder {
                 pread(fd, self.pos, &mut head).ok()?;
                 if u32::from_le_bytes(head) != checksum::finish(self.hash, n, tail) { return None; }
             }
+            self.last = true;
         }
-        Some(())
+        Some((total, &self.data[start..]))
     }
 }
 

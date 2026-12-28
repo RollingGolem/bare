@@ -10,7 +10,6 @@ mod extract;
 mod gzip;
 mod header;
 mod read;
-mod zstd;
 use args::*;
 use bare::fs::*;
 use header::*;

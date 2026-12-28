@@ -12,7 +12,7 @@ pub struct Plan {
     list: Listing, items: Vec<Member>, parents: Vec<(usize, Vec<u8>)>, cost: usize,
 }
 
-// Retain selected gzip payloads only. Large selections make a second pass after preflight.
+// Retain selected payloads only. Large selections make a second pass after preflight.
 #[derive(Default)]
 pub struct Capture { bytes: Vec<u8>, next: usize, full: bool }
 impl Capture {
