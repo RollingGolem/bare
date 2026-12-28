@@ -1,8 +1,8 @@
-// Every tool in one program, so that they share their code on disk and in memory. It acts by the name it's called with.
+// Tools with the same security label share one executable.
 #![no_std]
 #![no_main]
 extern crate alloc;
-use bare::cli;
+use bare::{cli, path, rt, sys};
 bare::program!(main, true);
 
 type Main = fn(&[&'static [u8]]) -> i32;
@@ -66,7 +66,7 @@ static TOOLS: &[Tool] = &[
     ("install", "coreutils", files::transfer::main),
     ("ionice", "util-linux-core", files::util::main),
     ("join", "coreutils", files::join::main),
-    ("journalctl", "systemd", files::journal::main),
+    ("journalctl", "!systemd", separate),
     ("jq", "jq", jq::main),
     ("kill", "util-linux-core", files::util::main),
     ("link", "coreutils", files::paths::main),
@@ -116,7 +116,7 @@ static TOOLS: &[Tool] = &[
     ("rmdir", "coreutils", files::paths::main),
     ("rpm2archive", "rpm", archive::main),
     ("rpm2cpio", "alias", archive::main),
-    ("rsync", "rsync", files::rsync::main),
+    ("rsync", "!rsync", separate),
     ("sdiff", "diffutils", diff::main),
     ("sed", "bundled", sed::main),
     ("seq", "coreutils", files::values::main),
@@ -185,6 +185,21 @@ fn tool(name: &[u8]) -> Option<&'static Tool> {
     TOOLS.binary_search_by(|t| t.0.as_bytes().cmp(key)).ok().map(|i| &TOOLS[i])
 }
 
+// For explicit "bare NAME" calls. The usual /usr/bin/NAME needs no second exec.
+fn separate(args: &[&'static [u8]]) -> i32 {
+    let exe = path::readlink(b"/proc/self/exe").unwrap_or_default();
+    let dir = if exe.is_empty() { b"/usr/bin" } else { path::dir(&exe) };
+    let path = [dir, b"/", cli::base(args[0])].concat();
+    if let (Some(a), Some(b)) = (sys::do_stat(&path, true), sys::do_stat(b"/proc/self/exe", true)) {
+        if (a.dev, a.ino) != (b.dev, b.ino) {
+            let mut argv: alloc::vec::Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
+            argv.push(core::ptr::null());
+            unsafe { sys::execve(sys::cstr(&path).as_ptr(), argv.as_ptr(), rt::ENVP); }
+        }
+    }
+    cli::original(args)
+}
+
 fn list(args: &[&[u8]]) -> i32 {
     let raw = args.get(1) == Some(&&b"--list"[..]);
     let bad = args.len() > 1 && !raw || args.len() > 3;
@@ -195,10 +210,14 @@ fn list(args: &[&[u8]]) -> i32 {
     for &(name, group, _) in TOOLS {
         if prev >= name { cli::die(1, &[b"unordered tool list at ", name.as_bytes()]); }
         prev = name;
+        let separate = group.starts_with('!');
+        let group = group.trim_start_matches('!');
         let system = !matches!(group, "bundled" | "alias" | "trial");
         let include = match args.get(2).copied() {
             None => true,
             Some(b"system") => system,
+            Some(b"separate") => separate,
+            Some(b"shared") => !separate,
             Some(b"packages") => {
                 if system && !packages.contains(&group) { packages.push(group); }
                 false
