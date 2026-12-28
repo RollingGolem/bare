@@ -161,7 +161,7 @@ pub(super) fn run(args: &[&'static [u8]]) -> i32 {
             260 => { old = false; strings = Some(v.map_or(3, |s| amount(b"--strings", s))); }
             261 => traditional = true,
             262 => { old = false; width = v.map_or(32, |s| amount(b"--width", s)); }
-            263 => big = choice(b"--endian", arg, &[b"little", b"big"]) == 1,
+            263 => big = choice(b"--endian", arg, &[&[b"little"], &[b"big"]]) == 1,
             _ => match c as u8 {
                 b'A' => {
                     old = false;

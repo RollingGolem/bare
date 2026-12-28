@@ -77,19 +77,9 @@ pub(super) fn run(args: &[Word]) -> i32 {
     if !ok && c.invalid == Invalid::Fail { 2 } else { 0 }
 }
 
-fn choice<T: Copy>(name: &[u8], v: &[u8], keys: &[(Word, T)]) -> T {
-    let mut result = None;
-    let mut ambiguous = false;
-    for &(s, t) in keys {
-        if s == v { return t; }
-        if s.starts_with(v) { ambiguous |= result.replace(t).is_some(); }
-    }
-    if let Some(t) = result.filter(|_| !ambiguous) { return t; }
-    say(&[if ambiguous { b"ambiguous" } else { b"invalid" }, b" argument ", &q(v), b" for ", &q(name)]);
-    let mut m = b"Valid arguments are:\n".to_vec();
-    for &(k, _) in keys { m.extend(b"  - "); m.extend(q(k)); m.push(b'\n'); }
-    let _ = sys::write_all(2, &m);
-    usage1()
+fn choice<T: Copy, const N: usize>(name: &[u8], v: &[u8], keys: &[(Word, T); N]) -> T {
+    let words = keys.map(|(s, _)| [s]);
+    keys[crate::choice(name, v, &words.each_ref().map(|w| w.as_slice()))].1
 }
 
 fn integer<T: core::str::FromStr>(s: Word) -> Option<T> {

@@ -25,6 +25,7 @@ pub mod sessions;
 pub mod sleep;
 pub mod sort;
 pub mod stat;
+pub mod streams;
 pub mod tail;
 pub mod touch;
 pub mod tr;
@@ -42,9 +43,13 @@ fn category(k: &[u8]) -> &'static [u8] {
 }
 /// GNU options that take a word allow unambiguous prefixes, including prefixes shared by synonyms.
 fn choice(opt: &[u8], value: &[u8], groups: &[&[&[u8]]]) -> usize {
-    let mut matches = groups.iter().enumerate().filter(|(_, g)| g.iter().any(|s| s.starts_with(value)));
-    let first = matches.next();
-    if let Some((n, _)) = first { if matches.next().is_none() { return n; } }
+    let mut first = None;
+    let mut ambiguous = false;
+    for (i, g) in groups.iter().enumerate() {
+        if g.contains(&value) { return i; }
+        if g.iter().any(|s| s.starts_with(value)) { ambiguous |= first.replace(i).is_some(); }
+    }
+    if let Some(i) = first.filter(|_| !ambiguous) { return i; }
     say(&[if first.is_some() { b"ambiguous" } else { b"invalid" }, b" argument ", &quoted(value), b" for ", &quoted(opt)]);
     let mut m = b"Valid arguments are:\n".to_vec();
     for g in groups {
@@ -61,7 +66,7 @@ fn die(st: i32, m: &[&[u8]]) -> ! { say(m); cli::exit(st) }
 /// For a mistake in the options.
 fn usage(st: i32) -> ! { let _ = sys::write_all(2, &[b"Try '", cli::name(), b" --help' for more information.\n"].concat()); cli::exit(st) }
 fn usage1() -> ! { usage(1) }
-fn about() -> i32 { let _ = sys::write_all(1, &[cli::base(cli::name()), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat()); 0 }
+fn about() -> i32 { cli::write(&[cli::base(cli::name()), concat!(" (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU coreutils 9.11\n").as_bytes()].concat()); 0 }
 /// Opens for reading; standard input for "-".
 fn open(f: &[u8]) -> Result<i32, i32> { if f == b"-" { return Ok(0); } let fd = unsafe { sys::open(sys::cstr(f).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC, 0) }; if fd < 0 { Err(sys::errno()) } else { Ok(fd) } }
 fn close(fd: i32) { if fd > 0 { unsafe { sys::close(fd) }; } }

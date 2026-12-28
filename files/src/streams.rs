@@ -1,6 +1,6 @@
 // Byte streams: base32, base64, basenc, dd, od, sync and tee.
 use crate::*;
-use bare::cli::{Long, Options};
+use bare::cli::{Long, Options, write};
 
 mod codec;
 mod dd;
@@ -8,7 +8,6 @@ mod od;
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let tool = cli::base(args[0]);
-    if !locale_supported(tool) { cli::original(args); }
     let status = match tool {
         b"base32" | b"base64" | b"basenc" => codec::run(args),
         b"dd" => return dd::run(args),
@@ -21,43 +20,13 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     status
 }
 
-// Byte case conversions, printable bytes, decimal separators and translated diagnostics.
-fn locale_supported(tool: &[u8]) -> bool {
-    let env = |k: &[u8]| rt::getenv(k).filter(|v| !v.is_empty());
-    let all = env(b"LC_ALL");
-    let locale = |key: &[u8]| all.or_else(|| env(key)).or_else(|| env(b"LANG")).unwrap_or(b"C");
-    let plain = |v: &[u8]| matches!(v, b"C" | b"POSIX") || v.starts_with(b"C.");
-    let messages = locale(b"LC_MESSAGES");
-    if !plain(messages) && (!messages.starts_with(b"en_") || env(b"LANGUAGE").is_some_and(|v|
-        v.split(|&b| b == b':').any(|s| !s.is_empty() && !plain(s) && !s.starts_with(b"en")))) { return false; }
-    let kind = locale(b"LC_CTYPE");
-    if !plain(kind) && !(kind.starts_with(b"en_") && bare::locale::cur(0).utf8) { return false; }
-    if !matches!(tool, b"dd" | b"od") { return true; }
-    let numbers = locale(b"LC_NUMERIC");
-    plain(numbers) || numbers.starts_with(b"en_") && !numbers.starts_with(b"en_DK") && !numbers.starts_with(b"en_SE")
-}
-
 fn trim_space(mut s: &[u8]) -> &[u8] { while matches!(s.first(), Some(b' ' | 9..=13)) { s = &s[1..]; } s }
 fn unit(s: &[u8]) -> Option<usize> {
     match s { [c, b'D'] => number(&[*c, b'B']), _ => number(s) }.map(|n| n as usize)
 }
-fn quoted(s: &[u8]) -> Vec<u8> { let mut b = vec![]; quote(s, Style::Locale, &mut b); b }
-fn write(s: &[u8]) { if let Err(e) = sys::write_all(1, s) { die(1, &[b"write error: ", &sys::strerr(e)]); } }
 fn help(s: &[u8]) -> i32 { write(s); 0 }
 fn warning(m: &[&[u8]]) -> bool {
     sys::write_all(2, &[cli::base(cli::name()), b": ", &m.concat(), b"\n"].concat()).is_err()
-}
-
-/// A word that may be shortened until it would be ambiguous.
-fn choice(option: &[u8], v: &[u8], words: &[&[u8]]) -> usize {
-    let mut matches = words.iter().enumerate().filter(|(_, w)| w.starts_with(v));
-    let first = matches.next();
-    if let Some((k, w)) = first { if *w == v || matches.next().is_none() { return k; } }
-    say(&[if first.is_some() { b"ambiguous" } else { b"invalid" }, b" argument ", &quoted(v), b" for ", &quoted(option)]);
-    let mut msg = b"Valid arguments are:\n".to_vec();
-    for w in words { msg.extend(b"  - "); msg.extend(quoted(w)); msg.push(b'\n'); }
-    let _ = sys::write_all(2, &msg);
-    usage1()
 }
 
 const NONBLOCK: i32 = 0o4000;
@@ -121,7 +90,7 @@ fn tee(args: &[&'static [u8]]) -> i32 {
             257 => return about(),
             _ if c == b'a' as u32 => append = true,
             _ if c == b'i' as u32 => ignore = true,
-            _ if c == b'p' as u32 => mode = Some(v.map_or(1, |s| choice(b"--output-error", s, &[b"warn", b"warn-nopipe", b"exit", b"exit-nopipe"]))),
+            _ if c == b'p' as u32 => mode = Some(v.map_or(1, |s| choice(b"--output-error", s, &[&[b"warn"], &[b"warn-nopipe"], &[b"exit"], &[b"exit-nopipe"]]))),
             _ => o.invalid(c),
         }
     }
