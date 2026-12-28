@@ -29,6 +29,7 @@ dependencies = [
  "py",
  "sed",
  "sqlite",
+ "systemctl",
  "tar",
 ]
 
@@ -146,6 +147,13 @@ dependencies = [
 
 [[package]]
 name = "sqlite"
+version = "0.7.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "systemctl"
 version = "0.7.0"
 dependencies = [
  "bare",

@@ -1,12 +1,19 @@
-"""python3 test.py NATIVE STOCK [--bench] with bwrap, dbus-daemon and python3-dbus-next."""
+"""python3 test.py NATIVE STOCK [--system] [--bench] with bwrap, dbus-daemon and python3-dbus-next."""
 import asyncio, fnmatch, os, statistics, subprocess, sys, time
 from pathlib import Path
 
 # Only the two clients, synthetic manager, and a bus without any service directories share this /run.
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--bench"]) or os.getuid() == 0:
+    if len(sys.argv) < 3 or set(sys.argv[3:]) - {"--bench", "--system"} or os.getuid() == 0:
         sys.exit(__doc__)
-    os.execvp("bwrap", ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+    launch = ["bwrap", "--unshare-all"]
+    if "--system" in sys.argv[3:]:
+        # Map the mock daemon to root and give the clients another UID inside the namespace.
+        launch = ["unshare", "--user", "--map-root-user", "--map-auto", "--", "bwrap",
+                  "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+                  "--cap-add", "CAP_SETUID", "--cap-add", "CAP_SETGID",
+                  "--perms", "0755", "--dir", "/native", "--perms", "0755", "--dir", "/stock"]
+    os.execvp(launch[0], launch + ["--die-with-parent", "--new-session", "--clearenv",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/lib", "/lib",
         "--symlink", "usr/bin", "/bin", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/etc", "--tmpfs", "/run",
         "--ro-bind", os.path.abspath(sys.argv[1]), "/native/systemctl", "--ro-bind", os.path.abspath(sys.argv[2]), "/stock/systemctl",
@@ -33,6 +40,7 @@ for name, desc, active, sub in [
                  ROOT + "/unit/" + name.replace(".", "_2e"), 7 if job else 0, "start" if job else "", ROOT + "/job/7" if job else "/"])
 UNITS = {r[6]: {k: Variant("s", r[i]) for k, i in zip(KEYS, (0, 5, 1, 2, 3, 4))} for r in ROWS}
 UNITS[ROOT] = {"SystemState": Variant("s", "degraded")}
+system = "--system" in sys.argv
 native = False
 calls = 0
 
@@ -58,8 +66,10 @@ def compare():
     def query(exe, args):
         global native
         native = exe == "native"
-        r = subprocess.run(["/" + exe + "/systemctl", "--user", *args.split()], capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=4)
+        credentials = dict(user=1000, group=1000, extra_groups=[]) if system else {}
+        mode = "--system" if system else "--user"
+        r = subprocess.run(["/" + exe + "/systemctl", mode, *args.split()], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=4, **credentials)
         return r.returncode, r.stdout, r.stderr
 
     for args in ["is-active web", "is-active --quiet absent", "is-active old bad", "is-active old web bad",
@@ -77,7 +87,7 @@ def compare():
                     start = time.perf_counter_ns()
                     assert query(exe, args) == expected
                     times[exe].append((time.perf_counter_ns() - start) / 1e6)
-            print(args, *(f"{k} {statistics.median(v):.3f} ms" for k, v in times.items()))
+            print(args, *(f"{k} best {min(v):.3f} ms, median {statistics.median(v):.3f} ms" for k, v in times.items()))
     for args in ["is-active web unresolved", "show -p Environment web", "show -p MainPID web", "status web",
                  "list-units --machine=x", "start web"]:
         before = calls
@@ -95,16 +105,23 @@ async def test(address):
 
 def run():
     uid = os.getuid()
-    assert uid and not os.listdir("/run") and Path("/fixture.py").samefile(__file__)
+    assert (uid == 0) == system and not os.listdir("/run") and Path("/fixture.py").samefile(__file__)
     Path("/etc/machine-id").write_text("ab" * 16 + "\n")
-    Path("/etc/passwd").write_text(f"test:x:{uid}:{os.getgid()}:test:/run:/bin/false\n")
-    runtime = Path(f"/run/user/{uid}")
-    runtime.mkdir(parents=True, mode=0o700)
-    address = f"unix:path={runtime}/bus"
-    Path("/run/mock.conf").write_text(f"""<busconfig><type>session</type><listen>{address}</listen>
+    if system:
+        Path("/run/systemd/system").mkdir(parents=True)
+        Path("/run/dbus").mkdir()
+        os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = address = "unix:path=/run/dbus/system_bus_socket"
+        uid = 1000
+    else:
+        runtime = Path(f"/run/user/{uid}")
+        runtime.mkdir(parents=True, mode=0o700)
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = address = f"unix:path={runtime}/bus"
+    Path("/etc/passwd").write_text(f"root:x:0:0:root:/run:/bin/false\ntest:x:{uid}:{uid}:test:/run:/bin/false\n")
+    kind = "system" if system else "session"
+    Path("/run/mock.conf").write_text(f"""<busconfig><type>{kind}</type><listen>{address}</listen>
       <auth>EXTERNAL</auth><policy context="default"><allow user="*"/><allow own="{SERVICE}"/>
       <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>""")
-    os.environ.update(DBUS_SESSION_BUS_ADDRESS=address, BARE_ONLY="1", LC_ALL="C.UTF-8")
+    os.environ.update(BARE_ONLY="1", LC_ALL="C.UTF-8")
     with subprocess.Popen(["dbus-daemon", "--config-file=/run/mock.conf", "--nofork", "--nopidfile", "--print-address"],
                           stdout=subprocess.PIPE) as daemon:
         try:

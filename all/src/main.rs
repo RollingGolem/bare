@@ -150,6 +150,7 @@ static TOOLS: &[Tool] = &[
     ("stty", "coreutils", files::exec::main),
     ("sum", "coreutils", files::checksum::main),
     ("sync", "coreutils", files::streams::main),
+    ("systemctl", "!systemd", separate),
     ("tac", "coreutils", files::lines::main),
     ("tail", "coreutils", files::tail::main),
     ("tar", "tar", tar::main),
