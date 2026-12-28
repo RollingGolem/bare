@@ -42,17 +42,17 @@ enum Op {
 enum Func {
     Int, Sqrt, Log, Strtonum, Length, Index, Substr, Lower, Upper, Type, IsArray,
     Sprintf(Format), Split(Id, Option<Sep>), Match(usize, Option<Id>), Sub(usize, bool), Gensub(usize),
-    Strftime, Systime, Flush,
+    Strftime, Systime, Flush, User(usize),
 }
 type E = Box<Expr>;
 enum Expr {
-    Const(Value), Var(Id), Field(usize), Indirect(E), Elem(Id, E), In(Id, E), Tuple(Vec<Expr>), Join(Vec<Expr>),
+    Const(Value), Var(Id), Arg(Id, Option<E>), Field(usize), Indirect(E), Elem(Id, E), In(Id, E), Tuple(Vec<Expr>), Join(Vec<Expr>),
     Regex(usize, bool), Test(E, usize, bool), Not(E), Sign(E, bool), Step(E, f64, bool),
     Binary(Op, E, E), Choose(E, E, E), Assign(Op, E, E, Config), Call(Func, Vec<Expr>), Getline(Option<Id>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Flow { Run, Next, NextFile, Break, Continue, Exit }
+enum Flow { Run, Next, NextFile, Break, Continue, Exit, Return }
 #[derive(Clone, Copy)]
 struct Location { file: B, line: usize }
 const INLINE: Location = Location { file: b"cmd. line", line: 1 };
@@ -60,13 +60,14 @@ enum Stmt {
     Line(Location, Box<Stmt>), Block(Vec<Stmt>), Eval(Expr), Append(Id, Vec<Expr>),
     Print(Option<Format>, Vec<Expr>), If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     Loop(Option<Expr>, Option<Expr>, Option<Expr>, Box<Stmt>, bool),
-    Each(Id, Id, Box<Stmt>), Delete(Id, Option<Expr>), Jump(Flow), Exit(Option<Expr>),
+    Each(Id, Id, Box<Stmt>), Delete(Id, Option<Expr>), Jump(Flow), Exit(Option<Expr>), Return(Option<Expr>),
 }
+struct Function { params: core::ops::Range<Id>, body: Stmt }
 struct Rule { line: Location, from: Option<Expr>, to: Option<Expr>, active: bool, action: Stmt }
 #[derive(Default)]
 struct Code { begin: Vec<Stmt>, before: Vec<Stmt>, rules: Vec<Rule>, after: Vec<Stmt>, end: Vec<Stmt> }
 struct Program {
-    code: Code, names: Vec<B>, arrays: Vec<Id>, regex: Vec<Regex>, folded: Vec<Regex>,
+    code: Code, functions: Vec<Function>, names: Vec<B>, arrays: Vec<Id>, regex: Vec<Regex>, folded: Vec<Regex>,
     init: Vec<Assignment>, files: Vec<File>, argv: Vec<B>, utf8: bool,
 }
 

@@ -1,0 +1,6 @@
+awk 'BEGIN{x=7; print "outer",f(x,f(1,2)),f(x),x} func f(x,y, n){print "inner",++n; return ++x+y}'
+awk -e '{add(a,$1,NR)} END{for(k in a) print k,a[k]}' -e 'function add(t,k,v){bump(t,k,v)} function bump(b,k,v){b[k]+=v}' t
+awk 'function last(s, a,n){n=split(s,a); if(n)return a[n]; return} {print NR,"[" last($0) "]"}' t
+awk 'function bump(a,b){a[1]++; return b[1]} BEGIN{print bump(t,t),bump(t,t),t[1]}'
+awk 'function skip(s){if(!s)next} {skip($1); print NR,$1}' t
+awk 'function sq(x){return x*x} {s+=sq($1)} END{print s,sq()}' num

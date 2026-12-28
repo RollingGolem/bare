@@ -17,7 +17,8 @@ impl core::ops::Deref for Text {
 
 #[derive(Clone, Default)]
 pub enum Value {
-    #[default] Unset, Fresh, Null, Missing, Num(f64), Str(Text), Input(Text), Short([u8; 22], u8, bool),
+    #[default] Unset, Fresh, Null, Missing, Alias(Id), Member(Rc<(Id, Value)>),
+    Num(f64), Str(Text), Input(Text), Short([u8; 22], u8, bool),
 }
 use Value::*;
 impl Value {
@@ -80,7 +81,7 @@ impl Value {
     }
     pub fn kind(&self) -> B {
         match self {
-            Unset | Fresh => b"untyped", Null | Missing => b"unassigned", Num(_) => b"number",
+            Unset | Fresh | Alias(_) | Member(_) => b"untyped", Null | Missing => b"unassigned", Num(_) => b"number",
             Input(_) | Short(_, _, true) if number(self.raw()).1 => b"strnum", _ => b"string",
         }
     }

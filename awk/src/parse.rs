@@ -2,6 +2,8 @@ use super::*;
 use alloc::collections::BTreeMap;
 use bare::{locale, regex::{Mode, Syn, Whole}, rt, sys};
 use Expr::*;
+mod functions;
+use functions::{Effect, Functions};
 
 type R<T> = Result<T, ()>;
 fn check(ok: bool) -> R<()> { ok.then_some(()).ok_or(()) }
@@ -81,7 +83,7 @@ pub fn program(args: &[B]) -> R<Program> {
     let mut p = Parser {
         newlines: vec![], file: INLINE.file, track: parts.len() > 1, s: b"", at: 0, start: 0, t: b"", depth: 0, nodes: 0, loops: 0, phase: b"", getline: false,
         ids: BTreeMap::new(), names: BUILTINS.to_vec(), vars: vec![Binding::default(); BUILTINS.len()], patterns: vec![], icase: false,
-        utf8: !byte && locale::cur(0).utf8,
+        utf8: !byte && locale::cur(0).utf8, functions: Functions::default(),
     };
     let mut init = vec![];
     for (k, v) in options {
@@ -111,6 +113,7 @@ pub fn program(args: &[B]) -> R<Program> {
         p.code(&mut code)?;
     }
     check(!p.getline || code.before.is_empty() && code.after.is_empty())?;
+    let functions = p.link()?;
     let arrays = [ARGV, ENVIRON].into_iter().filter(|&i| p.vars[i].kind == Kind::Array).collect();
     let compile = |icase| p.patterns.iter().map(|s| {
         let pattern = if icase { Some(fold_pattern(s)?) } else { None };
@@ -121,7 +124,7 @@ pub fn program(args: &[B]) -> R<Program> {
     }).collect::<R<Vec<_>>>();
     let regex = compile(false)?;
     let folded = if p.icase { compile(true)? } else { vec![] };
-    Ok(Program { code, names: p.names, arrays, regex, folded, init, files, argv, utf8: p.utf8 })
+    Ok(Program { code, functions, names: p.names, arrays, regex, folded, init, files, argv, utf8: p.utf8 })
 }
 
 // MinRX folds ASCII ranges within ASCII. Unicode uppercasing would also
@@ -170,34 +173,49 @@ fn fold_pattern(mut s: &[u8]) -> R<Vec<u8>> {
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Kind { #[default] Free, Scalar, Array }
 #[derive(Clone, Default)]
-struct Binding { kind: Kind, initial: Option<Value>, frozen: bool }
+struct Binding { kind: Kind, initial: Option<Value>, frozen: bool, written: bool }
 struct Parser {
     newlines: Vec<usize>, file: B, track: bool, s: B, at: usize, start: usize, t: B, depth: usize, nodes: usize, loops: usize, phase: B,
     ids: BTreeMap<B, Id>, names: Vec<B>, vars: Vec<Binding>, patterns: Vec<Vec<u8>>, icase: bool, utf8: bool, getline: bool,
+    functions: Functions,
+}
+fn variable(key: B) -> bool {
+    name(key) && !matches!(key, b"if"|b"else"|b"for"|b"while"|b"do"|b"break"|b"continue"|b"exit"|b"print"|b"printf"|
+        b"in"|b"delete"|b"next"|b"nextfile"|b"getline"|b"BEGIN"|b"END"|b"BEGINFILE"|b"ENDFILE"|b"func"|b"function"|
+        b"return"|b"switch"|b"case"|b"default"|b"PROCINFO"|b"FUNCTAB"|b"SYMTAB"|b"FPAT"|b"FIELDWIDTHS"|b"BINMODE"|
+        b"TEXTDOMAIN"|b"LINT"|b"PREC"|b"ROUNDMODE"|b"system"|b"close"|b"fflush"|b"length"|b"sub"|b"gsub"|b"gensub"|
+        b"match"|b"split"|b"patsplit"|b"substr"|b"index"|b"sprintf"|b"int"|b"log"|b"exp"|b"sqrt"|b"sin"|b"cos"|b"atan2"|
+        b"srand"|b"rand"|b"tolower"|b"toupper"|b"strtonum"|b"strftime"|b"systime"|b"mktime"|b"asort"|b"asorti"|b"isarray"|
+        b"typeof"|b"and"|b"or"|b"xor"|b"compl"|b"lshift"|b"rshift"|b"dcgettext"|b"dcngettext"|b"bindtextdomain")
 }
 impl Parser {
     fn id(&mut self, key: B, kind: Kind) -> R<Id> {
-        check(name(key) && !matches!(key, b"if"|b"else"|b"for"|b"while"|b"do"|b"break"|b"continue"|b"exit"|b"print"|b"printf"|
-            b"in"|b"delete"|b"next"|b"nextfile"|b"getline"|b"BEGIN"|b"END"|b"BEGINFILE"|b"ENDFILE"|b"func"|b"function"|
-            b"return"|b"switch"|b"case"|b"default"|b"PROCINFO"|b"FUNCTAB"|b"SYMTAB"|b"FPAT"|b"FIELDWIDTHS"|b"BINMODE"|
-            b"TEXTDOMAIN"|b"LINT"|b"PREC"|b"ROUNDMODE"|b"system"|b"close"|b"fflush"|b"length"|b"sub"|b"gsub"|b"gensub"|
-            b"match"|b"split"|b"patsplit"|b"substr"|b"index"|b"sprintf"|b"int"|b"log"|b"exp"|b"sqrt"|b"sin"|b"cos"|b"atan2"|
-            b"srand"|b"rand"|b"tolower"|b"toupper"|b"strtonum"|b"strftime"|b"systime"|b"mktime"|b"asort"|b"asorti"|b"isarray"|
-            b"typeof"|b"and"|b"or"|b"xor"|b"compl"|b"lshift"|b"rshift"|b"dcgettext"|b"dcngettext"|b"bindtextdomain"))?;
-        let i = BUILTINS.iter().position(|&n| n == key).unwrap_or_else(|| {
+        let i = if let Some(&id) = self.functions.locals.get(key) { id }
+        else if let Some(i) = BUILTINS.iter().position(|&n| n == key) { i }
+        else {
+            check(variable(key) && !self.functions.names.contains_key(key))?;
             *self.ids.entry(key).or_insert_with(|| {
                 self.names.push(key);
                 self.vars.push(Binding::default());
                 self.names.len() - 1
             })
-        });
+        };
+        self.bind(i, kind)?;
+        Ok(i)
+    }
+    fn bind(&mut self, i: Id, kind: Kind) -> R<()> {
         let kind = if kind == Kind::Free && matches!(i, ARGV | ENVIRON) { Kind::Array } else { kind };
         if kind != Kind::Free {
             check(self.vars[i].kind == Kind::Free || self.vars[i].kind == kind)?;
             check(i >= BUILTINS.len() || (kind == Kind::Array) == matches!(i, ARGV | ENVIRON))?;
             self.vars[i].kind = kind;
         }
-        Ok(i)
+        Ok(())
+    }
+    fn array_target(&mut self, i: Id) -> R<()> {
+        check(i >= BUILTINS.len())?;
+        self.vars[i].written = true;
+        Ok(())
     }
     fn assignment(&mut self, k: B, v: B) -> R<Assignment> {
         let id = self.id(k, Kind::Scalar)?;
@@ -266,16 +284,19 @@ impl Parser {
     }
 
     fn line(&self) -> Location { Location { file: self.file, line: 1 + self.newlines.partition_point(|&n| n < self.start) } }
+    fn token_start(&self) -> usize {
+        let mut i = self.at;
+        loop {
+            while matches!(self.s.get(i), Some(b' ' | b'\t' | b'\r')) { i += 1; }
+            if self.s[i..].starts_with(b"\\\n") { i += 2; continue; }
+            if self.s.get(i) == Some(&b'#') { i += rt::memchr(&self.s[i..], b'\n').unwrap_or(self.s.len() - i); }
+            return i;
+        }
+    }
     fn advance(&mut self) -> B {
         let old = self.t;
         let s = self.s;
-        let mut i = self.at;
-        loop {
-            while matches!(s.get(i), Some(b' ' | b'\t' | b'\r')) { i += 1; }
-            if s[i..].starts_with(b"\\\n") { i += 2; continue; }
-            if s.get(i) == Some(&b'#') { i += rt::memchr(&s[i..], b'\n').unwrap_or(s.len() - i); }
-            break;
-        }
+        let mut i = self.token_start();
         self.start = i;
         if let Some(&c) = s.get(i) {
             i += 1;
@@ -370,7 +391,9 @@ impl Parser {
         loop {
             self.newline();
             if self.t.is_empty() { break; }
-            if matches!(self.t, b"BEGIN" | b"END" | b"BEGINFILE" | b"ENDFILE") {
+            if matches!(self.t, b"func" | b"function") {
+                self.definition()?;
+            } else if matches!(self.t, b"BEGIN" | b"END" | b"BEGINFILE" | b"ENDFILE") {
                 self.phase = self.advance();
                 let action = self.block()?;
                 match self.phase {
@@ -476,7 +499,7 @@ impl Parser {
                 let printf = self.advance() == b"printf";
                 let mut args = vec![];
                 if !self.end() {
-                    let first = self.expr(1, true)?;
+                    let first = self.expression(1, true, true)?;
                     if let Tuple(list) = first { args = list; }
                     else {
                         args.push(first);
@@ -490,16 +513,25 @@ impl Parser {
                 self.advance();
                 let k = self.advance();
                 let id = self.id(k, Kind::Array)?;
-                check(id >= BUILTINS.len())?;
+                self.array_target(id)?;
                 let key = if self.take(b"[") { Some(self.subscript()?) } else { None };
                 Ok(Stmt::Delete(id, key))
             }
-            b"next" if self.phase.is_empty() => { self.advance(); Ok(Stmt::Jump(Flow::Next)) }
-            b"nextfile" if matches!(self.phase, b"" | b"BEGINFILE") => { self.advance(); Ok(Stmt::Jump(Flow::NextFile)) }
+            b"next" | b"nextfile" => {
+                let next = self.advance() == b"next";
+                self.transfer(if next { Effect::Next } else { Effect::NextFile })?;
+                Ok(Stmt::Jump(if next { Flow::Next } else { Flow::NextFile }))
+            }
             b"break" | b"continue" if self.loops != 0 => Ok(Stmt::Jump(if self.advance() == b"break" { Flow::Break } else { Flow::Continue })),
-            b"exit" => { self.advance(); Ok(Stmt::Exit(if self.end() { None } else { Some(self.expr(1, false)?) })) }
+            b"exit" | b"return" => {
+                let exit = self.advance() == b"exit";
+                if exit { self.transfer(Effect::Exit)?; } else { check(self.phase == b"function")?; }
+                let e = if self.end() { None } else { Some(self.expr(1, false)?) };
+                Ok(if exit { Stmt::Exit(e) } else { Stmt::Return(e) })
+            }
             _ => {
                 let mut e = self.expr(1, false)?;
+                if matches!(e, Call(Func::User(_), _)) { self.standalone(); }
                 if let Assign(Op::Set, l, r, _) = &mut e {
                     if let (Var(i), Join(parts)) = (&**l, &mut **r) {
                         if *i >= BUILTINS.len() && matches!(parts[0], Var(j) if *i == j) {
@@ -528,13 +560,13 @@ impl Parser {
     fn writable(&mut self, lhs: &Expr, value: Option<&Value>) -> R<Config> {
         match lhs {
             Var(id) => self.config(*id, value),
-            Elem(id, _) if *id >= BUILTINS.len() => Ok(Config::Plain),
+            Elem(id, _) => { self.array_target(*id)?; Ok(Config::Plain) }
             Field(n) if *n <= i32::MAX as usize => Ok(Config::Plain),
             Indirect(_) => Ok(Config::Plain),
             _ => Err(()),
         }
     }
-    fn atom(&mut self, print: bool) -> R<Expr> {
+    fn atom(&mut self, print: bool, list: bool) -> R<Expr> {
         if matches!(self.t, b"/" | b"/=") { return self.regexp(); }
         let end = self.at;
         let t = self.advance();
@@ -542,7 +574,7 @@ impl Parser {
             b"(" => {
                 let mut args = self.list(b")")?;
                 if args.len() == 1 { args.pop().unwrap() }
-                else { check(self.t == b"in" || print && self.end())?; Tuple(args) }
+                else { check(self.t == b"in" || list && self.end())?; Tuple(args) }
             }
             b"$" => {
                 let i = self.expr(15, print)?;
@@ -578,7 +610,7 @@ impl Parser {
             [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..] => Const(Value::Num(value::nondecimal(t))),
             _ if name(t) => {
                 check(t != b"_" || self.t.first() != Some(&b'"') || end != self.start)?;
-                if self.t == b"(" && (end == self.start || self.id(t, Kind::Free).is_err()) { self.advance(); self.call(t)? }
+                if self.t == b"(" && (end == self.start || !variable(t)) { self.advance(); self.call(t)? }
                 else if self.take(b"[") {
                     let id = self.id(t, Kind::Array)?;
                     Elem(id, Box::new(self.subscript()?))
@@ -589,24 +621,33 @@ impl Parser {
     }
 
     fn call(&mut self, t: B) -> R<Expr> {
+        let user = if variable(t) { Some(self.function_id(t)?) } else { None };
         let mut args = vec![];
         if !self.take(b")") {
             loop {
                 let array = matches!((t, args.len()), (b"split", 1) | (b"match", 2));
-                let variable = args.is_empty() && matches!(t, b"length" | b"isarray" | b"typeof") && name(self.t)
-                    && self.s[self.at..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b')');
-                let arg = if array || variable {
+                // Only a bare name can supply an array. Parentheses force scalar evaluation.
+                let bare = (user.is_some() || matches!(t, b"length" | b"isarray" | b"typeof")) && variable(self.t)
+                    && matches!(self.s.get(self.token_start()), Some(b',' | b')'));
+                let arg = if array || bare {
                     let n = self.advance();
                     let id = self.id(n, if array { Kind::Array } else { Kind::Free })?;
-                    check(!array || id >= BUILTINS.len())?;
-                    Var(id)
-                } else { self.expr(1, false)? };
+                    if array { self.array_target(id)?; }
+                    if user.is_some() { Arg(id, None) } else { Var(id) }
+                } else {
+                    match self.expr(1, false)? {
+                        Elem(i, k) if user.is_some() => Arg(i, Some(k)),
+                        Regex(..) if user.is_some() => return Err(()), // gawk warns at parse time
+                        e => e,
+                    }
+                };
                 args.push(arg);
                 if !self.take(b",") { break; }
                 self.newline();
             }
             self.need(b")")?;
         }
+        if let Some(i) = user { return Ok(self.functions.call(i, args)); }
         let f = match (t, args.len()) {
             (b"int", 1) => Func::Int, (b"sqrt", 1) => Func::Sqrt, (b"log", 1) => Func::Log,
             (b"strtonum", 1) => Func::Strtonum, (b"length", 0..=1) => Func::Length, (b"index", 2) => Func::Index,
@@ -642,9 +683,12 @@ impl Parser {
     }
 
     fn expr(&mut self, min: u8, print: bool) -> R<Expr> {
+        self.expression(min, print, false)
+    }
+    fn expression(&mut self, min: u8, print: bool, list: bool) -> R<Expr> {
         self.enter()?;
         let grouped = self.t == b"(";
-        let mut left = self.atom(print)?;
+        let mut left = self.atom(print, list)?;
         let mut compared = false;
         loop {
             self.nodes += 1;
@@ -702,6 +746,7 @@ impl Parser {
                 }
             };
         }
+        self.functions.measure(self.nodes + 2 * self.depth);
         self.depth -= 1;
         Ok(left)
     }
