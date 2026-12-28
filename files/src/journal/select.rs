@@ -12,6 +12,7 @@ struct Builder<'a> { f: &'a mut File, q: &'a Query, nodes: Vec<Node> }
 
 impl Builder<'_> {
     // Node zero represents an empty index.
+    #[inline(never)]
     fn push(&mut self, op: Op, len: usize) -> usize {
         self.nodes.push(Node { op, len });
         self.nodes.len()-1
@@ -46,6 +47,7 @@ impl Builder<'_> {
 }
 
 impl Index {
+    #[inline(never)]
     fn select(f: &mut File, q: &Query, boot: Option<u128>) -> Option<Self> {
         let mut b = Builder { f, q, nodes: vec![Node { op: Op::Rows(Chain::default()), len: 0 }] };
         let mut groups = vec![];

@@ -13,15 +13,26 @@ pub(super) enum Format { #[default] Short, Precise, Iso, IsoPrecise, Unix, Monot
 #[derive(Clone, Copy)]
 enum Flag { User, System, UserUnit, NoPager, Boots, Usage, Utc, Case, Short(u8) }
 use Flag::*;
-const LONG: &[(&[u8], Flag)] = &[
-    (b"user", User), (b"system", System), (b"user-unit", UserUnit), (b"no-pager", NoPager),
-    (b"list-boots", Boots), (b"disk-usage", Usage), (b"utc", Utc), (b"case-sensitive", Case),
-    (b"dmesg", Short(b'k')), (b"quiet", Short(b'q')), (b"reverse", Short(b'r')),
-    (b"no-hostname", Short(b'W')), (b"full", Short(b'l')), (b"since", Short(b'S')),
-    (b"until", Short(b'U')), (b"grep", Short(b'g')), (b"unit", Short(b'u')),
-    (b"identifier", Short(b't')), (b"priority", Short(b'p')), (b"boot", Short(b'b')),
-    (b"lines", Short(b'n')), (b"output", Short(b'o')),
-];
+
+// Keep each option and its value together without a pointer and length per name.
+macro_rules! choice {
+    ($key:expr, $first:literal => $value:expr $(, $name:literal => $rest:expr)* $(,)?) => {{
+        let words = concat!($first, $(" ", $name,)*);
+        [$value, $($rest),*][word($key, words.as_bytes())?]
+    }};
+}
+
+fn option(name: &[u8]) -> Option<Flag> {
+    Some(choice!(name,
+        "user" => User, "system" => System, "user-unit" => UserUnit, "no-pager" => NoPager,
+        "list-boots" => Boots, "disk-usage" => Usage, "utc" => Utc, "case-sensitive" => Case,
+        "dmesg" => Short(b'k'), "quiet" => Short(b'q'), "reverse" => Short(b'r'),
+        "no-hostname" => Short(b'W'), "full" => Short(b'l'), "since" => Short(b'S'),
+        "until" => Short(b'U'), "grep" => Short(b'g'), "unit" => Short(b'u'),
+        "identifier" => Short(b't'), "priority" => Short(b'p'), "boot" => Short(b'b'),
+        "lines" => Short(b'n'), "output" => Short(b'o'),
+    ))
+}
 
 #[derive(Default)]
 pub(super) struct Query {
@@ -40,10 +51,9 @@ impl Query {
     pub fn tail(&self) -> bool { self.lines.is_some() && !self.oldest }
     pub fn parse(args: &[&'static [u8]]) -> Option<Self> {
         if fs::privileged() || args.is_empty() || args.len() > 128 || unsafe { sys::isatty(1) != 0 || (0..3).any(|i| sys::fcntl(i, sys::F_GETFD, 0) < 0) }
-            || [b"NOTIFY_SOCKET".as_slice(), b"LISTEN_PID", b"LISTEN_FDS", b"SYSTEMD_VARLINK_LISTEN",
-                b"SYSTEMD_LOG_LEVEL", b"SYSTEMD_LOG_TARGET", b"SYSTEMD_LOG_COLOR",
-                b"SYSTEMD_LOG_LOCATION", b"SYSTEMD_LOG_TIME", b"SYSTEMD_LOG_TID", b"TZDIR", b"POSIXLY_CORRECT"]
-                .iter().any(|k| rt::getenv(k).is_some())
+            || b"NOTIFY_SOCKET LISTEN_PID LISTEN_FDS SYSTEMD_VARLINK_LISTEN SYSTEMD_LOG_LEVEL SYSTEMD_LOG_TARGET \
+                SYSTEMD_LOG_COLOR SYSTEMD_LOG_LOCATION SYSTEMD_LOG_TIME SYSTEMD_LOG_TID TZDIR POSIXLY_CORRECT"
+                .split(|&b| b == b' ').any(|k| rt::getenv(k).is_some())
             || [b"SYSTEMD_COLORS".as_slice(), b"SYSTEMD_URLIFY"].iter().any(|k| rt::getenv(k).is_some_and(|v| !matches!(v, b"0"|b"no"|b"false"))) { return None; }
         timezone()?;
         let uid = unsafe { sys::getuid() };
@@ -56,7 +66,7 @@ impl Query {
             let (key, mut attached) = if short.is_empty() && args.peek()?.starts_with(b"--") {
                 let s = &args.next()?[2..];
                 let (name, v) = sys::find_byte(s, b'=').map_or((s, None), |i| (&s[..i], Some(&s[i+1..])));
-                (LONG.iter().find(|(k, _)| *k == name)?.1, v)
+                (option(name)?, v)
             } else {
                 if short.is_empty() { short = args.next()?.strip_prefix(b"-")?; }
                 let (&key, rest) = short.split_first()?;
@@ -108,10 +118,10 @@ impl Query {
                 Short(b'o') => {
                     use Format::*;
                     let name = arg()?;
-                    q.format = [(b"short".as_slice(), Short), (b"short-precise", Precise),
-                        (b"short-iso", Iso), (b"short-iso-precise", IsoPrecise),
-                        (b"short-unix", Unix), (b"short-monotonic", Monotonic),
-                        (b"short-full", Full), (b"cat", Cat)].iter().find(|(s,_)| *s == name)?.1;
+                    q.format = choice!(name,
+                        "short" => Short, "short-precise" => Precise, "short-iso" => Iso, "short-iso-precise" => IsoPrecise,
+                        "short-unix" => Unix, "short-monotonic" => Monotonic, "short-full" => Full, "cat" => Cat,
+                    );
                     q.quiet |= q.format == Format::Cat;
                 }
                 _ => return None,
