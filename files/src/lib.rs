@@ -54,18 +54,27 @@ fn copy(fd: i32, b: &mut Buf, mut n: u64) -> Result<(), i32> {
     let ((from, size), (to, _)) = (kind(fd), kind(1));
     let file = to == sys::S_IFREG && from == sys::S_IFREG;
     if n > SMALL && (file || to == sys::S_IFIFO && (from == sys::S_IFIFO || from == sys::S_IFREG && size > SMALL as i64)) {
-        if !file { unsafe { sys::fcntl(1, 1031, 1 << 20) }; } // F_SETPIPE_SZ
+        // A file's pages are gathered in a pipe of our own, because the reader has to wait while they go straight into its.
+        let mut own = [-1i32; 2];
+        if !file { unsafe { sys::fcntl(1, 1031, ROOM as i32); if from == sys::S_IFREG && sys::pipe2(own.as_mut_ptr(), sys::O_CLOEXEC) == 0 { sys::fcntl(own[1], 1031, ROOM as i32); } } } // F_SETPIPE_SZ
+        let splice = |a: i32, b: i32, n: usize| unsafe { rt::call(275, a as usize, 0, b as usize, 0, n, 0) };
         let mut any = false;
+        let mut end = false;
         while n > 0 {
-            let want = n.min(1 << 30) as usize;
-            let r = unsafe { if file { rt::call(326, fd as usize, 0, 1, 0, want, 0) } else { rt::call(275, fd as usize, 0, 1, 0, want.min(1 << 20), 0) } }; // copy_file_range, splice
+            let r = if file { unsafe { rt::call(326, fd as usize, 0, 1, 0, n.min(1 << 30) as usize, 0) } } else { splice(fd, if own[1] >= 0 { own[1] } else { 1 }, n.min(ROOM) as usize) }; // copy_file_range
             // Nothing at all may also mean that this kind of file can't be copied so.
-            if r <= 0 { if r == 0 && any { return Ok(()); } break; }
+            if r <= 0 { end = r == 0 && any; break; }
+            let mut left = if own[1] >= 0 { r } else { 0 };
+            while left > 0 { let k = splice(own[0], 1, left as usize); if k <= 0 { cli::die(1, &[b"write error: ", &sys::strerr(-k as i32)]); } left -= k; }
             any = true;
             n -= r as u64;
         }
+        close(own[0]);
+        close(own[1]);
+        if end { return Ok(()); }
     }
     while n > 0 { let t = b.fill(fd, n.min(b.0.capacity() as u64) as usize)?; if t.is_empty() { break; } cli::write(t); n -= t.len() as u64; }
     Ok(())
 }
 const SMALL: u64 = 64 << 10;
+const ROOM: u64 = 512 << 10;

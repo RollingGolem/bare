@@ -43,7 +43,8 @@ const LONG: &[Long] = &[
 ];
 
 fn die(m: &[&[u8]]) -> ! { cli::die(2, m) }
-fn usage() -> ! { let _ = sys::write_all(2, b"Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n"); cli::exit(2) }
+const USAGE: &[u8] = b"Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n";
+fn usage() -> ! { let _ = sys::write_all(2, USAGE); cli::exit(2) }
 /// A count that is too big to matter is as good as none.
 fn number(s: &[u8]) -> Option<i64> { let (neg, d) = match s { [b'-', d @ ..] => (true, d), [b'+', d @ ..] | d => (false, d) }; if d.is_empty() || !d.iter().all(|c| c.is_ascii_digit()) { return None; } let n = d.iter().fold(0i64, |n, c| n.saturating_mul(10).saturating_add((c - b'0') as i64)); Some(if neg { -n } else { n }) }
 
@@ -87,7 +88,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                     b'b' => o.bytes = true, b'n' => o.nums = true, b'H' => o.names = Some(true), b'h' => o.names = Some(false), b'T' => o.tab = true, b'Z' => o.null = true,
                     b'a' => o.bin = Bin::Text, b'I' => o.bin = Bin::Skip, b'U' | b'u' | b'J' => {}
                     b'r' => { recurse = true; follow = false; } b'R' => { recurse = true; follow = true; }
-                    b'd' => match arg { b"read" => (recurse, skip_dirs) = (false, false), b"skip" => (recurse, skip_dirs) = (false, true), b"recurse" => (recurse, skip_dirs) = (true, false), _ => { say(&[b"invalid argument '", arg, b"' for '--directories'\nValid arguments are:\n  - 'read'\n  - 'recurse'\n  - 'skip'"]); usage() } },
+                    b'd' => match arg { b"read" => (recurse, skip_dirs) = (false, false), b"skip" => (recurse, skip_dirs) = (false, true), b"recurse" => (recurse, skip_dirs) = (true, false), _ => { say(&[b"invalid argument '", arg, b"' for '--directories'\nValid arguments are:\n  - 'read'\n  - 'recurse'\n  - 'skip'"]); let _ = sys::write_all(2, USAGE); cli::exit(1) } },
                     b'D' => match arg { b"read" => rules.devices = Some(true), b"skip" => rules.devices = Some(false), _ => die(&[b"unknown devices method"]) },
                     b'V' => { let _ = sys::write_all(1, concat!("grep (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU grep 3.12\n").as_bytes()); return 0; }
                     _ => opts.invalid(opt),

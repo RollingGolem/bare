@@ -1,0 +1,53 @@
+# Takes the place of Fedora's grep, sed, findutils and ripgrep, and of four programs of coreutils. Built by package.sh.
+%global whole grep sed findutils ripgrep
+%global part cat head tail ls
+Name: bare
+Version: %{version}
+Release: %{release}
+Summary: grep, sed, find, xargs, rg, cat, head, tail and ls in one small, fast program without dependencies
+License: MIT and GPL-3.0-or-later and GFDL-1.3-or-later
+URL: https://github.com/Skyway1111/bare
+ExclusiveArch: x86_64
+# The versions it is compatible with. Obsoleting every version keeps updates from bringing the originals back.
+Provides: grep = 3.12-100, grep(x86-64) = 3.12-100, sed = 4.10-100, sed(x86-64) = 4.10-100, findutils = 1:4.11.0-100, findutils(x86-64) = 1:4.11.0-100, ripgrep = 15.2.0-100, ripgrep(x86-64) = 15.2.0-100
+Provides: /bin/sed, /bin/find, /bin/grep
+Obsoletes: grep < 100, sed < 100, findutils < 1:100, ripgrep < 100, bare-grep < 100
+%global debug_package %{nil}
+%global __strip /usr/bin/true
+%global _build_id_links none
+%global __os_install_post %{nil}
+
+%description
+See the URL for how the tools differ from the originals. Their manuals come from the original packages.
+
+%install
+install -D %{top}/bin/bare %{buildroot}/usr/bin/bare
+for t in $(%{top}/bin/bare); do case " %{part} are is links names of or tools, " in *" $t "*) ;; *) [ -L %{top}/bin/$t ] && ln -s bare %{buildroot}/usr/bin/$t;; esac; done
+install -D -m644 %{top}/LICENSE %{buildroot}/usr/share/licenses/bare/LICENSE
+mkdir -p %{buildroot}/etc/profile.d %{buildroot}/usr/libexec
+echo "alias grep='grep --color=auto'" >%{buildroot}/etc/profile.d/colorgrep.sh
+# The colour settings of zgrep and xzgrep ask this whether colour is wanted.
+printf '#!/bin/sh\nexit 0\n' >%{buildroot}/usr/libexec/grepconf.sh
+# The originals' manuals and completions.
+cp -a %{keep}/gnu/docs/. %{buildroot}/
+cd %{buildroot}; find . ! -type d ! -path ./etc/\* ! -path ./usr/libexec/\* | sed 's/^\.//' >%{_builddir}/files
+
+# coreutils keeps the rest of its programs; these four are ours whenever it is installed or updated. In Lua, which needs none of them.
+%global ours for _, n in ipairs({"cat", "head", "tail", "ls"}) do local p = "/usr/bin/" .. n; if posix.readlink(p) ~= "bare" then os.remove(p .. ".bare"); posix.symlink("bare", p .. ".bare"); os.rename(p .. ".bare", p) end end
+%posttrans -p <lua>
+%{ours}
+%triggerin -p <lua> -- coreutils
+%{ours}
+%preun -p <lua>
+-- When this package goes, they stay until coreutils is installed again.
+if tonumber(arg[2]) == 0 then
+  local f = io.open("/usr/bin/bare", "rb"); local t = f:read("*a"); f:close()
+  for _, n in ipairs({"cat", "head", "tail", "ls"}) do
+    local p = "/usr/bin/" .. n
+    if posix.readlink(p) == "bare" then local o = io.open(p .. ".bare", "wb"); o:write(t); o:close(); posix.chmod(p .. ".bare", "rwxr-xr-x"); os.rename(p .. ".bare", p) end
+  end
+end
+
+%files -f %{_builddir}/files
+%attr(644,root,root) /etc/profile.d/colorgrep.sh
+%attr(755,root,root) /usr/libexec/grepconf.sh
