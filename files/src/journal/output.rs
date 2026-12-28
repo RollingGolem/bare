@@ -1,48 +1,88 @@
 use super::*;
 use args::Format;
-use bare::num::digits;
 use select::Span;
 
-fn bytes(n: u64) -> String {
-    if n < 1024 { return format!("{n}B"); }
-    let i = n.ilog2()/10;
-    let suffix = b" KMGTPE"[i as usize] as char;
-    let whole = n >> (10*i);
-    let tenth = ((n >> (10*(i-1))) * 10 / 1024) % 10;
-    if tenth == 0 { format!("{whole}{suffix}") } else { format!("{whole}.{tenth}{suffix}") }
+fn bytes(n: u64, out: &mut Vec<u8>) {
+    let i = n.max(1).ilog2() / 10;
+    out.extend(digits(n >> (10*i), &mut [0; 20]));
+    if i > 0 {
+        let tenth = ((n >> (10*(i-1))) * 10 / 1024) % 10;
+        if tenth != 0 { out.extend([b'.', b'0' + tenth as u8]); }
+    }
+    out.push(b"BKMGTPE"[i as usize]);
 }
 
 pub(super) fn usage(files: &[File]) -> Option<Vec<u8>> {
     let blocks = files.iter().try_fold(0u64, |b, f| b.checked_add(u64::try_from(f.stat.blocks).ok()?))?;
-    Some(format!("Archived and active journals take up {} in the file system.\n", bytes(blocks.checked_mul(512)?)).into_bytes())
+    let mut out = b"Archived and active journals take up ".to_vec();
+    bytes(blocks.checked_mul(512)?, &mut out);
+    out.extend(b" in the file system.\n");
+    Some(out)
 }
 
-fn full(t: u64) -> Vec<u8> {
-    let mut s = vec![];
-    time::strftime(b"%a %Y-%m-%d %T %Z", &time::local((t/USEC) as i64), false, &mut s);
-    s
+fn two(n: i32) -> [u8; 2] { [b'0' + (n / 10) as u8, b'0' + (n % 10) as u8] }
+
+fn date(mode: Format, sec: u64, out: &mut Vec<u8>) -> i64 {
+    let t = time::local(sec as i64);
+    let full = mode == Format::Full;
+    let iso = matches!(mode, Format::Iso|Format::IsoPrecise);
+    if full {
+        out.extend(&b"SunMonTueWedThuFriSat".as_chunks::<3>().0[t.wday as usize]);
+        out.push(b' ');
+    }
+    if full || iso {
+        out.extend(digits((1900+t.year) as u64, &mut [0; 20]));
+        out.push(b'-'); out.extend(two(t.mon+1)); out.push(b'-');
+    } else {
+        out.extend(&b"JanFebMarAprMayJunJulAugSepOctNovDec".as_chunks::<3>().0[t.mon as usize]);
+        out.push(b' ');
+    }
+    out.extend(two(t.mday)); out.push(if iso { b'T' } else { b' ' });
+    out.extend(two(t.hour)); out.push(b':'); out.extend(two(t.min)); out.push(b':'); out.extend(two(t.sec));
+    if full {
+        out.push(b' ');
+        // local returns a NUL-terminated name owned by the current time zone.
+        out.extend(unsafe { core::ffi::CStr::from_ptr(t.zone as *const _).to_bytes() });
+    }
+    t.gmtoff
 }
+
 pub(super) fn boots(q: &Query, spans: &[Span]) -> Option<Vec<u8>> {
     let count = spans.len().min(q.lines.unwrap_or(usize::MAX));
     if count == 0 { return None; }
     let chosen = if q.tail() { &spans[spans.len()-count..] } else { &spans[..count] };
-    let mut lines = vec![];
-    if !q.quiet { lines.push((b"IDX".to_vec(), b"BOOT ID".to_vec(), b"FIRST ENTRY".to_vec(), b"LAST ENTRY".to_vec())); }
+    let mut first = Vec::with_capacity(count);
+    let mut w = 0;
+    for span in chosen {
+        let mut line = Vec::with_capacity(32);
+        date(Format::Full, span.first / USEC, &mut line);
+        w = w.max(line.len());
+        first.push(line);
+    }
+    let base = if q.oldest { 0 } else { count };
+    let idx = |i: usize| (i+1) as i32 - base as i32;
+    let widest = idx(if q.oldest { count-1 } else { 0 });
+    let mut buf = [0; 20];
+    let mut n = digits(widest.unsigned_abs() as u64, &mut buf).len() + (widest < 0) as usize;
+    let mut out = vec![];
+    if !q.quiet {
+        n = n.max(3);
+        out.resize(n-3, b' ');
+        out.extend(b"IDX BOOT ID                          FIRST ENTRY");
+        out.resize(out.len()+w+1-11, b' ');
+        out.extend(b"LAST ENTRY\n");
+    }
     for i in 0..count {
         let k = if q.reverse { count-1-i } else { i };
-        let idx = (k+1) as i32 - if q.oldest { 0 } else { count as i32 };
-        let span = &chosen[k];
-        lines.push((idx.to_string().into_bytes(), format!("{:032x}", span.id).into_bytes(), full(span.first), full(span.last)));
-    }
-    let w = lines.iter().map(|r| r.0.len()).max()?;
-    let z = lines.iter().map(|r| r.2.len()).max()?;
-    let mut out = vec![];
-    for (idx, boot, first, last) in lines {
-        out.resize(out.len()+w-idx.len(), b' ');
-        out.extend(&idx); out.push(b' ');
-        out.extend(&boot); out.resize(out.len()+33-boot.len(), b' ');
-        out.extend(&first); out.resize(out.len()+z+1-first.len(), b' ');
-        out.extend(&last); out.push(b'\n');
+        let row = idx(k);
+        let d = digits(row.unsigned_abs() as u64, &mut buf);
+        out.resize(out.len()+n-d.len()-(row < 0) as usize, b' ');
+        if row < 0 { out.push(b'-'); }
+        out.extend(d); out.push(b' ');
+        out.extend(hex(chosen[k].id)); out.push(b' ');
+        out.extend(&first[k]); out.resize(out.len()+w+1-first[k].len(), b' ');
+        date(Format::Full, chosen[k].last / USEC, &mut out);
+        out.push(b'\n');
     }
     Some(out)
 }
@@ -83,24 +123,26 @@ fn clean<'a>(mut s: &'a [u8], buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
 }
 
 #[derive(Default)]
-struct Clock { sec: Option<u64>, date: Vec<u8>, zone: Vec<u8> }
+struct Clock { sec: Option<u64>, date: Vec<u8>, zone: [u8; 6] }
 impl Clock {
     fn put(&mut self, mode: Format, t: u64, out: &mut Vec<u8>) {
         let sec = t / USEC;
+        let iso = matches!(mode, Format::Iso|Format::IsoPrecise);
         if self.sec != Some(sec) {
             self.sec = Some(sec);
             self.date.clear();
-            match mode {
-                Format::Unix => self.date.extend(format!("{sec:10}").bytes()),
-                Format::Monotonic => self.date.extend(format!("[{sec:5}").bytes()),
-                Format::Full => self.date = full(t),
-                _ => {
-                    let local = time::local(sec as i64);
-                    if matches!(mode, Format::Iso|Format::IsoPrecise) {
-                        time::strftime(b"%Y-%m-%dT%T", &local, false, &mut self.date);
-                        let off = local.gmtoff / 60;
-                        self.zone = format!("{:+03}:{:02}", off/60, off.unsigned_abs()%60).into_bytes();
-                    } else { time::strftime(b"%b %d %T", &local, false, &mut self.date); }
+            if matches!(mode, Format::Unix|Format::Monotonic) {
+                let width: usize = if mode == Format::Unix { 10 } else { self.date.push(b'['); 5 };
+                let mut buf = [0; 20];
+                let d = digits(sec, &mut buf);
+                self.date.resize(self.date.len()+width.saturating_sub(d.len()), b' ');
+                self.date.extend(d);
+            } else {
+                let off = date(mode, sec, &mut self.date) / 60;
+                if iso {
+                    let [a,b] = two((off.unsigned_abs() / 60) as i32);
+                    let [c,d] = two((off.unsigned_abs() % 60) as i32);
+                    self.zone = [if off < 0 { b'-' } else { b'+' }, a,b,b':',c,d];
                 }
             }
         }
@@ -110,7 +152,7 @@ impl Clock {
             out.extend(&digits(USEC + t%USEC, &mut [0;20])[1..]);
         }
         if mode == Format::Monotonic { out.push(b']'); }
-        out.extend(&self.zone);
+        if iso { out.extend(self.zone); }
     }
 }
 
@@ -123,7 +165,7 @@ impl Printer {
     pub fn show(&mut self, q: &mut Query, file: &mut File, e: &Entry) -> Option<()> {
         if !(q.since..=q.until).contains(&e.realtime) { return None; }
         if !q.quiet && self.boot != 0 && self.boot != e.boot {
-            self.out.extend(format!("-- Boot {:032x} --\n", e.boot).bytes());
+            self.out.extend(b"-- Boot "); self.out.extend(hex(e.boot)); self.out.extend(b" --\n");
         }
         self.boot = e.boot;
         let data = &mut self.scratch;
@@ -179,7 +221,7 @@ impl Printer {
         let indent = out.len()-start - if name.is_none() { 8 } else { 0 };
         let msg = clean(msg, &mut self.cleaned)?;
         if !printable(msg) {
-            out.extend(format!("[{} blob data]\n", bytes(msg.len() as u64)).bytes());
+            out.push(b'['); bytes(msg.len() as u64, out); out.extend(b" blob data]\n");
         } else {
             let body = msg.strip_suffix(b"\n").unwrap_or(msg);
             for (i, line) in body.split(|&c| c == b'\n').enumerate() {

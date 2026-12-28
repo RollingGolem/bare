@@ -32,7 +32,8 @@ impl Query {
             || [b"SYSTEMD_COLORS".as_slice(), b"SYSTEMD_URLIFY"].iter().any(|k| rt::getenv(k).is_some_and(|v| !matches!(v, b"0"|b"no"|b"false"))) { return None; }
         timezone()?;
         let uid = unsafe { sys::getuid() };
-        let mut q = Query { uid, own: format!("user-{uid}").into_bytes(), until: u64::MAX, ..Self::default() };
+        let own = [b"user-", digits(uid as u64, &mut [0; 20])].concat();
+        let mut q = Query { uid, own, until: u64::MAX, ..Self::default() };
         let mut args = args[1..].iter().copied().peekable();
         let (mut boot, mut no_pager, mut pattern, mut case) = (false, false, None, None);
         let mut short: &[u8] = b"";

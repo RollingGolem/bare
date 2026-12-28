@@ -14,7 +14,12 @@ impl Index {
         }
     }
     fn all(mut v: Vec<Self>) -> Self {
-        v.sort_unstable_by_key(Self::len);
+        // At most five filters, and usually just one.
+        for i in 1..v.len() {
+            let len = v[i].len();
+            let mut j = i;
+            while j > 0 && len < v[j-1].len() { v.swap(j, j-1); j -= 1; }
+        }
         Self::All(v)
     }
     fn select(f: &mut File, q: &Query, boot: Option<u128>) -> Option<Self> {
@@ -25,7 +30,7 @@ impl Index {
         };
         let mut groups = vec![];
         if let Some(b) = boot {
-            let a = part(b"_BOOT_ID", format!("{b:032x}").as_bytes())?;
+            let a = part(b"_BOOT_ID", &hex(b))?;
             if a.len() == 0 { return Some(a); }
             groups.push(a);
         }
@@ -49,14 +54,15 @@ impl Index {
             // Matching these depends on resolving systemd-coredump through NSS.
             if part(b"COREDUMP_UNIT", u)?.len() > 0 { return None; }
         }
+        let mut buf = [0; 20];
+        let uid = digits(q.uid as u64, &mut buf);
         for u in &q.user_units {
-            let uid = q.uid.to_string();
             let mut own = vec![part(b"_SYSTEMD_USER_UNIT", u)?, part(b"USER_UNIT", u)?];
             if u.ends_with(b".slice") { own.push(part(b"_SYSTEMD_USER_SLICE", u)?); }
-            units.push(Self::all(vec![Self::Any(own), part(b"_UID", uid.as_bytes())?]));
+            units.push(Self::all(vec![Self::Any(own), part(b"_UID", uid)?]));
             units.push(Self::all(vec![
                 Self::Any(vec![part(b"OBJECT_SYSTEMD_USER_UNIT", u)?, part(b"COREDUMP_USER_UNIT", u)?]),
-                Self::Any(vec![part(b"_UID", uid.as_bytes())?, part(b"_UID", b"0")?]),
+                Self::Any(vec![part(b"_UID", uid)?, part(b"_UID", b"0")?]),
             ]));
         }
         if !units.is_empty() { groups.push(Self::Any(units)); }

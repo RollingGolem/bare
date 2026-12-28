@@ -1,5 +1,5 @@
 // Local, non-interactive reads. Finish the query and verify the snapshot before writing a byte.
-use bare::{cli, fs, prelude::*, rt, sys, time};
+use bare::{cli, fs, num::digits, prelude::*, rt, sys, time};
 
 mod args;
 mod file;
@@ -13,13 +13,25 @@ const LIMIT: usize = 16 << 20;
 const USEC: u64 = 1_000_000;
 
 fn id(s: &[u8]) -> Option<u128> {
-    if s.len() != 32 || !s.iter().all(u8::is_ascii_hexdigit) { return None; }
-    u128::from_str_radix(core::str::from_utf8(s).ok()?, 16).ok()
+    if s.len() != 32 { return None; }
+    s.iter().try_fold(0u128, |n, &c| Some(n << 4 | (c as char).to_digit(16)? as u128))
+}
+
+fn hex(id: u128) -> [u8; 32] {
+    let mut s = [0; 32];
+    for (pair, b) in s.as_chunks_mut::<2>().0.iter_mut().zip(id.to_be_bytes()) {
+        const HEX: &[u8] = b"0123456789abcdef";
+        *pair = [HEX[(b >> 4) as usize], HEX[(b & 15) as usize]];
+    }
+    s
 }
 
 fn number(s: &[u8]) -> Option<u64> {
-    if s.is_empty() || !s.iter().all(u8::is_ascii_digit) { return None; }
-    core::str::from_utf8(s).ok()?.parse().ok()
+    if s.is_empty() { return None; }
+    s.iter().try_fold(0u64, |n, &c| {
+        if !c.is_ascii_digit() { return None; }
+        n.checked_mul(10)?.checked_add((c - b'0') as u64)
+    })
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {

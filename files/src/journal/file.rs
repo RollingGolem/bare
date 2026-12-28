@@ -91,7 +91,8 @@ impl Journal {
                 if kind != 8 || self.files.len() >= 256 { return None; }
                 // No symlinks, devices or ACL emulation. Open as the caller, through this directory.
                 let fd = fs::regular(dir.0, name, true).ok()?;
-                let actual = bare::path::readlink(format!("/proc/self/fd/{}", fd.0).as_bytes()).ok()?;
+                let link = [b"/proc/self/fd/", digits(fd.0 as u64, &mut [0; 20])].concat();
+                let actual = bare::path::readlink(&link).ok()?;
                 if actual != [b"/", path, b"/", name].concat() { return None; }
                 let stat = fd.stat().ok()?;
                 if stat.nlink != 1 || stat.mode & 0o022 != 0 || stat.uid != 0 && stat.mode & 0o200 != 0
@@ -275,7 +276,7 @@ impl File {
         Some(a)
     }
     pub fn boot_span(&mut self, boot: u128) -> Option<(Entry, Entry)> {
-        let a = self.lookup(format!("_BOOT_ID={boot:032x}").as_bytes())?;
+        let a = self.lookup(&[b"_BOOT_ID=".as_slice(), &hex(boot)].concat())?;
         let (first, last) = a.bounds(self)?;
         (first.boot == boot && last.boot == boot).then_some((first, last))
     }
