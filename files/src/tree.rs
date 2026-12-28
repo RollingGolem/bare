@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 // A listing normally keeps just the directories on the current branch. Size,
 // pruning and singleton folding need the children before the parent can print.
 use alloc::{collections::BTreeSet, sync::Arc};

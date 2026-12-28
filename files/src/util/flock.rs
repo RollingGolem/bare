@@ -159,13 +159,12 @@ impl Lock {
     fn acquire(&self, fd: i32) -> i32 {
         if !self.ofd {
             let flags = self.op | if self.nowait { 4 } else { 0 };
-            return unsafe { rt::call(73, fd as usize, flags as usize, 0, 0, 0, 0) as i32 }; // flock
+            return bare::fs::flock(fd, flags);
         }
         let kind = match self.op { SHARED => 0, EXCLUSIVE => 1, _ => 2 };
-        // x86-64 struct flock: l_type, SEEK_SET, offsets and l_pid = 0.
-        let range = [kind, self.start, self.len, 0];
-        let cmd = if self.nowait { 37 } else { 38 }; // F_OFD_SETLK, F_OFD_SETLKW
-        unsafe { rt::call(72, fd as usize, cmd, range.as_ptr() as usize, 0, 0, 0) as i32 }
+        use bare::fs::{lock, Lock};
+        let cmd = if self.nowait { Lock::Description } else { Lock::Wait };
+        lock(fd, cmd, kind, self.start, self.len)
     }
 }
 

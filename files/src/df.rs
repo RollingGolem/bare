@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use alloc::collections::BTreeMap;
 use bare::cli::{Long, Options};
@@ -114,7 +115,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let size = size.unwrap_or_else(|| Size::new(Block(if o.strict { 512 } else { 1024 }, "")));
     let data = if select.direct && !o.free.is_empty() { vec![] } else { sys::read_file(b"/proc/self/mountinfo").unwrap_or_else(|_| cli::original(args)) };
     let mounts: Vec<_> = fs::mounts(&data).collect();
-    if sync { unsafe { rt::call(162, 0, 0, 0, 0, 0, 0); } }
+    if sync { bare::fs::sync(); }
     let mut table = Table::new(columns, size, posix, output, select.direct);
     status = if o.free.is_empty() { select.list(&mounts, &mut table, total) } else { select.files(&o.free, &mounts, &mut table) };
     if table.empty() {

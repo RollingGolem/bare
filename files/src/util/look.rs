@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+use bare::fs::{self, Io};
 use super::*;
 use core::cmp::Ordering;
 
@@ -17,44 +19,91 @@ Print matching lines from a sorted file. Without a file, use -df and the diction
 
 fn keep(c: u8) -> bool { c.is_ascii_alphanumeric() || matches!(c, b' ' | b'\t') }
 
-struct Prefix<'a> { key: &'a [u8], dict: bool, fold: bool }
-impl Prefix<'_> {
-    fn compare(&self, line: &[u8]) -> Ordering {
-        let mut bytes = line.iter().copied().take_while(|&c| c != b'\n');
-        for &k in self.key {
-            let Some(c) = bytes.find(|&c| !self.dict || keep(c)) else { return Ordering::Less };
-            let d = if self.fold { c.to_ascii_lowercase() } else { c };
-            if d != k { return d.cmp(&k); }
+// Small random reads during the search, then sequential reads for output.
+// A concurrent truncation is a read error, even in the middle of a long line.
+struct Window { fd: i32, start: usize, len: usize, buf: Vec<u8>, size: usize }
+impl Window {
+    fn at(&mut self, pos: usize) -> Io<&[u8]> {
+        if pos.wrapping_sub(self.start) >= self.buf.len() {
+            self.start = pos;
+            self.buf.clear();
+            if sys::read_more_at(self.fd, Some(pos), &mut self.buf, (self.len - pos).min(self.size))? == 0 { return Err(5); }
         }
-        Ordering::Equal
+        Ok(&self.buf[pos - self.start..])
     }
 
-    fn print(&self, file: &[u8]) -> i32 {
-        if self.key.is_empty() { output(file); return 0; }
-        let next = |p, end| rt::memchr(&file[p..end], b'\n').map_or(end, |n| p + n + 1);
-        let (mut lo, mut hi) = (0, file.len());
-        // Probe the line after the midpoint. Stop when it would be the upper bound.
-        loop {
-            let p = next(lo + (hi - lo) / 2, hi);
-            if p == hi { break; }
-            if self.compare(&file[p..hi]) == Ordering::Less { lo = p; } else { hi = p; }
+    fn next(&mut self, mut pos: usize, end: usize) -> Io<usize> {
+        while pos < end {
+            let b = self.at(pos)?;
+            if let Some(i) = rt::memchr(&b[..b.len().min(end - pos)], b'\n') { return Ok(pos+i+1); }
+            pos += b.len();
         }
-        while lo < file.len() {
-            match self.compare(&file[lo..]) {
-                Ordering::Less => lo = next(lo, file.len()),
-                Ordering::Greater => return 1,
-                Ordering::Equal => break,
+        Ok(end)
+    }
+}
+
+struct Prefix<'a> { key: &'a [u8], dict: bool, fold: bool }
+impl Prefix<'_> {
+    fn compare(&self, file: &mut Window, mut pos: usize) -> Io<Ordering> {
+        let mut key = self.key;
+        while pos < file.len {
+            let block = file.at(pos)?;
+            for &c in block {
+                if c == b'\n' { return Ok(Ordering::Less); }
+                if self.dict && !keep(c) { continue; }
+                let d = if self.fold { c.to_ascii_lowercase() } else { c };
+                if d != key[0] { return Ok(d.cmp(&key[0])); }
+                key = &key[1..];
+                if key.is_empty() { return Ok(Ordering::Equal); }
+            }
+            pos += block.len();
+        }
+        Ok(Ordering::Less)
+    }
+
+    // For a sorted dictionary, matching lines form one contiguous interval.
+    fn bound(&self, file: &mut Window, mut lo: usize, upper: bool) -> Io<usize> {
+        let mut hi = file.len;
+        let before = |ord| ord == Ordering::Less || upper && ord == Ordering::Equal;
+        while hi - lo > 1 {
+            let p = file.next(lo + (hi - lo) / 2, hi)?;
+            if p == hi { break; }
+            if before(self.compare(file, p)?) { lo = p; } else { hi = p; }
+        }
+        while lo < hi && before(self.compare(file, lo)?) { lo = file.next(lo, hi)?; }
+        Ok(lo)
+    }
+
+    fn print(&self, fd: i32, len: usize) -> Io<i32> {
+        if len == 0 { return Err(22); }
+        let mut file = Window { fd, len, start: 0, buf: Vec::new(), size: 4096 };
+        let (mut lo, mut end) = (0, len);
+        if !self.key.is_empty() {
+            lo = self.bound(&mut file, 0, false)?;
+            if lo == len || self.compare(&mut file, lo)? != Ordering::Equal { return Ok(1); }
+            end = file.next(lo, len)?;
+            while end < len && self.compare(&mut file, end)? == Ordering::Equal {
+                if end - lo >= 4096 {
+                    end = self.bound(&mut file, end, true)?;
+                    break;
+                }
+                end = file.next(end, len)?;
             }
         }
-        if lo == file.len() { return 1; }
-        let mut end = lo;
-        loop {
-            end = next(end, file.len());
-            if end - lo >= 64 << 10 { output(&file[lo..end]); lo = end; }
-            if end == file.len() || self.compare(&file[end..]) != Ordering::Equal { break; }
+        while end - lo >= 4096 {
+            let left = end - lo;
+            let n = fs::sendfile(fd, 1, Some(&mut lo), left);
+            if n == -4 { continue; }
+            if n <= 0 { break; }
         }
-        output(&file[lo..end]);
-        0
+        file.size = 64 << 10;
+        while lo < end {
+            let block = file.at(lo)?;
+            let n = block.len().min(end - lo);
+            output(&block[..n]);
+            lo += n;
+        }
+        Ok(0)
     }
 }
 
@@ -92,12 +141,7 @@ pub(super) fn run(args: Args) -> i32 {
         if fold { normalized.make_ascii_lowercase(); }
         key = &normalized;
     }
-    let fail = |e| die(1, &[path, b": ", &sys::strerr(e)]);
-    let fd = sys::open(path, sys::O_RDONLY, 0);
-    if fd < 0 { fail(sys::errno()); }
-    let len = sys::do_fstat(fd).unwrap_or_else(|| fail(sys::errno())).size as usize;
-    let p = unsafe { rt::call(9, 0, len, 1, 1, fd as usize, 0) }; // mmap(PROT_READ, MAP_SHARED)
-    if p < 0 { fail(-p as i32); }
-    let file = unsafe { core::slice::from_raw_parts(p as *const u8, len) };
-    Prefix { key, dict, fold }.print(file)
+    fs::open(fs::CWD, path, sys::O_RDONLY, 0).and_then(|fd| {
+        Prefix { key, dict, fold }.print(fd.0, fd.stat()?.size as usize)
+    }).unwrap_or_else(|e| die(1, &[path, b": ", &sys::strerr(e)]))
 }

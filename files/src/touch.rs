@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options}, sys::Timespec, time};
 
@@ -91,22 +92,22 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     if which != 3 { times[(which == 1) as usize] = OMIT; }
     if files.is_empty() { say(&[b"missing file operand"]); usage1(); }
-    let p = if times[0].nsec == NOW.nsec && which == 3 { 0 } else { times.as_ptr() as usize };
+    let p = if times[0].nsec == NOW.nsec && which == 3 { None } else { Some(&times) };
     let mut status = 0;
     for &f in files { if !touch(f, p, skip, link) { status = 1; } }
     status
 }
 
-fn touch(f: &[u8], times: usize, skip: bool, link: bool) -> bool {
-    let set = |fd: i32, path: usize, flags| unsafe { rt::call(280, fd as usize, path, times, flags, 0, 0) }; // utimensat
+fn touch(f: &[u8], times: Option<&[Timespec; 2]>, skip: bool, link: bool) -> bool {
+    let set = |fd, path, flags| bare::fs::set_times(fd, path, times, flags);
     let path = sys::cstr(f);
     let stdout = f == b"-";
-    let mut r = if stdout { set(1, 0, 0) } else { set(-100, path.as_ptr() as usize, if link { 0x100 } else { 0 }) };
+    let mut r = if stdout { set(1, None, 0) } else { set(-100, Some(&path), if link { 0x100 } else { 0 }) };
     if r == 0 || skip && (r == -2 || stdout && r == -9) { return true; }
     if !stdout && !skip && !link {
         let fd = sys::open(&path, sys::O_WRONLY | sys::O_CREAT | 0o4400, 0o666); // O_NONBLOCK | O_NOCTTY
         if fd >= 0 {
-            r = set(fd, 0, 0);
+            r = set(fd, None, 0);
             if sys::close(fd) < 0 { say(&[b"closing ", &named(f), b": ", &sys::strerr(sys::errno())]); return false; }
             if r == 0 { return true; }
         } else {

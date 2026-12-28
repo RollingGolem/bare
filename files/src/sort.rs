@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 // Sort records in memory, merge sorted runs on disk and check order with the same comparisons.
 use crate::*;
 use bare::{cli::{Long, Options}, locale as loc, thread};

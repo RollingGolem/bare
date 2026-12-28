@@ -1,4 +1,4 @@
-use bare::{fs::{self, Fd}, prelude::*, rt, sys};
+use bare::{fs::{self, Fd}, prelude::*, sys};
 use crate::{absent, value::{varint, Field, Row}};
 use core::cell::OnceCell;
 
@@ -7,9 +7,8 @@ const PENDING: usize = 0x40000000;
 // SQLite's unix VFS takes a temporary read lock on PENDING_BYTE while
 // acquiring the shared range. Closing our only descriptor drops the locks.
 fn shared(fd: i32) -> Option<()> {
-    let lock = |kind: usize, start, len| {
-        let flock = [kind, start, len, 0]; // x86-64 struct flock, SEEK_SET
-        (unsafe { rt::call(72, fd as usize, 6, flock.as_ptr() as usize, 0, 0, 0) } == 0).then_some(())
+    let lock = |kind, start: usize, len| {
+        (fs::lock(fd, fs::Lock::Process, kind, start as i64, len) == 0).then_some(())
     };
     lock(0, PENDING, 1)?;
     lock(0, PENDING + 2, 510)?;

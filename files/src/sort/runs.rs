@@ -80,7 +80,7 @@ impl<'a> Temps<'a> {
                 let tmp = [path, format!("/sort{:016x}\0", id).as_bytes()].concat();
                 fd = sys::open(&tmp, flags | sys::O_CREAT | sys::O_EXCL, 0o600);
                 if fd >= 0 {
-                    let r = unsafe { rt::call(87, tmp.as_ptr() as usize, 0, 0, 0, 0, 0) };
+                    let r = sys::unlink_at(bare::fs::CWD, &tmp, false);
                     if r < 0 { error(b"cannot remove", &tmp[..tmp.len() - 1], -r as i32); }
                     break;
                 }

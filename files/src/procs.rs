@@ -189,13 +189,12 @@ fn visit(list: &[u32], threads: bool, mut f: impl FnMut(&mut Proc) -> bool) {
 
 // A procfs symlink has no reliable stat size. Reuse the storage between tasks.
 fn read_link(out: &mut Vec<u8>, path: &[u8]) {
-    out.clear();
-    out.reserve(256);
+    let mut size = out.capacity().max(256);
     loop {
-        let n = unsafe { rt::call(89, path.as_ptr() as usize, out.as_mut_ptr() as usize, out.capacity(), 0, 0, 0) };
-        if n <= 0 { return; }
-        if (n as usize) < out.capacity() { unsafe { out.set_len(n as usize); } return; }
-        out.reserve(out.capacity() * 2);
+        out.resize(size, 0);
+        let n = sys::readlink_at(bare::fs::CWD, path, out).max(0) as usize;
+        if n < size { out.truncate(n); return; }
+        size *= 2;
     }
 }
 

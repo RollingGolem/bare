@@ -224,7 +224,7 @@ impl Scan<'_> {
                 // A socket-only search needn't stat unrelated, possibly remote files.
                 let mut name = [0u8; 32];
                 link.push(0);
-                let r = unsafe { rt::call(89, link.as_ptr() as usize, name.as_mut_ptr() as usize, name.len(), 0, 0, 0) };
+                let r = sys::readlink_at(bare::fs::CWD, &link, &mut name);
                 link.pop();
                 if matches!(r, -2 | -3 | -13) { return Some(()); }
                 let Some(ino) = name.get(..r as usize)?.strip_prefix(b"socket:[") else { return Some(()); };

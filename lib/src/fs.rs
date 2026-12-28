@@ -116,6 +116,33 @@ pub fn privileged() -> bool {
     }
 }
 
+pub fn sync() { unsafe { rt::call(162, 0, 0, 0, 0, 0, 0); } }
+#[derive(Clone, Copy)]
+pub enum Flush { File = 74, Data = 75, Filesystem = 306 }
+pub fn flush(fd: i32, how: Flush) -> Io<()> {
+    loop {
+        let r = unsafe { rt::call(how as usize, fd as usize, 0, 0, 0, 0, 0) };
+        if r != -4 { return check(r).map(drop); }
+    }
+}
+
+pub fn set_times(fd: i32, path: Option<&[u8]>, times: Option<&[sys::Timespec; 2]>, flags: usize) -> isize {
+    let path = path.map(terminated);
+    let p = path.as_ref().map_or(0, |p| p.as_ptr() as usize);
+    let t = times.map_or(0, |t| t.as_ptr() as usize);
+    unsafe { rt::call(280, fd as usize, p, t, flags, 0, 0) }
+}
+
+pub fn flock(fd: i32, flags: i32) -> i32 {
+    unsafe { rt::call(73, fd as usize, flags as usize, 0, 0, 0, 0) as i32 }
+}
+pub enum Lock { Process = 6, Description = 37, Wait = 38 }
+/// x86-64 struct flock, SEEK_SET and l_pid = 0.
+pub fn lock(fd: i32, cmd: Lock, kind: u16, start: i64, len: i64) -> i32 {
+    let range = [kind as i64, start, len, 0];
+    unsafe { rt::call(72, fd as usize, cmd as usize, range.as_ptr() as usize, 0, 0, 0) as i32 }
+}
+
 pub struct Fd(pub i32);
 impl Drop for Fd {
     fn drop(&mut self) { if self.0 >= 0 { sys::close(self.0); } }
@@ -243,7 +270,9 @@ impl Fd {
     pub fn times(&self, s: &Stat) -> Io<()> { self.set_times([s.atime, s.atimensec, s.mtime, s.mtimensec]) }
     pub fn mtime(&self, t: sys::Timespec) -> Io<()> { self.set_times([0, 0x3ffffffe, t.sec, t.nsec]) } // omit atime
     pub fn set_times(&self, pair: [i64; 4]) -> Io<()> {
-        check(unsafe { rt::call(280, self.0 as usize, c"".as_ptr() as usize, pair.as_ptr() as usize, AT_EMPTY | 0x100, 0, 0) }).map(drop)
+        let [a, an, m, mn] = pair;
+        let times = [sys::Timespec { sec: a, nsec: an }, sys::Timespec { sec: m, nsec: mn }];
+        check(set_times(self.0, Some(b"\0"), Some(&times), AT_EMPTY | 0x100)).map(drop)
     }
 }
 

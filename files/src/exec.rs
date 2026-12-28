@@ -182,7 +182,7 @@ fn tty(args: Args) -> i32 {
     if silent { return (!terminal) as i32; }
     if !terminal { write(b"not a tty\n"); return 1; }
     let mut buf = [0u8; 4096];
-    let n = unsafe { rt::call(89, c"/proc/self/fd/0".as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len() - 1, 0, 0, 0) };
+    let n = sys::readlink_at(bare::fs::CWD, b"/proc/self/fd/0\0", &mut buf[..4095]);
     // In another mount namespace the same path may name a different terminal.
     if n <= 0 { cli::original(args); }
     let n = n as usize;

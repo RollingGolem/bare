@@ -30,15 +30,7 @@ fn warning(m: &[&[u8]]) -> bool {
 }
 
 const NONBLOCK: i32 = 0o4000;
-const FSYNC: usize = 74;
-const FDATASYNC: usize = 75;
-const SYNCFS: usize = 306;
-fn flush_fd(fd: i32, how: usize) -> Result<(), i32> {
-    loop {
-        let r = unsafe { rt::call(how, fd as usize, 0, 0, 0, 0, 0) };
-        if r != -4 { return if r == 0 { Ok(()) } else { Err(-r as i32) }; }
-    }
-}
+use bare::fs::{flush as flush_fd, Flush::{Data as FDATASYNC, File as FSYNC, Filesystem as SYNCFS}};
 
 fn sync(args: &[&'static [u8]]) -> i32 {
     const LONG: &[Long] = &[Long("data", b'd' as u32, 0), Long("file-system", b'f' as u32, 0), Long("help", 256, 0), Long("version", 257, 0)];
@@ -56,7 +48,7 @@ fn sync(args: &[&'static [u8]]) -> i32 {
     if data && fs { die(1, &[b"cannot specify both --data and --file-system"]); }
     if o.free.is_empty() {
         if data { die(1, &[b"--data needs at least one argument"]); }
-        unsafe { rt::call(162, 0, 0, 0, 0, 0, 0); } // sync
+        bare::fs::sync();
         return 0;
     }
     let how = if fs { SYNCFS } else if data { FDATASYNC } else { FSYNC };

@@ -1,5 +1,6 @@
 //! Batch SELECTs. Nothing is written until the complete answer and snapshot are checked.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use] extern crate alloc;
 
 use bare::{cli, ids, prelude::*, rt, sys};
