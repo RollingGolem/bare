@@ -1,0 +1,7 @@
+!split --verbose -l3 --numeric-suffixes=7 --additional-suffix=.txt t part
+!split -C6 -a1 -x t
+!split -b3 nonl
+!split -t '\0' -nr/3 -e zero
+cat t | split -nl/2/3
+split -n2/3 long | cksum
+!ln t xaa; split -l1 t

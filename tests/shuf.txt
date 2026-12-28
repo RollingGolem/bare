@@ -1,0 +1,7 @@
+shuf --random-source=bin t
+cat t | shuf -n4 --random-source=bin
+shuf -z -r -n8 --random-source=bin -e a '' 'b c'
+shuf --random-source=bin -n6 -i 3-1152921504606846977
+!shuf --random-source=bin -n2 -o nonl nonl
+shuf --random-source=empty t
+shuf -n0 missing

@@ -1,0 +1,4 @@
+printf '%s\n' 'c d' 'a b' 'a c' 'b d' 'e e' 'a b' | tsort
+printf '%s\n' 'a b' 'b c' 'c a' 'c b' 'd d' | tsort
+tsort nonl
+tsort missing

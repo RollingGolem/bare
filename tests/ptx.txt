@@ -1,0 +1,6 @@
+ptx t
+ptx -A -f -O -w32 -g1 -F'...' t
+ptx -rR -T -Mkey -W '[a-zA-Z]+' -S '\n' t
+printf '%s\n' 'ONE two.  THREE four.' 'one five' | ptx -f -i nonl -w24
+!ptx -G -r t index
+ptx -W '[' t

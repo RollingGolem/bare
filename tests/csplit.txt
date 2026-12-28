@@ -1,0 +1,6 @@
+!csplit -b '%#05x.txt' -f piece t 3 '{2}'
+!csplit --suppress-matched -z t '/^t/-1' '{*}'
+!csplit -s t '%^three%' '/^six/+1'
+!csplit -k nonl 2 100
+!csplit t 3 '/missing/'
+!csplit -b '%s' t 2

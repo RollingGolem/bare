@@ -1,0 +1,9 @@
+pr -D '%Y-%m-%d %H:%M:%S.%3N %:z' -h Report -l14 -F +2:3 t
+pr -t -b -3 -n:2 -W42 -S'|' t
+pr -t -2 -a -s: utf nonl
+pr -T -m -n:2 -W40 -N8 t nonl
+printf 'one\ntwo\nthree\nfour\n' | pr -tm -W24 -S'|' - - -
+printf '%s\n' $'abc\fdef' $'\t中\bxyz' | pr -t -d -e4 -i4 -c
+pr -t -l2 +1:1 - - < t
+pr -t -v bin
+pr -m -2 t

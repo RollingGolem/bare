@@ -1,0 +1,5 @@
+fmt -w16 -g13 t nonl
+printf '%s\n' '    A short paragraph.' '  It has a second line' '  with a new margin.' | fmt -cw19
+printf '%s\n' '> Key' '>    a longer explanation of the key' '' 'another   line' | fmt -t -p '> ' -w17
+printf '%s\n' $'One.\tTwo!  Three is four.' 'Keep me apart.' | fmt -su -w14
+fmt -w2501 t

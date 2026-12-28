@@ -1,0 +1,6 @@
+nl t nonl
+nl -ba -l2 -nrz -v-4 -i2 -w3 -s' | ' t
+printf '%s\n' '\:\:\:' Title '\:\:' Body '\:' foot | nl -ha -bt -fa -p
+nl -bp'^[[:alpha:]]\{3,\}$' t utf
+nl -v9223372036854775807 nonl
+nl -w0 t

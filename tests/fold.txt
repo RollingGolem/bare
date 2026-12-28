@@ -1,0 +1,5 @@
+fold -s -w7 t nonl
+fold -b -w3 utf
+fold -c -2 utf
+printf '%s\n' $'a\tbc\bd\r12345' '你好 👋🏼' | fold -sw4
+fold -w0 t

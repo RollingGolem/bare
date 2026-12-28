@@ -1,0 +1,6 @@
+tac nonl t
+tac -s '' zero
+printf 'one<>two<>three' | tac -bs '<>'
+tac -rs '^[f-s]' t
+tac -rs '[0-9]+' t bin
+tac long | cksum
