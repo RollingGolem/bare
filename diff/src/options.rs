@@ -162,44 +162,6 @@ fn regex(p: &[Arg]) -> Option<Box<Regex>> {
     }
 }
 
-// fnmatch folds literal letters, but not [:upper:] and [:lower:]. In
-// the C locale character classes also exclude bytes above ASCII.
-fn exclude(mut p: &[u8], nocase: bool) -> Pat {
-    let utf8 = locale::cur(0).utf8;
-    if utf8 && !nocase || sys::find(p, b"[:").is_none() { return Pat::name(p, nocase); }
-    let mut expanded = vec![];
-    let mut sensitive = false;
-    while let Some(i) = sys::find(p, b"[:") {
-        let Some(j) = sys::find(&p[i + 2..], b":]") else { break; };
-        expanded.extend(&p[..i]);
-        let end = i + j + 4;
-        let class = locale::class(&p[i + 2..end - 2]);
-        sensitive |= matches!(class, Some(locale::UPPER | locale::LOWER));
-        if let Some(k) = class.filter(|_| !utf8) {
-            for c in 1..128u8 {
-                if !locale::is(k, c as u32) { continue; }
-                if b"[]\\-!^".contains(&c) { expanded.push(b'\\'); }
-                expanded.push(c);
-            }
-        } else { expanded.extend(&p[i..end]); }
-        p = &p[end..];
-    }
-    expanded.extend(p);
-    let mut pat = Pat::name(&expanded, nocase && !sensitive);
-    if nocase && sensitive {
-        for t in &mut pat.toks {
-            let bare::pattern::Tok::Ch(c) = *t else { continue; };
-            let (lo, hi) = (locale::lower(c), locale::upper(c));
-            if lo == hi || !utf8 && c >= 128 { continue; }
-            let mut set = vec![b'['];
-            for x in [lo, hi] { locale::push_utf8(&mut set, x); }
-            set.push(b']');
-            *t = Pat::name(&set, false).toks.pop().unwrap();
-        }
-    }
-    pat
-}
-
 pub fn diff(args: &[Arg]) -> i32 {
     let mut d = Diff { width: 130, rules: Rules { tab: 8, ..Rules::default() }, ..Diff::default() };
     let mut opt = Options::new(args, b"CDFILSUWXx", b"", LONG, usage);
@@ -257,7 +219,7 @@ pub fn diff(args: &[Arg]) -> i32 {
                 b'L' => { if d.labels.len() == 2 { cli::die(2, &[b"too many file label options"]); } d.labels.push(arg); }
                 b't' => d.expand = true, b'T' => d.initial = true,
                 b'r' => d.recursive = true, b'N' => d.new = [true; 2], b'P' => d.new[0] = true,
-                b'x' => d.exclude.push(exclude(arg, d.nocase)), b'X' => files.push((arg, d.nocase)),
+                b'x' => d.exclude.push(Pat::name(arg, d.nocase)), b'X' => files.push((arg, d.nocase)),
                 b'S' => set(&mut d.start, b"-S", arg),
                 b'i' => d.rules.case = true, b'E' => d.rules.tabs = true, b'Z' => d.rules.trim = true,
                 b'b' => d.rules.spaces = true, b'w' => d.rules.all = true,
@@ -293,7 +255,7 @@ pub fn diff(args: &[Arg]) -> i32 {
         let text = if name == b"-" { let mut v = vec![]; sys::read_all(0, &mut v).map(|()| v) } else { sys::read_file(name) };
         let v = match text { Ok(v) => v, Err(e) => cli::die(2, &[name, b": ", &sys::strerr(e)]) };
         for p in v.split(|&b| b == b'\n').map(trim).filter(|p| !p.is_empty()) {
-            d.exclude.push(exclude(&p[..rt::memchr(p, 0).unwrap_or(p.len())], nocase));
+            d.exclude.push(Pat::name(&p[..rt::memchr(p, 0).unwrap_or(p.len())], nocase));
         }
     }
     if color.unwrap_or_else(|| (tty || unsafe { sys::isatty(1) != 0 }) && rt::getenv(b"TERM") != Some(b"dumb")) { d.color = colors(palette); }

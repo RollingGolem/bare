@@ -403,3 +403,6 @@ find . -type f -name '*.[ch]' | sort | head -3
 find . -maxdepth 2 -not -name '.*' -type f -printf '%TY-%Tm-%Td %TH:%TM %s %P\n'
 find . -type f -printf '%s\t%p\n' | sort -n | tail -3
 find dir -type d -name sub -o -type l -print
+LC_ALL=C find dir -name '[[:alpha:]]*'
+find dir -iname '[[:lower:]]*'
+find dir -name '?????'

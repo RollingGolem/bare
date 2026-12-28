@@ -1,5 +1,5 @@
 use super::*;
-use bare::{pattern::{Pat, PO}, quote::Style};
+use bare::{pattern::Pat, quote::Style};
 
 #[derive(Default)]
 pub struct Flags {
@@ -13,20 +13,18 @@ pub struct Flags {
     include: Vec<Rule>, exclude: Vec<Rule>,
 }
 
-struct Rule { name: Arg, pat: Option<Pat>, bytes: Option<Pat>, anchored: bool, found: bool }
+struct Rule { name: Arg, pat: Option<Pat>, anchored: bool, found: bool }
 impl Rule {
     fn new(name: Arg, anchored: bool, wild: bool, icase: bool) -> Self {
         let pat = (icase || wild && name.iter().any(|c| b"*?[".contains(c))).then(|| Pat::name(name, icase));
-        let bytes = (wild && name.contains(&b'?') && bare::locale::cur(0).utf8)
-            .then(|| Pat::new(name, PO { nocase: icase, ..PO::default() }));
-        Self { name, pat, bytes, anchored, found: false }
+        Self { name, pat, anchored, found: false }
     }
     fn matches(&self, mut s: &[u8], recurse: bool) -> bool {
         loop {
             if let Some(p) = &self.pat {
                 let mut a = s;
                 loop {
-                    if p.matches(a) || self.bytes.as_ref().is_some_and(|p| !a.is_ascii() && p.matches(a)) { return true; }
+                    if p.matches(a) { return true; }
                     if !recurse { break; }
                     let Some(i) = rt::memrchr(a, b'/') else { break };
                     a = &a[..i];
