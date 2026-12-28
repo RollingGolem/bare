@@ -60,7 +60,7 @@ struct Flags {
 }
 
 fn help(tool: &[u8]) {
-    cli::write(&[b"Usage: ", tool, b" [OPTION]... [FILE]...\nRead each FILE, or standard input for - or no FILE.\n"].concat());
+    cli::write(&[b"Usage: ", cli::name(), b" [OPTION]... [FILE]...\nRead each FILE, or standard input for - or no FILE.\n"].concat());
     if tool == b"sum" {
         cli::write(b"  -r                  BSD sum, 1024-byte blocks (default)\n  -s, --sysv          System V sum, 512-byte blocks\n");
         return;
@@ -164,14 +164,16 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     cli::set_name(tool);
     let named = !o.free.is_empty();
     if !named { o.free.push(b"-"); }
-    let mut run = Run { f, input: hash::Input::new(), out: Out::new(), stdin: false, write_error: None };
+    let mut run = Run { input: hash::Input::new(f.debug, k), f, out: Out::new(), stdin: false, write_error: None };
     let mut ok = true;
     let mut fmt = check::Format { kind: k, reversed: None };
     for file in o.free {
         ok &= if run.f.check { run.verify(file, &mut fmt) } else { run.print(file, named, digest) };
     }
     if run.stdin && unsafe { sys::close(0) } < 0 {
-        say(&[b"standard input: ", &sys::strerr(sys::errno())]);
+        let e = sys::errno();
+        run.flush_pending();
+        say(&[b"standard input: ", &sys::strerr(e)]);
         ok = false;
     }
     run.out.flush();
@@ -196,7 +198,7 @@ impl Run {
             if n < 0 { Err(e) } else { Ok(n) }
         }
     }
-    // Legacy sums report line-buffered write failures at exit.
+    // Diagnostics flush pending output. Legacy sums defer the write error to exit.
     fn flush_pending(&mut self) {
         if let Err(e) = sys::write_all(1, &self.out.buf) { self.write_error = Some(e); }
         self.out.buf.clear();
@@ -204,7 +206,8 @@ impl Run {
     fn file(&mut self, name: &[u8], d: Digest) -> Result<hash::Value, i32> {
         let fd = self.open(name)?;
         if self.f.debug && matches!(d.kind, Crc | Crc32b) {
-            if let Some(mode) = self.input.crc_mode(d.kind) { say(&[b"using ", mode, b" hardware support"]); }
+            self.flush_pending();
+            self.input.crc.debug(d.kind == Crc32b);
             if d.kind == Crc { self.f.debug = false; }
         }
         let result = self.input.hash(fd, d);
@@ -213,7 +216,14 @@ impl Run {
     }
     fn error(&mut self, file: &[u8], e: i32) { self.flush_pending(); say(&[&prefix(file), b": ", &sys::strerr(e)]); }
     fn print(&mut self, file: &[u8], named: bool, d: Digest) -> bool {
-        let v = match self.file(file, d) { Ok(v) => v, Err(e) => { self.error(file, e); return false; } };
+        let v = match self.file(file, d) {
+            Ok(v) => v,
+            Err(e) => {
+                if !d.kind.legacy() && self.write_error.is_some() { self.write_error = Some(e); }
+                self.error(file, e);
+                return false;
+            }
+        };
         let bytes = &v.bytes[..d.n];
         if self.f.raw { self.out.put(bytes); return true; }
         if d.kind.legacy() {
@@ -246,8 +256,11 @@ impl Run {
             if self.f.tag { self.out.put(b") = "); self.out.put(code); }
         }
         self.out.put(if self.f.zero { b"\0" } else { b"\n" });
-        if !self.f.zero {
-            if d.kind.legacy() { self.flush_pending(); } else { self.out.flush(); }
+        if d.kind.legacy() {
+            if !self.f.zero { self.flush_pending(); }
+        } else {
+            if !self.f.zero { self.out.flush(); }
+            if let Some(e) = self.write_error { die(1, &[b"write error: ", &sys::strerr(e)]); }
         }
         true
     }
@@ -256,11 +269,11 @@ impl Run {
 fn encode<'a>(b: &[u8], base64: bool, out: &'a mut [u8; 128]) -> &'a [u8] {
     if !base64 {
         let hex = b"0123456789abcdef";
-        for (&c, pair) in b.iter().zip(out.chunks_exact_mut(2)) { pair[0] = hex[c as usize >> 4]; pair[1] = hex[c as usize & 15]; }
+        for (&c, pair) in b.iter().zip(out.as_chunks_mut::<2>().0) { pair[0] = hex[c as usize >> 4]; pair[1] = hex[c as usize & 15]; }
         return &out[..2 * b.len()];
     }
     let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (input, code) in b.chunks(3).zip(out.chunks_exact_mut(4)) {
+    for (input, code) in b.chunks(3).zip(out.as_chunks_mut::<4>().0) {
         let x = u32::from_be_bytes([0, input[0], *input.get(1).unwrap_or(&0), *input.get(2).unwrap_or(&0)]) as usize;
         code[0] = digits[x >> 18];
         code[1] = digits[x >> 12 & 63];

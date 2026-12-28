@@ -45,7 +45,7 @@ pub(super) unsafe fn sha256_ni(h: &mut [u32; 8], data: &[u8]) {
     let flip = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
     let mut abef = _mm_set_epi32(h[0] as i32, h[1] as i32, h[4] as i32, h[5] as i32);
     let mut cdgh = _mm_set_epi32(h[2] as i32, h[3] as i32, h[6] as i32, h[7] as i32);
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let (x, y) = (abef, cdgh);
         let mut m = [_mm_setzero_si128(); 4];
         macro_rules! rounds {
@@ -77,7 +77,7 @@ pub(super) unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
     let flip = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
     let mut abcd = _mm_shuffle_epi32(_mm_loadu_si128(h.as_ptr().cast()), 0x1b);
     let mut e = _mm_set_epi32(h[4] as i32, 0, 0, 0);
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let (x, y) = (abcd, e);
         let mut m = [_mm_setzero_si128(); 4];
         macro_rules! rounds {
@@ -102,11 +102,11 @@ pub(super) unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
     h[4] = _mm_extract_epi32(e, 3) as u32;
 }
 
-fn initial(block: &[u8], w: &mut [u32]) {
-    for (word, bytes) in w.iter_mut().zip(block.chunks_exact(4)) { *word = u32::from_be_bytes(bytes.try_into().unwrap()); }
+fn initial(block: &[u8; 64], w: &mut [u32]) {
+    for (word, &bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) { *word = u32::from_be_bytes(bytes); }
 }
 pub(super) fn sha1(state: &mut [u32; 8], data: &[u8]) {
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         initial(block, &mut w);
         for i in 16..80 { w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1); }
@@ -129,9 +129,9 @@ macro_rules! sha2 {
     ($name:ident, $word:ty, $k:ident, $p:expr,$q:expr,$r:expr, $s:expr,$t:expr,$u:expr, $a:expr,$b:expr,$c:expr, $d:expr,$e:expr,$f:expr) => {
         pub(super) fn $name(state: &mut [$word; 8], data: &[u8]) {
             const SIZE: usize = core::mem::size_of::<$word>();
-            for block in data.chunks_exact(SIZE * 16) {
+            for block in data.as_chunks::<{ SIZE * 16 }>().0 {
                 let mut w = [0 as $word; $k.len()];
-                for (word, bytes) in w.iter_mut().zip(block.chunks_exact(SIZE)) { *word = <$word>::from_be_bytes(bytes.try_into().unwrap()); }
+                for (word, &bytes) in w.iter_mut().zip(block.as_chunks::<SIZE>().0) { *word = <$word>::from_be_bytes(bytes); }
                 for i in 16..w.len() {
                     let (x, y) = (w[i - 15], w[i - 2]);
                     let s0 = x.rotate_right($p) ^ x.rotate_right($q) ^ (x >> $r);
@@ -155,7 +155,7 @@ sha2!(sha256, u32, K256, 7,18,3, 17,19,10, 2,13,22, 6,11,25);
 sha2!(sha512, u64, K, 1,8,7, 19,61,6, 28,34,39, 14,18,41);
 
 pub(super) fn sm3(state: &mut [u32; 8], data: &[u8]) {
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let mut w = [0u32; 68];
         initial(block, &mut w);
         for i in 16..68 {
@@ -196,12 +196,12 @@ fn sm3_rounds(state: &mut [u32; 8], word: impl Fn(usize) -> u32) {
 pub(super) unsafe fn sm3_wide(state: &mut [u32; 8], data: &[u8]) {
     let index = _mm512_setr_epi32(0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960);
     let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203));
-    let mut groups = data.chunks_exact(1024);
+    let (groups, rest) = data.as_chunks::<1024>();
     let mut w = [_mm512_setzero_si512(); 68];
-    for group in &mut groups {
-        for i in 0..16 {
+    for group in groups {
+        for (i, slot) in w[..16].iter_mut().enumerate() {
             let v = _mm512_i32gather_epi32(index, group.as_ptr().add(i * 4).cast(), 1);
-            w[i] = _mm512_shuffle_epi8(v, flip);
+            *slot = _mm512_shuffle_epi8(v, flip);
         }
         for i in 16..68 {
             let t = _mm512_ternarylogic_epi32(w[i - 16], w[i - 9], _mm512_rol_epi32(w[i - 3], 15), 0x96);
@@ -210,60 +210,90 @@ pub(super) unsafe fn sm3_wide(state: &mut [u32; 8], data: &[u8]) {
         }
         for lane in 0..16 { sm3_rounds(state, |i| *w.as_ptr().cast::<u32>().add(i * 16 + lane)); }
     }
-    sm3(state, groups.remainder());
+    sm3(state, rest);
 }
 
-// Prepare eight independent message schedules at once. The chaining values still run in order.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-pub(super) unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
-    let index = _mm512_setr_epi64(0, 128, 256, 384, 512, 640, 768, 896);
+// Transpose eight 128-byte blocks into the first sixteen schedule vectors.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw")]
+unsafe fn seed(group: &[u8; 1024], w: &mut [__m512i; 80]) {
     let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x08090a0b0c0d0e0f, 0x0001020304050607));
-    let mut groups = data.chunks_exact(1024);
-    let mut w = [_mm512_setzero_si512(); 80];
-    let mut hash = state.map(|x| _mm_cvtsi64_si128(x as i64));
-    for group in &mut groups {
-        for i in 0..16 {
-            let v = _mm512_i64gather_epi64(index, group.as_ptr().add(i * 8).cast(), 1);
-            w[i] = _mm512_shuffle_epi8(v, flip);
+    for half in 0..2 {
+        let load = |row: usize| _mm512_shuffle_epi8(_mm512_loadu_si512(group.as_ptr().add(row * 128 + half * 64).cast()), flip);
+        let pair = |i| {
+            let (a, b) = (load(i), load(i + 1));
+            (_mm512_unpacklo_epi64(a, b), _mm512_unpackhi_epi64(a, b))
+        };
+        let ((a, b), (c, d), (e, f), (g, h)) = (pair(0), pair(2), pair(4), pair(6));
+        macro_rules! columns {
+            ($col:expr, $x:expr, $y:expr, $z:expr, $t:expr, $sh:expr) => {{
+                let p = _mm512_shuffle_i64x2($x, $y, $sh);
+                let q = _mm512_shuffle_i64x2($z, $t, $sh);
+                w[half * 8 + $col] = _mm512_shuffle_i64x2(p, q, 0x88);
+                w[half * 8 + $col + 4] = _mm512_shuffle_i64x2(p, q, 0xdd);
+            }}
         }
-        for i in (16..80).step_by(4) {
-            macro_rules! schedule {
-                ($($j:expr),*) => { $({
-                    let i = i + $j;
-                    let (x, y) = (w[i - 15], w[i - 2]);
-                    let s0 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(x, 1), _mm512_ror_epi64(x, 8), _mm512_srli_epi64(x, 7), 0x96);
-                    let s1 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(y, 19), _mm512_ror_epi64(y, 61), _mm512_srli_epi64(y, 6), 0x96);
-                    w[i] = _mm512_add_epi64(_mm512_add_epi64(w[i - 16], w[i - 7]), _mm512_add_epi64(s0, s1));
-                    w[i - 16] = _mm512_add_epi64(w[i - 16], _mm512_set1_epi64(K[i - 16] as i64));
-                })* };
-            }
-            schedule!(0, 1, 2, 3);
+        columns!(0, a, c, e, g, 0x88);
+        columns!(1, b, d, f, h, 0x88);
+        columns!(2, a, c, e, g, 0xdd);
+        columns!(3, b, d, f, h, 0xdd);
+    }
+}
+
+// One vector of the next group's schedule per eight scalar rounds of this one.
+#[target_feature(enable = "bmi1,bmi2,avx512f,avx512bw")]
+pub(super) unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
+    let (groups, rest) = data.as_chunks::<1024>();
+    let (mut packed, mut next) = (&mut [_mm512_setzero_si512(); 80], &mut [_mm512_setzero_si512(); 80]);
+    let advance = |w: &mut [__m512i; 80], i: usize| {
+        if i < 64 {
+            let (x, y) = (w[i + 1], w[i + 14]);
+            let s0 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(x, 1), _mm512_ror_epi64(x, 8), _mm512_srli_epi64(x, 7), 0x96);
+            let s1 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(y, 19), _mm512_ror_epi64(y, 61), _mm512_srli_epi64(y, 6), 0x96);
+            w[i + 16] = _mm512_add_epi64(_mm512_add_epi64(w[i], w[i + 9]), _mm512_add_epi64(s0, s1));
         }
-        for i in 64..80 { w[i] = _mm512_add_epi64(w[i], _mm512_set1_epi64(K[i] as i64)); }
+        w[i] = _mm512_add_epi64(w[i], _mm512_set1_epi64(K[i] as i64));
+    };
+    let mut digest = *state;
+    let mut groups = groups.iter();
+    seed(groups.next().unwrap(), packed);
+    for i in 0..80 { advance(packed, i); }
+    loop {
+        let group = groups.next();
+        if let Some(group) = group { seed(group, next); }
         for lane in 0..8 {
-            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = hash;
-            for words in w.chunks_exact(8) {
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = digest;
+            // Reuse a ^ b as b ^ c for the next majority function.
+            let mut bc = b ^ c;
+            for (i, words) in packed.as_chunks::<8>().0.iter().enumerate() {
+                advance(next, lane * 10 + i);
+                let p = words.as_ptr().cast::<u64>().add(lane);
                 macro_rules! rounds {
                     ($($i:expr),*) => { $({
-                        let k = _mm_loadl_epi64(words.as_ptr().cast::<u64>().add($i * 8 + lane).cast());
-                        let s0 = _mm_ternarylogic_epi64(_mm_ror_epi64(a, 28), _mm_ror_epi64(a, 34), _mm_ror_epi64(a, 39), 0x96);
-                        let s1 = _mm_ternarylogic_epi64(_mm_ror_epi64(e, 14), _mm_ror_epi64(e, 18), _mm_ror_epi64(e, 41), 0x96);
-                        let ch = _mm_ternarylogic_epi64(e, f, g, 0xca);
-                        let maj = _mm_ternarylogic_epi64(a, b, c, 0xe8);
-                        let t1 = _mm_add_epi64(_mm_add_epi64(_mm_add_epi64(h, k), ch), s1);
-                        let t2 = _mm_add_epi64(s0, maj);
-                        (a, b, c, d, e, f, g, h) = (_mm_add_epi64(t1, t2), a, b, c, _mm_add_epi64(d, t1), e, f, g);
+                        let ab: u64;
+                        core::arch::asm!(
+                            "add {h}, [{p} + {off}]", "andn {y}, {e}, {g}", "mov {x}, {f}", "and {x}, {e}",
+                            "add {h}, {y}", "add {h}, {x}",
+                            "rorx {x}, {e}, 14", "rorx {y}, {e}, 18", "xor {x}, {y}", "rorx {y}, {e}, 41", "xor {x}, {y}",
+                            "add {h}, {x}",
+                            "rorx {x}, {a}, 28", "rorx {y}, {a}, 34", "xor {x}, {y}", "rorx {y}, {a}, 39", "xor {x}, {y}",
+                            "mov {y}, {a}", "xor {y}, {b}", "and {bc}, {y}", "xor {bc}, {b}",
+                            "add {bc}, {x}", "add {d}, {h}", "add {h}, {bc}",
+                            a = in(reg) a, b = in(reg) b, d = inout(reg) d,
+                            e = in(reg) e, f = in(reg) f, g = in(reg) g, h = inout(reg) h,
+                            bc = inout(reg) bc => _, x = out(reg) _, y = out(reg) ab, p = in(reg) p, off = const $i * 64,
+                            options(nostack, readonly, pure));
+                        (a, b, c, d, e, f, g, h, bc) = (h, a, b, c, d, e, f, g, ab);
                     })* };
                 }
                 rounds!(0, 1, 2, 3, 4, 5, 6, 7);
             }
-            let v = [a, b, c, d, e, f, g, h];
-            macro_rules! add {
-                ($($i:expr),*) => { $(hash[$i] = _mm_add_epi64(hash[$i], v[$i]);)* }
-            }
-            add!(0, 1, 2, 3, 4, 5, 6, 7);
+            digest = [a.wrapping_add(digest[0]), b.wrapping_add(digest[1]), c.wrapping_add(digest[2]), d.wrapping_add(digest[3]),
+                      e.wrapping_add(digest[4]), f.wrapping_add(digest[5]), g.wrapping_add(digest[6]), h.wrapping_add(digest[7])];
         }
+        if group.is_none() { break; }
+        core::mem::swap(&mut packed, &mut next);
     }
-    for i in 0..8 { state[i] = _mm_cvtsi128_si64(hash[i]) as u64; }
-    sha512(state, groups.remainder());
+    *state = digest;
+    sha512(state, rest);
 }

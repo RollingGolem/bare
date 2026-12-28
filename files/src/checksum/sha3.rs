@@ -17,7 +17,7 @@ const ROT: [u32; 25] = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 
 
 pub(super) fn blocks(a: &mut [u64; 25], data: &[u8], size: usize) {
     for block in data.chunks_exact(size) {
-        for (x, word) in a.iter_mut().zip(block.chunks_exact(8)) { *x ^= u64::from_le_bytes(word.try_into().unwrap()); }
+        for (x, word) in a.iter_mut().zip(block.as_chunks::<8>().0) { *x ^= u64::from_le_bytes(*word); }
         for &rc in &RC {
             let parity = |x: usize| a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
             let c = [parity(0), parity(1), parity(2), parity(3), parity(4)];
@@ -47,7 +47,7 @@ pub(super) unsafe fn wide(state: &mut [u64; 25], data: &[u8], size: usize) {
     let mut a = [_mm_setzero_si128(); 25];
     for i in 0..25 { a[i] = _mm_cvtsi64_si128(state[i] as i64); }
     for block in data.chunks_exact(size) {
-        for (x, word) in a.iter_mut().zip(block.chunks_exact(8)) { *x = _mm_xor_si128(*x, _mm_loadl_epi64(word.as_ptr().cast())); }
+        for (x, word) in a.iter_mut().zip(block.as_chunks::<8>().0) { *x = _mm_xor_si128(*x, _mm_loadl_epi64(word.as_ptr().cast())); }
         for &rc in &RC {
             macro_rules! parity {
                 ($x:expr) => {

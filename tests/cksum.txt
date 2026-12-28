@@ -20,3 +20,6 @@ cksum --raw --base64 bin
 cksum --algorithm=sha
 printf 'MD5-0200 (empty) = d41d8cd98f00b204e9800998ecf8427e\n' | cksum -cw
 cksum t missing >/dev/full
+cksum --debug t long
+GLIBC_TUNABLES=glibc.cpu.hwcaps=-VPCLMULQDQ,-PCLMULQDQ cksum --debug t long
+cksum --debug -a crc32b -z t bin 2>&1

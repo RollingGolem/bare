@@ -2,7 +2,7 @@
 use super::sha::IV512;
 use core::arch::x86_64::*;
 
-const SIGMA: [[usize; 16]; 10] = [
+const SIGMA: [[u8; 16]; 10] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
     [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
@@ -16,9 +16,9 @@ const SIGMA: [[usize; 16]; 10] = [
 ];
 
 pub(super) fn blocks(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) {
-    for block in data.chunks_exact(128) {
+    for block in data.as_chunks::<128>().0 {
         if !end { offset += 128; }
-        let m = unsafe { block.as_ptr().cast::<[u64; 16]>().read_unaligned() };
+        let m = block.as_chunks::<8>().0;
         let mut v = [0; 16];
         v[..8].copy_from_slice(h);
         v[8..].copy_from_slice(&IV512);
@@ -29,11 +29,11 @@ pub(super) fn blocks(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) 
             for j in 0..8 {
                 let (x, y) = (j % 4, j / 4);
                 let (a, b, c, d) = (x, 4 + (x + y) % 4, 8 + (x + 2 * y) % 4, 12 + (x + 3 * y) % 4);
-                v[a] = v[a].wrapping_add(v[b]).wrapping_add(m[s[2 * j]]);
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(u64::from_le_bytes(m[s[2 * j] as usize]));
                 v[d] = (v[d] ^ v[a]).rotate_right(32);
                 v[c] = v[c].wrapping_add(v[d]);
                 v[b] = (v[b] ^ v[c]).rotate_right(24);
-                v[a] = v[a].wrapping_add(v[b]).wrapping_add(m[s[2 * j + 1]]);
+                v[a] = v[a].wrapping_add(v[b]).wrapping_add(u64::from_le_bytes(m[s[2 * j + 1] as usize]));
                 v[d] = (v[d] ^ v[a]).rotate_right(16);
                 v[c] = v[c].wrapping_add(v[d]);
                 v[b] = (v[b] ^ v[c]).rotate_right(63);
@@ -51,7 +51,7 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
         let mut i = 0;
         while i < 12 {
             let mut j = 0;
-            while j < 16 { table[i][j] = SIGMA[i % 10][(if j % 8 < 4 { j % 8 } else { 4 + (j + 3) % 4 }) * 2 + j / 8] as u8; j += 1; }
+            while j < 16 { table[i][j] = SIGMA[i % 10][(if j % 8 < 4 { j % 8 } else { 4 + (j + 3) % 4 }) * 2 + j / 8]; j += 1; }
             i += 1;
         }
         table
@@ -60,7 +60,7 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
     let mut high = _mm256_loadu_si256(h.as_ptr().add(4).cast());
     let iv0 = _mm256_loadu_si256(IV512.as_ptr().cast());
     let iv1 = _mm256_loadu_si256(IV512.as_ptr().add(4).cast());
-    for block in data.chunks_exact(128) {
+    for block in data.as_chunks::<128>().0 {
         if !end { offset += 128; }
         let (mut a, mut b, mut c) = (low, high, iv0);
         let mut d = _mm256_xor_si256(iv1, _mm256_set_epi64x(0, -(end as i64), 0, offset as i64));

@@ -11,7 +11,7 @@ const T: [u32; 64] = [
 ];
 
 pub(super) fn blocks(state: &mut [u32; 8], data: &[u8]) {
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let [mut a, mut b, mut c, mut d, ..] = *state;
         macro_rules! round {
             ($($i:expr),*) => { $({
@@ -58,6 +58,6 @@ pub(super) fn finish(state: &mut [u32; 8], tail: &mut [u8], len: u64) -> [u8; 16
     tail[end - 8..end].copy_from_slice(&len.wrapping_mul(8).to_le_bytes());
     blocks(state, &tail[..end]);
     let mut bytes = [0; 16];
-    for (p, v) in bytes.chunks_exact_mut(4).zip(state) { p.copy_from_slice(&v.to_le_bytes()); }
+    for (p, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(state) { *p = v.to_le_bytes(); }
     bytes
 }

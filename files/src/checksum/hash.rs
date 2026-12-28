@@ -5,28 +5,23 @@ const SIZE: usize = 128 << 10;
 pub(super) struct Input {
     buf: Vec<u8>,
     sha: bool,
-    pclmul: bool,
-    wide_crc: bool,
-    wide_blake: bool,
-    wide_sha: bool,
+    pub crc: crc::Mode,
+    avx512vl: bool,
+    wide_bmi: bool,
 }
 pub(super) struct Value { pub bytes: [u8; 64], pub len: u64 }
 
 impl Input {
-    pub fn new() -> Self {
+    pub fn new(debug: bool, kind: Kind) -> Self {
         let (one, seven) = (__cpuid(1).ecx, __cpuid_count(7, 0));
         let pclmul = one & (1 << 1) != 0 && one & (1 << 9) != 0;
         Self {
             buf: Vec::with_capacity(SIZE + 256),
             sha: seven.ebx & (1 << 29) != 0 && one & (1 << 9) != 0 && one & (1 << 19) != 0,
-            pclmul,
-            wide_crc: pclmul && rt::has(2) && seven.ecx & (1 << 10) != 0,
-            wide_sha: rt::has(2) && seven.ebx & 0x108 == 0x108,
-            wide_blake: rt::has(2) && seven.ebx & (1 << 31) != 0,
+            crc: crc::Mode::new(pclmul, seven.ecx & (1 << 10) != 0, debug, kind == Crc32b),
+            wide_bmi: rt::has(2) && seven.ebx & (1 << 3) != 0 && seven.ebx & (1 << 8) != 0,
+            avx512vl: rt::has(2) && seven.ebx & (1 << 31) != 0,
         }
-    }
-    pub fn crc_mode(&self, kind: Kind) -> Option<&'static [u8]> {
-        if kind == Crc && self.wide_crc { Some(b"avx512") } else if self.pclmul { Some(b"pclmul") } else { None }
     }
     pub fn hash(&mut self, fd: i32, d: Digest) -> Result<Value, i32> {
         let k = d.kind;
@@ -82,19 +77,20 @@ impl Input {
                 Sha1 => sha::sha1(&mut h, data),
                 Sha224 | Sha256 if self.sha => unsafe { sha::sha256_ni(&mut h, data) },
                 Sha224 | Sha256 => sha::sha256(&mut h, data),
-                Sha384 | Sha512 if self.wide_blake && full >= 1024 => unsafe { sha::sha512_wide(&mut wide, data) },
+                Sha384 | Sha512 if self.wide_bmi && full >= 1024 => unsafe { sha::sha512_wide(&mut wide, data) },
                 Sha384 | Sha512 => sha::sha512(&mut wide, data),
-                Sha3 if self.wide_blake => unsafe { sha3::wide(&mut sponge, data, block) },
+                Sha3 if self.avx512vl => unsafe { sha3::wide(&mut sponge, data, block) },
                 Sha3 => sha3::blocks(&mut sponge, data, block),
-                Sm3 if self.wide_sha && full >= 1024 => unsafe { sha::sm3_wide(&mut h, data) },
+                Sm3 if self.wide_bmi && full >= 1024 => unsafe { sha::sm3_wide(&mut h, data) },
                 Sm3 => sha::sm3(&mut h, data),
                 Blake => {
                     let offset = if end { len } else { len - buf.len() as u64 };
-                    if self.wide_blake { unsafe { blake::simd(&mut wide, data, offset, end) } }
+                    if self.avx512vl { unsafe { blake::simd(&mut wide, data, offset, end) } }
                     else { blake::blocks(&mut wide, data, offset, end); }
                 }
-                Crc | Crc32b => sum = crc::update(sum, data, k == Crc32b, self.pclmul, self.wide_crc),
-                Sysv => sum = sum.wrapping_add(crc::sysv(data)),
+                Crc => sum = self.crc.update::<false>(sum, data),
+                Crc32b => sum = self.crc.update::<true>(sum, data),
+                Sysv => sum = sum.wrapping_add(if rt::has(2) { unsafe { crc::sysv_wide(data) } } else { crc::sysv(data) }),
                 Bsd => sum = crc::bsd(sum as u16, data) as u32,
                 Sha2 => unreachable!(),
             }
@@ -117,11 +113,11 @@ impl Input {
             }
             Sha384 | Sha512 | Sha3 | Blake => {
                 if k == Sha3 { wide.copy_from_slice(&sponge[..8]); }
-                for (x, y) in bytes.chunks_exact_mut(8).zip(wide) {
-                    x.copy_from_slice(&if matches!(k, Blake | Sha3) { y.to_le_bytes() } else { y.to_be_bytes() });
+                for (x, y) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(wide) {
+                    *x = if matches!(k, Blake | Sha3) { y.to_le_bytes() } else { y.to_be_bytes() };
                 }
             }
-            _ => for (x, y) in bytes.chunks_exact_mut(4).zip(h) { x.copy_from_slice(&y.to_be_bytes()); },
+            _ => for (x, y) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(h) { *x = y.to_be_bytes(); },
         }
         Ok(Value { bytes, len })
     }
