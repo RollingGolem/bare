@@ -9,8 +9,9 @@ pub fn same(stats: &Stats) -> bool {
 }
 
 pub fn strip(v: &mut Bytes) {
-    let Some(mut j) = rt::memchr(v, b'\r') else { return; };
-    for i in j..v.len() {
+    let Some(start) = rt::memchr(v, b'\r') else { return; };
+    let mut j = start;
+    for i in start..v.len() {
         if v[i] != b'\r' || v.get(i + 1) != Some(&b'\n') { v[j] = v[i]; j += 1; }
     }
     v.truncate(j);
@@ -46,9 +47,61 @@ pub fn rewind(s: &[u8], n: usize) -> usize {
     i + 1
 }
 
+// Brief comparisons can stop at the first pair of unequal normalized lines.
+struct Reader<'a> { file: &'a Input, data: Bytes, at: usize, eof: bool }
+impl Reader<'_> {
+    fn line(&mut self, strip: bool) -> Result<&[u8], i32> {
+        let mut check = self.at;
+        loop {
+            if let Some(n) = rt::memchr(&self.data[check..], b'\n') {
+                let lo = self.at;
+                self.at = check + n + 1;
+                let s = &mut self.data[lo..self.at];
+                if strip && s.ends_with(b"\r\n") {
+                    s[s.len() - 2] = b'\n';
+                    return Ok(&s[..s.len() - 1]);
+                }
+                return Ok(s);
+            }
+            if self.eof {
+                let lo = self.at;
+                self.at = self.data.len();
+                return Ok(&self.data[lo..]);
+            }
+            self.data.drain(..self.at);
+            self.at = 0;
+            check = self.data.len();
+            self.file.read(&mut self.data, BLOCK)?;
+            self.eof = self.data.len() < check + BLOCK;
+        }
+    }
+}
+
+// Read regular files backwards without disturbing their offsets. Keep the
+// first shared block containing enough whole lines for the last hunk.
+fn common_tail(files: &[Input; 2], sizes: [usize; 2], read: usize, keep: usize) -> usize {
+    let left = sizes[0].min(sizes[1]).saturating_sub(read);
+    if left < BLOCK * 2 || keep >= BLOCK { return 0; }
+    let mut buf = [0, 1].map(|_| vec![0u8; BLOCK + 1]);
+    let mut cut = 0;
+    for end in (BLOCK..=left).step_by(BLOCK) {
+        for k in 0..2 {
+            let n = BLOCK + usize::from(end == BLOCK);
+            let got = unsafe { rt::call(17, files[k].0 as usize, buf[k].as_mut_ptr() as usize, n, sizes[k] - end, 0, 0) };
+            if got != BLOCK as isize { return 0; }
+        }
+        if buf[0] != buf[1] { break; }
+        if rt::count(&buf[0], b'\n') > keep {
+            cut = end - rt::memrchr(&buf[0], b'\n').unwrap() - 1;
+        }
+    }
+    cut
+}
+
 impl Diff {
     pub fn report(&self, out: &mut Out, names: [&[u8]; 2], different: bool, binary: bool) -> i32 {
         if different || self.report {
+            if self.assist { out.put(b" "); }
             out.put(if different && binary && !self.brief { b"Binary files " } else { b"Files " });
             for (i, name) in names.iter().enumerate() {
                 if i == 1 { out.put(b" and "); }
@@ -59,20 +112,24 @@ impl Diff {
         different as i32
     }
 
-    pub fn regular(&mut self, names: [&[u8]; 2], st: Stats, nested: bool, out: &mut Out) -> i32 {
-        let identical = same(&st);
+    pub fn regular(&mut self, names: [&[u8]; 2], st: Stats, depth: usize, out: &mut Out) -> i32 {
+        let start = names.map(|name| if name == b"-" { unsafe { sys::lseek(0, 0, 1) }.max(0) as usize } else { 0 });
+        let identical = same(&st) && start[0] == start[1];
         if identical && !self.full() { return self.report(out, names, false, false); }
         let mut files = [Input(-1), Input(-1)];
         let mut sizes = [0; 2];
         for k in 0..2 {
             if let Some(info) = st[k] {
-                if info.mode & S_IFMT == S_IFREG { sizes[k] = info.size.max(0) as usize; }
-                if k == 1 && identical { continue; }
-                files[k] = match Input::open(names[k]) { Ok(f) => f, Err(e) => return error(names[k], e) };
+                if info.mode & S_IFMT == S_IFREG { sizes[k] = (info.size.max(0) as usize).saturating_sub(start[k]); }
+                if k == 1 && identical {
+                    if names[k] == b"-" { files[0] = Input(0); }
+                    continue;
+                }
+                files[k] = match Input::open(&self.path(k, names[k], depth)) { Ok(f) => f, Err(e) => return error(names[k], e) };
             }
         }
         let exact = self.brief && self.exact();
-        if exact && sizes[0] != sizes[1] && !names.contains(&&b"-"[..]) && st.iter().all(|s| s.is_none_or(|s| s.mode & S_IFMT == S_IFREG)) {
+        if exact && sizes[0] != sizes[1] && st.iter().all(|s| s.is_none_or(|s| s.mode & S_IFMT == S_IFREG)) {
             return self.report(out, names, true, false);
         }
         let ed = matches!(self.style, Ed | Forward);
@@ -121,12 +178,25 @@ impl Diff {
                 for v in &mut data { v.drain(..cut); }
             }
         }
+        if self.brief && !stream && !ed && !self.blank && self.ignore.is_none() && !self.rules.check_tail() {
+            let [mut a, mut b] = [0, 1].map(|k| Reader { file: &files[k], data: core::mem::take(&mut data[k]), at: 0, eof: eof[k] });
+            loop {
+                let a = match a.line(self.strip) { Ok(s) => s, Err(e) => return error(names[0], e) };
+                let b = match b.line(self.strip) { Ok(s) => s, Err(e) => return error(names[1], e) };
+                let diff = a.is_empty() != b.is_empty() || !self.rules.equal(a, b);
+                if diff || a.is_empty() { return self.report(out, names, diff, false); }
+            }
+        }
+        let tail = if stream || ed || all || self.strip || eof[0] || eof[1] { 0 }
+            else { common_tail(&files, sizes, dropped + data[0].len(), keep) };
         let mut trouble = false;
         for k in 0..2 {
             if identical && k == 1 { break; }
             let v = &mut data[k];
             if !eof[k] {
-                if let Err(e) = rest(&files[k], v, sizes[k].saturating_sub(dropped)) { return error(names[k], e); }
+                let size = sizes[k].saturating_sub(dropped);
+                let result = if tail == 0 { rest(&files[k], v, size) } else { files[k].read(v, size - tail - v.len()) };
+                if let Err(e) = result { return error(names[k], e); }
             }
             if self.strip { strip(v); }
             if ed && !v.is_empty() && !v.ends_with(b"\n") {
@@ -148,11 +218,11 @@ impl Diff {
             }
         }
         let different = changes.iter().any(|e| !e.ignore);
-        if self.brief { return self.report(out, names, different, false); }
-        if different || self.full() {
-            if nested {
+        if self.brief && different { self.report(out, names, true, false); }
+        else if different || self.full() {
+            if depth != 0 {
                 out.put(b"diff"); out.put(&self.switches);
-                for k in 0..2 { out.put(b" "); out.put(&header(self.labels.get(k).copied().unwrap_or(names[k]))); }
+                for (k, name) in names.into_iter().enumerate() { out.put(b" "); out.put(&header(self.labels.get(k).copied().unwrap_or(name))); }
                 out.put(b"\n");
             }
             self.render(out, names, &st, f, &changes);

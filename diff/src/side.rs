@@ -9,7 +9,8 @@ impl Diff {
         }
         let m = if common && self.left { 0 } else { m };
         let step = if self.expand { 1 } else { self.rules.tab };
-        let right = if self.width <= step { self.width } else { ((self.width + 3 + step) / (2 * step) * step).min(self.width) };
+        let right = (self.width + 3 + step) / (2 * step) * step;
+        let right = if right <= 3 || self.width <= step { self.width } else { right.min(self.width) };
         let half = right.saturating_sub(3).min(self.width - right);
         let mid = (right + half - 1) / 2;
         for i in 0..n.max(m) {
@@ -47,12 +48,24 @@ impl Diff {
     fn column(&self, o: &mut Out, s: &[u8], start: usize, width: usize) -> usize {
         let (mut i, mut col, mut printed) = (0, 0usize, 0);
         while i < s.len() {
-            let (c, n) = locale::decode(s, i, locale::cur(0).utf8);
+            let n = engine::printable(&s[i..]);
+            if n != 0 {
+                let take = n.min(width.saturating_sub(col));
+                if take != 0 { o.put(&s[i..i + take]); printed = col + take; }
+                col = col.saturating_add(n);
+                i += n;
+                continue;
+            }
+            let (c, n) = engine::decode(s, i, locale::cur(0).utf8);
             match c {
                 9 => {
-                    col += self.rules.tab - col % self.rules.tab;
-                    if self.expand { o.spaces(col.min(width).saturating_sub(printed)); printed = col.min(width); }
-                    else if col <= width { o.put(b"\t"); printed = col; }
+                    let next = col.saturating_add(self.rules.tab - col % self.rules.tab);
+                    if self.expand && col <= width {
+                        col = next.min(width); o.spaces(col - printed); printed = col;
+                    } else {
+                        col = next;
+                        if col < width { o.put(b"\t"); printed = col; }
+                    }
                 }
                 13 => { o.put(b"\r"); self.pad(o, 0, start); col = 0; printed = 0; }
                 8 => if col > 0 {
@@ -60,7 +73,7 @@ impl Diff {
                     if col < printed { o.put(b"\x08"); printed -= 1; }
                 },
                 _ => {
-                    if c >= 32 && c != 127 { col += engine::width(c); }
+                    if c >= 32 && c != 127 { col = col.saturating_add(engine::width(c)); }
                     if col <= width { o.put(&s[i..i + n]); printed = col; }
                 }
             }

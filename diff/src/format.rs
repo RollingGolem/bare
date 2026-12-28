@@ -119,6 +119,7 @@ fn conversion(s: &[u8], o: Option<&mut Out>, get: impl FnOnce(u8) -> Option<usiz
     let prec = if s.get(i) == Some(&b'.') { i += 1; zero = false; decimal(s, &mut i) } else { 1 };
     let base = match *s.get(i)? { b'd' => 10, b'o' => 8, b'x' | b'X' => 16, _ => return None };
     let mut v = get(*s.get(i + 1)?)?;
+    if width.max(prec) > i32::MAX as usize { return Some(i + 2); }
     if let Some(o) = o {
         let alphabet = if s[i] == b'X' { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
         let mut digits = [0; 24];

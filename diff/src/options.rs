@@ -84,9 +84,10 @@ const NEW_LINE: u32 = 280;
 const SAME_LINE: u32 = 281;
 const ALL_LINE: u32 = 282;
 const PROGRAM: u32 = 283;
+const TTY: u32 = 284;
 
 const LONG: &[Long] = &[
-    Long("-no-directory", NODIR, 0), Long("binary", BINARY, 0), Long("brief", b'q' as u32, 0),
+    Long("binary", BINARY, 0), Long("brief", b'q' as u32, 0),
     Long("changed-group-format", BOTH, 1), Long("color", COLOR, 2), Long("context", b'c' as u32, 2),
     Long("ed", b'e' as u32, 0), Long("exclude", b'x' as u32, 1), Long("exclude-from", b'X' as u32, 1),
     Long("expand-tabs", b't' as u32, 0), Long("forward-ed", b'f' as u32, 0), Long("from-file", FROM, 1),
@@ -110,6 +111,7 @@ const LONG: &[Long] = &[
     Long("unchanged-group-format", SAME, 1), Long("unchanged-line-format", SAME_LINE, 1),
     Long("unidirectional-new-file", b'P' as u32, 0), Long("unified", b'u' as u32, 2),
     Long("version", b'v' as u32, 0), Long("width", b'W' as u32, 1),
+    Long("-no-directory", NODIR, 0), Long("-presume-output-tty", TTY, 0),
 ];
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -124,7 +126,8 @@ pub struct Diff {
     pub left: bool, pub skip: bool, pub assist: bool, pub initial: bool, pub expand: bool, pub suppress: bool,
     pub labels: Vec<Arg>, pub color: [Bytes; 5], pub group: [Option<Bytes>; 4], pub line: [Option<Arg>; 3],
     pub recursive: bool, pub nofollow: bool, pub nodir: bool, pub new: [bool; 2], pub nocase: bool,
-    pub exclude: Vec<Pat>, pub start: Option<Arg>, pub switches: Bytes, pub inhibit: bool,
+    pub exclude: Vec<Pat>, pub start: Option<Arg>, pub switches: Bytes,
+    pub roots: Option<[Bytes; 2]>, pub used_stdin: bool,
 }
 impl Diff {
     pub fn full(&self) -> bool { !self.brief && (self.style == Format || self.style == Side && (!self.skip || self.assist)) }
@@ -139,10 +142,10 @@ fn number(s: &[u8], name: &[u8], allow_zero: bool) -> usize {
     let mut n = 0usize;
     for &b in digits {
         if !b.is_ascii_digit() { invalid(); }
-        n = (n * 10 + (b - b'0') as usize).min(usize::MAX / 16);
+        n = n.saturating_mul(10).saturating_add((b - b'0') as usize);
     }
-    if n == 0 && !allow_zero || n != 0 && v.starts_with(b"-") { invalid(); }
-    n
+    if n == 0 && !allow_zero || n != 0 && v.starts_with(b"-") || name == b"tabsize" && n > i64::MAX as usize - 3 { invalid(); }
+    n.min(usize::MAX / 16)
 }
 fn set<T: AsRef<[u8]>>(slot: &mut Option<T>, name: &[u8], val: T) {
     if slot.as_ref().is_some_and(|prev| prev.as_ref() != val.as_ref()) {
@@ -159,12 +162,50 @@ fn regex(p: &[Arg]) -> Option<Box<Regex>> {
     }
 }
 
+// fnmatch folds literal letters, but not [:upper:] and [:lower:]. In
+// the C locale character classes also exclude bytes above ASCII.
+fn exclude(mut p: &[u8], nocase: bool) -> Pat {
+    let utf8 = locale::cur(0).utf8;
+    if utf8 && !nocase || sys::find(p, b"[:").is_none() { return Pat::name(p, nocase); }
+    let mut expanded = vec![];
+    let mut sensitive = false;
+    while let Some(i) = sys::find(p, b"[:") {
+        let Some(j) = sys::find(&p[i + 2..], b":]") else { break; };
+        expanded.extend(&p[..i]);
+        let end = i + j + 4;
+        let class = locale::class(&p[i + 2..end - 2]);
+        sensitive |= matches!(class, Some(locale::UPPER | locale::LOWER));
+        if let Some(k) = class.filter(|_| !utf8) {
+            for c in 1..128u8 {
+                if !locale::is(k, c as u32) { continue; }
+                if b"[]\\-!^".contains(&c) { expanded.push(b'\\'); }
+                expanded.push(c);
+            }
+        } else { expanded.extend(&p[i..end]); }
+        p = &p[end..];
+    }
+    expanded.extend(p);
+    let mut pat = Pat::name(&expanded, nocase && !sensitive);
+    if nocase && sensitive {
+        for t in &mut pat.toks {
+            let bare::pattern::Tok::Ch(c) = *t else { continue; };
+            let (lo, hi) = (locale::lower(c), locale::upper(c));
+            if lo == hi || !utf8 && c >= 128 { continue; }
+            let mut set = vec![b'['];
+            for x in [lo, hi] { locale::push_utf8(&mut set, x); }
+            set.push(b']');
+            *t = Pat::name(&set, false).toks.pop().unwrap();
+        }
+    }
+    pat
+}
+
 pub fn diff(args: &[Arg]) -> i32 {
     let mut d = Diff { width: 130, rules: Rules { tab: 8, ..Rules::default() }, ..Diff::default() };
     let mut opt = Options::new(args, b"CDFILSUWXx", b"", LONG, usage);
     let (mut from, mut to, mut explicit) = (None, None, None);
     let (mut hd, mut ignore, mut files) = (vec![], vec![], vec![]);
-    let (mut color, mut palette, mut cfunc) = (Some(false), &b""[..], false);
+    let (mut color, mut palette, mut cfunc, mut tty) = (Some(false), &b""[..], false, false);
     let (mut digits, mut digit, mut plain_context, mut counted) = (None, false, false, false);
     while let Some((c, a)) = opt.next() {
         let choose = |style| {
@@ -182,7 +223,7 @@ pub fn diff(args: &[Arg]) -> i32 {
             ASSIST => { explicit = choose(Side); d.assist = true; }
             NODIR => d.nodir = true, NOFOLLOW => d.nofollow = true,
             CASE | NOCASE => d.nocase = c == NOCASE,
-            INHIBIT => d.inhibit = true, BINARY => (),
+            INHIBIT | BINARY => (), TTY => tty = true,
             STRIP => d.strip = true, BLANK => d.suppress = true,
             TAB => d.rules.tab = number(arg, b"tabsize", false),
             HORIZON => d.rules.horizon = number(arg, b"horizon length", true),
@@ -216,7 +257,7 @@ pub fn diff(args: &[Arg]) -> i32 {
                 b'L' => { if d.labels.len() == 2 { cli::die(2, &[b"too many file label options"]); } d.labels.push(arg); }
                 b't' => d.expand = true, b'T' => d.initial = true,
                 b'r' => d.recursive = true, b'N' => d.new = [true; 2], b'P' => d.new[0] = true,
-                b'x' => d.exclude.push(Pat::name(arg, d.nocase)), b'X' => files.push((arg, d.nocase)),
+                b'x' => d.exclude.push(exclude(arg, d.nocase)), b'X' => files.push((arg, d.nocase)),
                 b'S' => set(&mut d.start, b"-S", arg),
                 b'i' => d.rules.case = true, b'E' => d.rules.tabs = true, b'Z' => d.rules.trim = true,
                 b'b' => d.rules.spaces = true, b'w' => d.rules.all = true,
@@ -240,6 +281,7 @@ pub fn diff(args: &[Arg]) -> i32 {
     if from.is_some() && to.is_some() { cli::die(2, &[b"--from-file and --to-file both specified"]); }
     let names = opt.free;
     d.style = explicit.unwrap_or(if cfunc { Context } else { Normal });
+    d.rules.tabs &= !(d.rules.trim || d.rules.spaces || d.rules.all);
     if matches!(d.style, Unified | Context) {
         d.context = d.context.max(digits.unwrap_or(0));
         if (plain_context || explicit.is_none()) && (counted || digits.is_none()) { d.context = d.context.max(3); }
@@ -250,11 +292,11 @@ pub fn diff(args: &[Arg]) -> i32 {
     for (name, nocase) in files {
         let text = if name == b"-" { let mut v = vec![]; sys::read_all(0, &mut v).map(|()| v) } else { sys::read_file(name) };
         let v = match text { Ok(v) => v, Err(e) => cli::die(2, &[name, b": ", &sys::strerr(e)]) };
-        for p in v.split(|&b| b == b'\n').map(<[u8]>::trim_ascii_end).filter(|p| !p.is_empty()) {
-            d.exclude.push(Pat::name(p, nocase));
+        for p in v.split(|&b| b == b'\n').map(trim).filter(|p| !p.is_empty()) {
+            d.exclude.push(exclude(&p[..rt::memchr(p, 0).unwrap_or(p.len())], nocase));
         }
     }
-    if color.unwrap_or_else(|| unsafe { sys::isatty(1) != 0 } && rt::getenv(b"TERM") != Some(b"dumb")) { d.color = colors(palette); }
+    if color.unwrap_or_else(|| (tty || unsafe { sys::isatty(1) != 0 }) && rt::getenv(b"TERM") != Some(b"dumb")) { d.color = colors(palette); }
     if from.is_none() && to.is_none() { operands(args, &names, 2, 2); }
     // Recursive headers repeat the switches in command-line order.
     let mut free = names.iter().peekable();
@@ -266,6 +308,7 @@ pub fn diff(args: &[Arg]) -> i32 {
     let mut out = Out::default();
     let result = if let Some(f) = from.or(to) {
         let mut status = 0;
+        if names.len() > 1 { d.roots = Some(Default::default()); }
         for n in names { status = status.max(d.compare(if from.is_some() { [f, n] } else { [n, f] }, &mut out)); }
         status
     } else { d.compare([names[0], names[1]], &mut out) };
@@ -276,9 +319,10 @@ pub fn diff(args: &[Arg]) -> i32 {
 fn colors(palette: &[u8]) -> [Bytes; 5] {
     let mut codes = [b"31" as &[u8], b"32", b"36", b"1", b"0", b"\x1b[", b"m", b""].map(<[u8]>::to_vec);
     let mut s = palette;
-    while !s.is_empty() {
+    'palette: while !s.is_empty() {
         if s[0] == b':' { s = &s[1..]; continue; }
         let Some(&b'=') = s.get(2) else { break };
+        let entry = s;
         let Some(k) = [b"de", b"ad", b"ln", b"hd", b"rs", b"lc", b"rc", b"ec"].iter().position(|&key| key == &s[..2]) else {
             cli::say(&[b"unrecognized prefix: ", &s[..2]]); break;
         };
@@ -287,7 +331,12 @@ fn colors(palette: &[u8]) -> [Bytes; 5] {
         while let Some((&c, tail)) = s.split_first() {
             s = tail;
             if c == b':' { break; }
-            let byte = if c == b'\\' && !s.is_empty() {
+            if c == b'\\' && s.is_empty() || c == b'^' && !matches!(s.first(), Some(b'?'..=b'~')) {
+                cli::say(&[b"unrecognized prefix: ", &entry[..2]]);
+                s = entry;
+                break 'palette;
+            }
+            let byte = if c == b'\\' {
                 let x = s[0]; s = &s[1..];
                 match x {
                     b'a' => 7, b'b' => 8, b'e' => 27, b'f' => 12, b'n' => 10, b'r' => 13, b't' => 9, b'v' => 11, b'_' => 32, b'?' => 127,
@@ -301,8 +350,9 @@ fn colors(palette: &[u8]) -> [Bytes; 5] {
                     }
                     _ => x,
                 }
-            } else if c == b'^' && !s.is_empty() {
-                let x = s[0]; s = &s[1..]; if x == b'?' { 127 } else { x & 31 }
+            } else if c == b'^' {
+                let x = s[0];
+                if x == b'?' { 127 } else { s = &s[1..]; x & 31 }
             } else { c };
             codes[k].push(byte);
         }

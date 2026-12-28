@@ -79,9 +79,9 @@ impl Diff {
                 if self.style == Context && !locale::cur(2).utf8 && !locale::cur(2).iso {
                     bare::time::strftime(b"\t%a %b %e %T %Y", &t, false, &mut o.0);
                 } else {
-                let off = t.gmtoff.unsigned_abs() / 60;
-                o.put(format!("\t{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{ns:09} {}{:02}{:02}", t.year + 1900, t.mon + 1, t.mday,
-                    t.hour, t.min, t.sec, if t.gmtoff < 0 { '-' } else { '+' }, off / 60, off % 60).as_bytes());
+                    let off = t.gmtoff.unsigned_abs() / 60;
+                    o.put(format!("\t{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{ns:09} {}{:02}{:02}", t.year + 1900, t.mon + 1, t.mday,
+                        t.hour, t.min, t.sec, if t.gmtoff < 0 { '-' } else { '+' }, off / 60, off % 60).as_bytes());
                 }
             }
             o.put(&self.color[4]); o.put(b"\n");
@@ -95,7 +95,7 @@ impl Diff {
         } else { o.put(b"***************"); }
         if let Some(i) = heading {
             let s = f[0].body(i);
-            o.put(b" "); o.put(s[..s.len().min(40)].trim_ascii_end());
+            o.put(b" "); o.put(trim(&s[..s.len().min(40)]));
         }
         o.put(b"\n");
         if self.style == Unified {
@@ -143,7 +143,9 @@ impl Diff {
         let mut i = 0;
         let mut col = 0usize;
         while i < s.len() {
-            let (c, n) = locale::decode(s, i, locale::cur(0).utf8);
+            let n = engine::printable(&s[i..]);
+            if n != 0 { o.put(&s[i..i + n]); col += n; i += n; continue; }
+            let (c, n) = engine::decode(s, i, locale::cur(0).utf8);
             match c {
                 9 => { let n = self.rules.tab - col % self.rules.tab; o.spaces(n); col += n; }
                 13 => { o.put(b"\r"); if i + 1 < s.len() { o.put(prefix); } col = 0; }

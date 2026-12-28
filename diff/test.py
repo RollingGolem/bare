@@ -26,9 +26,23 @@ with tempfile.TemporaryDirectory() as work:
     prefix = b'common\n' * 20000
     for f, middle in zip((a, b, c), (b'one', b'two', b'three')):
         f.write_bytes(prefix + middle + b'\n.\nend')
-    for cmd in ['diff -u a b', 'diff -C0 a b', 'diff -e a b', 'diff -D XYZ a b', 'diff --changed-group-format=%(n=1?%>:a) a b',
+    for cmd in ['diff -u a b', 'diff -C0 a b', 'diff -e a b', 'diff -qbe a b', 'diff -D XYZ a b', 'diff --changed-group-format=%(n=1?%>:a) a b',
                 'diff3 -m a b c', 'diff3 -A a b c', 'diff3 a b c', 'sdiff -sw25 a b']:
         check(cmd)
+    line = b'the same words\n'
+    tail = line * 40000
+    a.write_bytes(line + tail)
+    b.write_bytes(tail)
+    check('diff -U2 -p a b')
+    a.write_bytes('古\told\n'.encode() + tail)
+    b.write_bytes('é\tnew\n'.encode() + tail)
+    check('diff -ut a b')
+    a.write_bytes(b'a' * 131071 + b'\r\n')
+    b.write_bytes(b'A' * 131071 + b'\n')
+    check('diff -qis --strip-trailing-cr a b')
+    b.write_bytes(b'b\0\r\n')
+    c.write_bytes(b'b\0\n')
+    check('diff3 --strip-trailing-cr a b c')
     for d in ['x', 'y']:
         Path(d).mkdir()
         Path(d, 'link').symlink_to(d)
@@ -39,7 +53,7 @@ with tempfile.TemporaryDirectory() as work:
         for f in (a, b, c):
             f.write_bytes(b''.join(rng.choices([b'A\n', b'a\n', b'\t\n', b'\n', b'B\r\n', b'.\n'], k=rng.randrange(30))))
         check(rng.choice(['diff -U1 -B a b', 'diff -id a b', 'diff -n a b', 'diff -I ^A -w a b', 'sdiff -ltw32 a b', 'diff3 -mE a b c']))
-    for cmd in ['diff -X - -l a b', 'sdiff -o merged a b', 'diff3 --diff-program=unused a b c']:
+    for cmd in ['diff -X - -l a b', 'sdiff -o merged a b', 'sdiff --diff-program=unused a b', 'diff3 --diff-program=unused a b c']:
         argv = cmd.split()
         with a.open('rb') as inp:
             p = subprocess.run(argv, executable=ours / argv[0], stdin=inp, capture_output=True, timeout=5)

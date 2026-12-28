@@ -7,6 +7,7 @@ use bare::{cli::{self, Long, Options}, locale, prelude::*, quote::{quote, Style}
 
 mod cmp;
 mod engine;
+mod widths;
 mod options;
 mod compare;
 mod dirs;
@@ -39,6 +40,9 @@ fn bad(m: &[&[u8]]) -> ! { cli::say(m); usage() }
 fn quoted(s: &[u8], style: Style) -> Bytes { let mut q = vec![]; quote(s, style, &mut q); q }
 fn q(s: &[u8]) -> Bytes { quoted(s, Style::Locale) }
 fn shell(s: &[u8]) -> Bytes { quoted(s, Style::ShellEscape) }
+fn trim(s: &[u8]) -> &[u8] {
+    &s[..s.iter().rposition(|&c| !c.is_ascii_whitespace() && c != 11).map_or(0, |i| i + 1)]
+}
 fn operands(args: &[Arg], free: &[Arg], min: usize, max: usize) {
     if free.len() < min { bad(&[b"missing operand after ", &q(free.last().unwrap_or(args.last().unwrap()))]); }
     if free.len() > max { bad(&[b"extra operand ", &q(free[max])]); }

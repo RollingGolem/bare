@@ -84,6 +84,7 @@ pub fn main(args: &[Arg]) -> i32 {
     let mut original = None;
     let mut binary = [false; 3];
     let mut cut = 0;
+    let ed = !merge && mode != 0;
     for side in [other, 0] {
         let mut failure = false;
         for k in [side, pivot] {
@@ -102,35 +103,29 @@ pub fn main(args: &[Arg]) -> i32 {
                 failure = true;
             }
             binary[k] = !text && cut == 0 && rt::memchr(&bytes[k][..bytes[k].len().min(4096)], 0).is_some();
-            if strip {
-                if merge && k == 0 { original = Some(bytes[k].clone()); }
-                compare::strip(&mut bytes[k]);
-            }
         }
         if failure { cli::die(2, &[b"subsidiary program ", &q(b"diff"), b" failed (exit status 2)"]); }
         if (binary[side] || binary[pivot]) && bytes[side] != bytes[pivot] {
             cli::die(2, &[b"diff failed: Binary files ", &shell(names[side]), b" and ", &shell(names[pivot]), b" differ"]);
         }
+        if ed {
+            // An incomplete line can match only the other file's last line.
+            let tails = [side, pivot].map(|k| bytes[k].rsplit(|&c| c == b'\n').next().unwrap());
+            if tails[0] != tails[1] {
+                for tail in tails { if !tail.is_empty() { cli::say(&[b"No newline at end of file"]); } }
+            }
+        }
+    }
+    if strip {
+        if merge { original = Some(bytes[0].clone()); }
+        for v in &mut bytes { compare::strip(v); }
     }
     let (common, rest) = bytes[1].split_at(cut);
     let base = if merge { 0 } else { rt::count(common, b'\n') };
     let f = [&bytes[0][..], rest, &bytes[2][..]].map(|v| Lines::new(v, base));
     let files = f.each_ref();
-    let ed = !merge && mode != 0;
     let rules = Rules { tab: 8, horizon: HORIZON, ..Rules::default() };
-    let scripts = [0, other].map(|side| {
-        let pair = [files[side], files[pivot]];
-        let edits = engine::script(pair, rules);
-        if ed {
-            if let Some(last) = edits.last() {
-                for k in 0..2 {
-                    let n = pair[k].len();
-                    if last.hi[k] == n && last.len(k) > 0 && !pair[k].raw(n - 1).ends_with(b"\n") { cli::say(&[b"No newline at end of file"]); }
-                }
-            }
-        }
-        edits
-    });
+    let scripts = [0, other].map(|side| engine::script([files[side], files[pivot]], rules));
     if merge && names[0] == b"-" {
         original = Some(sys::read_file(b"-").unwrap_or_else(|e| cli::die(2, &[b"failed to reopen ", &q(b"-"), b" with mode ", &q(b"re"), b": ", &sys::strerr(e)])));
     }

@@ -1,10 +1,10 @@
 use super::*;
 
 const LONG: &[Long] = &[
-    Long("bytes", b'n' as u32, 1), Long("help", 256, 0), Long("ignore-initial", b'i' as u32, 1),
     Long("print-bytes", b'b' as u32, 0), Long("print-chars", b'c' as u32, 0),
-    Long("quiet", b's' as u32, 0), Long("silent", b's' as u32, 0),
-    Long("verbose", b'l' as u32, 0), Long("version", b'v' as u32, 0),
+    Long("ignore-initial", b'i' as u32, 1), Long("verbose", b'l' as u32, 0),
+    Long("bytes", b'n' as u32, 1), Long("silent", b's' as u32, 0), Long("quiet", b's' as u32, 0),
+    Long("version", b'v' as u32, 0), Long("help", 256, 0),
 ];
 const HELP: &[u8] = b"Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]
 Compare bytes. A missing FILE2 or - means standard input.
@@ -54,34 +54,38 @@ pub fn main(args: &[Arg]) -> i32 {
     };
     let fail = |name, e| { if !silent { error(name, e); } 2 };
     let (a, sa) = match open(names[0]) { Ok(x) => x, Err(e) => return fail(names[0], e) };
-    if names[0] == names[1] && (skip[0] == skip[1] || names[0] == b"-") { return 0; }
+    if names[0] == names[1] && skip[0] == skip[1] { return 0; }
     let (b, sb) = match open(names[1]) { Ok(x) => x, Err(e) => return fail(names[1], e) };
     let files = [a, b];
     let stats = [sa, sb];
     let mut left = [limit; 2];
-    let mut offset = skip;
+    let mut offset = [0; 2];
     for i in 0..2 {
+        if skip[i] != 0 || files[i].0 == 0 {
+            offset[i] = unsafe { sys::lseek(files[i].0, skip[i] as i64, 1) };
+            if offset[i] >= 0 { skip[i] = 0; }
+        }
         if stats[i].mode & sys::S_IFMT == sys::S_IFREG {
-            if files[i].0 == 0 { offset[i] = offset[i].saturating_add(unsafe { sys::lseek(0, 0, 1) }.max(0) as usize); }
-            left[i] = limit.min((stats[i].size as usize).saturating_sub(offset[i]));
+            left[i] = limit.min((stats[i].size as usize).saturating_sub(offset[i].max(0) as usize).saturating_sub(skip[i]));
         }
     }
     if (sa.dev, sa.ino, offset[0]) == (sb.dev, sb.ino, offset[1]) { return 0; }
     if !silent && sys::do_fstat(1).is_some_and(|s| s.mode & sys::S_IFMT == 0o020000 && s.rdev == 0x103) { silent = true; }
-    if silent && stats.iter().all(|s| s.mode & sys::S_IFMT == sys::S_IFREG) && left[0] != left[1] { return 1; }
+    if silent && left[0] != left[1] && offset.iter().all(|&x| x >= 0) && stats.iter().all(|s| s.mode & sys::S_IFMT == sys::S_IFREG) { return 1; }
+    // Two differently positioned reads of redirected stdin share one fd.
+    let shared = files[0].0 == files[1].0;
+    let finish = |status| if shared { error(names[1], 9) } else { status };
+    if shared && sa.mode & sys::S_IFMT == sys::S_IFREG && sa.size > 0 && offset[0].max(offset[1]) >= sa.size { return finish(0); }
     let mut buf = [vec![], vec![]];
     for i in 0..2 {
         if stats[i].mode & sys::S_IFMT == sys::S_IFDIR { return error(names[i], 21); }
-        let n = skip[i];
-        if n != 0 && n != i64::MAX as usize && unsafe { sys::lseek(files[i].0, n as i64, 1) } < 0 {
-            let mut n = n;
-            while n != 0 {
-                let take = n.min(BLOCK);
-                buf[i].clear();
-                if let Err(e) = files[i].read(&mut buf[i], take) { return error(names[i], e); }
-                if buf[i].len() < take { break; }
-                n -= take;
-            }
+        let mut n = skip[i];
+        while n != 0 && n != i64::MAX as usize {
+            let take = n.min(BLOCK);
+            buf[i].clear();
+            if let Err(e) = files[i].read(&mut buf[i], take) { return error(names[i], e); }
+            if buf[i].len() < take { break; }
+            n -= take;
         }
     }
     let width = left[0].min(left[1]).max(1).ilog10() as usize + 1;
@@ -94,20 +98,21 @@ pub fn main(args: &[Arg]) -> i32 {
         for i in 0..2 {
             buf[i].clear();
             if skip[i] == i64::MAX as usize { continue; }
-            if let Err(e) = files[i].read(&mut buf[i], want) { out.flush(); return error(names[i], e); }
+            let take = want.min((i64::MAX - offset[i].max(0)) as usize);
+            if let Err(e) = files[i].read(&mut buf[i], take) { out.flush(); return error(names[i], e); }
         }
         let [a, b] = &buf;
         let n = a.len().min(b.len());
         let first = prefix(a, b);
         if !silent && !list { line += rt::count(&a[..first], b'\n'); }
         if first != n {
-            if silent { return 1; }
+            if silent { return finish(1); }
             if !list {
                 for name in names { out.put(name); out.put(b" "); }
                 out.put(if bytes || locale::cur(0).utf8 { b"differ: byte " } else { b"differ: char " });
                 out.num(pos + first + 1, 0); out.put(b", line "); out.num(line, 0);
                 if bytes { out.put(b" is"); pair(&mut out, a[first], b[first], true, false); }
-                out.put(b"\n"); out.flush(); return 1;
+                out.put(b"\n"); out.flush(); return finish(1);
             }
             let mut j = first;
             while j < n {
@@ -125,8 +130,7 @@ pub fn main(args: &[Arg]) -> i32 {
         if n != 0 { nl = a[n - 1] == b'\n'; }
         if n < want {
             if a.len() != b.len() {
-                if silent { return 1; }
-                out.flush();
+                if silent { return finish(1); }
                 let mut msg = [b"cmp: EOF on " as &[u8], &q(names[usize::from(b.len() == n)])].concat();
                 if pos == 0 { msg.extend(b" which is empty"); }
                 else {
@@ -135,14 +139,14 @@ pub fn main(args: &[Arg]) -> i32 {
                 }
                 msg.push(b'\n');
                 let _ = sys::write_all(2, &msg);
-                return 1;
+                out.flush(); return finish(1);
             }
             break;
         }
     }
     out.flush();
     // GNU 3.12's -l status reflects only the final, short read.
-    (last > pos - pos % quantum) as i32
+    finish((last > pos - pos % quantum) as i32)
 }
 
 fn pair(o: &mut Out, x: u8, y: u8, show: bool, list: bool) {
