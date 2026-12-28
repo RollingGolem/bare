@@ -31,7 +31,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut opt = Options::new(args, b"", b"", LONG, usage1);
     let mut w = Wc {
         show: [false; 5], total: 0, debug: false, utf8: locale::cur(0).utf8, posix: opt.strict,
-        list: None, width: 1, files: 0, status: 0, sum: Counts::default(), buf: Buf::new(256 << 10), out: cli::Out::new(),
+        list: None, width: 1, files: 0, status: 0, sum: Counts::default(), buf: Buf::new(512 << 10), out: cli::Out::new(),
     };
     while let Some((c, v)) = opt.next() {
         match c {
