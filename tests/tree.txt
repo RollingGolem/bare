@@ -1,0 +1,31 @@
+tree
+tree -aL1 --dirsfirst dir
+tree -dfx -L 2 dir/
+tree -lfF dir
+tree -riQ --filesfirst dir odd
+tree --sort=version dir
+tree -tD --timefmt='%F %T' dir
+tree --du -h --sort=size dir
+tree -pug --inodes --device --metafirst dir
+tree --acl --selinux dir
+tree --filelimit=2 dir
+tree --matchdirs --prune -P 'sub|*.C' --ignore-case -I 'bad|*.h' dir
+tree --condense -P '*.[ch]' -I '.git|*~' dir
+tree --charset=ascii --compress=-2 dir
+TERM=xterm LS_COLORS='di=34:ln=target:ex=32:or=31:*.c=35' tree -CF dir
+tree --hyperlink --scheme ssh:// --authority user@host:22 -L1 dir
+tree -JasF dir missing
+tree -Xif --noreport dir
+tree -H -/base -T 'Index' -C dir
+tree -H . --nolinks --hintro t --houtro nonl dir
+tree dir/void dir/good dir/bad missing
+tree -L 0 dir
+tree --sort=bad dir
+tree --version
+printf 'a/b\na/c\n.hid/d\nlink -> a\na/b\n' | tree -Ja --fflinks --fromfile
+printf 'a\n\tb\n\t\tc\nz\n\t\torphan\n' | tree --fromtabfile --condense
+printf 't001x\nt0010\na/b/c/f\na/d/e/g\n' | tree --fromfile --condense -ivL1
+tree --fromfile -J dir/bad dir/good
+!printf '*.h\n!B.h\n' > dir/.gitignore; printf 'a.c\n\tsource\n\tfile\n' > dir/.info; tree --gitignore --info dir
+!tree -o listing -J --du dir
+!tree -lR -L1 -H -site dir
