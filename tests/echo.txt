@@ -1,0 +1,2 @@
+env echo -neE -e 'a\0123\xff\cignored' tail
+env POSIXLY_CORRECT=1 echo -e 'a\tb'

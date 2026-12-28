@@ -1,0 +1,6 @@
+env test '(' -L dir/good -a dir/good -ef dir/hard ')' -o -e dir/bad
+env test -l é -eq 2 -a -2 -lt 1000000000000000000000
+env test '!' '(' -z x ')'
+env '[' -n x -a -f t ']'
+env '[' -f t
+env test x -lt 0

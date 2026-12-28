@@ -1,0 +1,6 @@
+numfmt --to=si --format='%08.2f' --suffix=B 0.15 1200 999994 1000000
+numfmt --from=auto --to=iec-i --round=nearest --unit-separator=' ' -- 1.5Mi -12K 1Q
+numfmt --grouping --to-unit=2 --padding=-12 1,000 1000001.5
+printf 'id|a|b\nx|1K|bad\ny|8M|1024' | numfmt --field=2- -d '|' --header --from=si --invalid=fail
+printf '2000✓3000\0001✓2\000' | numfmt -z -d ✓ --field=- --to=si
+numfmt --field=- --to=si '1200 bad 5000'

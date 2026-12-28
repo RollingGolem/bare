@@ -1,0 +1,1 @@
+yes -- -n 'a b' | head -c 131073 | cksum

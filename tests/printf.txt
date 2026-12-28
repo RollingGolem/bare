@@ -1,0 +1,6 @@
+env printf '%2$s %1$#08x %s\n' 0xff foo 012 bar
+env printf '%#.3g|%+.2f|%a\n' 999.5 -2.125 0x1p-16445
+env printf '%q %b \u00e9\n' "a'b c" '\0101\x42' '~a' '\cignored'
+env printf '%d|%u\n' 08 -1 9223372036854775808 "'é"
+env printf 'before %f %3b after\n' 1.5 'a\tb'
+env printf 'prefix %d suffix\n' bad 2>&1
