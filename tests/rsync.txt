@@ -1,0 +1,11 @@
+rsync -ani --delete --exclude=pipe --exclude=sticky/ dir/ odd/
+rsync -ani --include='*/' --include='*.c' --exclude='*' dir odd/
+rsync --list-only -a --exclude='pipe' --exclude='sticky/' dir/
+!rsync -ai --delete --exclude=pipe --exclude=sticky/ dir/ out/ && test -x out/run.sh && test -L out/bad && test ! out/a.c -ef out/hard && test ! out -nt dir && test ! dir -nt out && rsync -aii --delete --exclude=pipe --exclude=sticky/ dir/ out/
+!rsync -ai dir/sub dst && cmp dst/sub/deep/z.c dir/sub/deep/z.c && rsync -ai dir/void renamed && test -d renamed && test ! -e renamed/void
+!mkdir out && printf 'keep\n' > out/keep && rsync -ai --delete --exclude=/keep --exclude=pipe --exclude=sticky/ --exclude='sub/***' dir/ out && test -f out/keep && test ! -d out/sub
+!printf 'sub/deep/z.c\nrun.sh\nmissing\nsub/deep/z.c\n' > list && rsync -ai --ignore-missing-args --files-from=list dir/ dst/ && test -x dst/run.sh && cmp dst/sub/deep/z.c dir/sub/deep/z.c
+!printf 'sub/\0a b\0good\0' > list && rsync -ai0 --files-from list dir dst && test -L dst/good && test -d dst/sub/deep && test ! -f dst/sub/deep/z.c
+!printf 'x\ny\nz' > dst && touch -r nonl dst && rsync -ani nonl dst && rsync -anic nonl dst && rsync -ai --ignore-existing nonl dst
+!umask 027 && rsync -rti dir/sub/ out/ && rsync -ai --ignore-missing-args missing dir/run.sh t out/ && cmp dir/run.sh out/run.sh
+!rsync -ai dir/run.sh renamed && test -x renamed && test ! renamed -nt dir/run.sh && test ! dir/run.sh -nt renamed && rsync -aci dir/run.sh renamed
