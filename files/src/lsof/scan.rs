@@ -70,6 +70,7 @@ pub(super) fn run(opts: &mut Options, paths: &mut Paths, out: &mut Report, worke
 
 fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> Option<()> {
     let mut buf = Buf::new(4096);
+    let mut task_buf = Buf::new(if opts.tasks { 4096 } else { 0 });
     let mut base = b"/proc/".to_vec();
     for &pid in pids {
         if pid == scan.worker { continue; }
@@ -86,22 +87,19 @@ fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> O
         let Some((command, ppid, pgid)) = stat(data) else { continue };
         let p = Process { pid, ppid, pgid, uid: st.uid, command, tid: 0, task: b"" };
         let tasks = if opts.tasks { directory(&[&*base, b"/task"].concat()).ok() } else { None };
-        let has_tasks = tasks.as_deref().is_some_and(|list| ids(list).any(|tid| tid != pid));
+        let mut tasks = tasks.iter().flat_map(|list| ids(list)).filter(|&t| t != pid).filter_map(|tid| {
+            let mut dir = [&*base, b"/task/", digits(tid as u64, &mut [0; 20]), b"/stat"].concat();
+            let (name, ppid, _) = stat(read_proc(&mut task_buf, &dir).ok()?)?;
+            dir.truncate(dir.len() - 5);
+            Some((tid, ppid, name.to_vec(), dir))
+        }).peekable();
+        let has_tasks = opts.select_tasks && tasks.peek().is_some();
         let Some((main, all)) = opts.process(&p, has_tasks) else { continue };
         if main { scan.process(opts, &p, &base, all)?; }
         if scan.out.fmt.terse && scan.done(opts, &p) { continue; }
-        if let Some(tasks) = tasks {
-            base.extend(b"/task/");
-            let n = base.len();
-            for tid in ids(&tasks).filter(|&t| t != pid) {
-                base.truncate(n);
-                num(&mut base, tid as u64);
-                let Ok(data) = sys::read_file(&[&*base, b"/stat"].concat()) else { continue };
-                if let Some((task, ppid, _)) = stat(&data) {
-                    let p = Process { tid, task, ppid, ..p };
-                    scan.process(opts, &p, &base, all || opts.select_tasks && !opts.and)?;
-                }
-            }
+        for (tid, ppid, name, dir) in tasks {
+            let p = Process { tid, task: &name, ppid, ..p };
+            scan.process(opts, &p, &dir, all || opts.select_tasks && !opts.and)?;
         }
     }
     Some(())
