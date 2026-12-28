@@ -1,0 +1,8 @@
+!exec 9>lock; printf 'abcdef' >&9; flock -x 9 && lslocks -p $$ --noheadings -o TYPE,SIZE,MODE,M,START,END
+!exec 8<>lock; flock --start 3 --length 7 8 && lslocks -p $$ -Jbi -o TYPE,SIZE,MODE,M,START,END,BLOCKER
+!exec 9>lock; flock -s 9 && LSLOCKS_COLUMNS=TYPE,MODE,END lslocks -rnp $$ -Q 'TYPE == "FLOCK" && !M'
+lslocks -p 2147483647 --output-all -n
+lslocks -JH
+lslocks --pid -1
+lslocks -o PID,bad,TYPE
+lslocks -rJ

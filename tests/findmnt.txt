@@ -1,0 +1,13 @@
+findmnt -nro FSTYPE -T dir/a.c
+findmnt -M dir -o TARGET
+findmnt --kernel=listmount -nr -M / -o FSTYPE
+findmnt -r -N 1 -M / -o TID,FSROOT,FSTYPE
+printf '%s\n' '10 1 8:1 / / ro shared:1 - ext4 /dev/fake rw,discard' '12 10 0:2 / /two rw,nodev - tmpfs none rw,size=8k' '11 10 8:1 /sub /one\040dir rw master:3 - ext4 /dev/fake rw' | findmnt -F /dev/stdin -yo +ID,MAJ:MIN,PROPAGATION
+printf '%s\n' '10 1 0:1 / / rw - tmpfs none rw' '11 10 0:2 / /sub rw - proc proc rw' | findmnt -F /dev/stdin -JR / -o TARGET,SOURCES,ID,PARENT
+!printf '%s\n' '# skip' 'LABEL=demo /one ext4 defaults,nofail 1 2' 'bad' 'tmpfs /two tmpfs nosuid,mode=700' >tab; findmnt -sF tab -Pyo TARGET,SOURCE,LABEL,FREQ,PASSNO,FS-OPTIONS,VFS-OPTIONS
+printf '%s\n' 'a /one ext4 rw,discard' 'b /two tmpfs rw,nosuid' | findmnt -F /dev/stdin -nro TARGET -Q 'FSTYPE =~ "^ext" && OPTIONS =~ "discard"'
+printf '%s\n' 'a /one xfs ro' 'b /one ext4 rw' 'c /two tmpfs rw' | findmnt -F /dev/stdin -Ul -d backward -O rw -t notmpfs
+printf '%s\n' '1 0 8:1 / /gone ro - ext4 /dev/fake rw' | findmnt -F /dev/stdin --poll=umount -fw 0 -Jo ACTION,OLD-TARGET,OLD-OPTIONS
+findmnt --list-columns -r
+findmnt -T / -M /
+findmnt -o TARGET,UNKNOWN,OPTIONS
