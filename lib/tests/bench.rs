@@ -247,6 +247,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut sqlite_ready = false;
     let mut zstd_ready = false;
     let mut xz_ready = false;
+    let mut bzip_ready = false;
     let zstd = sys::cstr(format!("{reference}/zstd").as_bytes());
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
@@ -284,6 +285,11 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             let xz = sys::cstr(format!("{reference}/xz").as_bytes());
             assert_eq!(run(&xz, &["xz", "-kT1", "text"], &original_env, 1).0, 0);
             xz_ready = true;
+        }
+        if !bzip_ready && matches!(tool, "bzip2" | "bzcat" | "bunzip2") {
+            let bzip = sys::cstr(format!("{reference}/bzip2").as_bytes());
+            assert_eq!(run(&bzip, &["bzip2", "-k", "text"], &original_env, 1).0, 0);
+            bzip_ready = true;
         }
         if tool == "cpio" && !cpio_ready {
             assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);

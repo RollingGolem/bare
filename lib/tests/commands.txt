@@ -12,6 +12,10 @@ basenc --base64 text
 basenc --base58 numbers
 basenc --base58 -d base58
 bc -l <calc.bc
+bunzip2 -c text.bz2
+bzcat text.bz2
+bzip2 -dc text.bz2
+bzip2 -t text.bz2
 cat text
 chgrp +GID work/f
 chmod 640 work/f

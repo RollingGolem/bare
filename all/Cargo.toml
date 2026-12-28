@@ -12,6 +12,7 @@ bare = { path = "../lib" }
 archive = { path = "../archive" }
 awk = { path = "../awk" }
 bc = { path = "../bc" }
+bzip2 = { path = "../bzip2" }
 curl = { path = "../curl" }
 diff = { path = "../diff" }
 fd = { path = "../fd" }

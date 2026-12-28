@@ -360,7 +360,7 @@ rg --pre cat --pre-glob '*.c' int dir --sort path
 rg --pre nope one t
 rg --pre false one t 2>/dev/null
 !gzip -k t; rg one --sort path; rg -z one t.gz; rg -z one --sort path; rm t.gz
-!"$ORIG/xz" -k t && bzip2 -k t && "$ORIG/zstd" -q -k t && rg -zc one --sort path && rm t.*
+!"$ORIG/xz" -k t && "$ORIG/bzip2" -k t && "$ORIG/zstd" -q -k t && rg -zc one --sort path && rm t.*
 !mkdir r; cd r; git init -q; echo '*.o' > .gitignore; echo x > a.o; echo x > b; rg -l x; rg -u -l x --sort path; rg --files --hidden -g '!.git' --sort path
 !mkdir r; cd r; echo '*.o' > .gitignore; echo x > a.o; echo x > b; rg -l x --sort path; rg --no-require-git -l x
 !mkdir r; cd r; echo '*.o' > .ignore; echo x > a.o; echo x > b; rg -l x --sort path; rg --no-ignore-dot -l x --sort path; rg --no-ignore -l x --sort path

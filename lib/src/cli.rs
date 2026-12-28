@@ -21,6 +21,7 @@ pub fn original(args: &[&[u8]]) -> ! {
     let tool: &[u8] = match base(name()) {
         b"awk" => b"gawk", b"gtar" => b"tar", b"pstree.x11" => b"pstree", b"rpm2cpio" => b"rpm2archive",
         b"convert" | b"identify" | b"montage" => b"magick",
+        b"bunzip2" | b"bzcat" => b"bzip2",
         b"unxz" | b"xzcat" => b"xz",
         b"unzstd" | b"zstdcat" | b"zstdmt" => b"zstd", n => n,
     };

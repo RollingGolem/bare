@@ -17,6 +17,7 @@ dependencies = [
  "awk",
  "bare",
  "bc",
+ "bzip2",
  "curl",
  "diff",
  "fd",
@@ -61,6 +62,13 @@ dependencies = [
 
 [[package]]
 name = "bc"
+version = "0.7.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "bzip2"
 version = "0.7.0"
 dependencies = [
  "bare",
