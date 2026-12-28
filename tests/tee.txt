@@ -1,0 +1,5 @@
+!tee -a nonl - nonl <bin
+!tee --output-error=warn /dev/full copy <zero
+!tee --output-error=exit dir copy <t
+!tee --output-error=exit copy /dev/full <long
+tee --output-error=w

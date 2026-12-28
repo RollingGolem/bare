@@ -1,0 +1,4 @@
+base32 -w7 bin
+printf 'MZXW6===\nMY======' | base32 -d
+printf 'MZX!W6' | base32 -di
+printf 'MY===' | base32 -d

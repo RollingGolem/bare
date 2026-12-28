@@ -1,0 +1,4 @@
+sync -d t empty missing
+sync -d
+sync -df t
+sync dir/pipe t

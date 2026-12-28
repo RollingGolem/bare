@@ -1,0 +1,10 @@
+od bin
+od -Ax -v -tx1z -w9 bin
+od --endian=big -t d2u4x8 -N27 bin
+od -ac -j5 -N13 nonl zero t
+od -An -t fBfHfFfDfL -N64 bin
+od -S2 zero t bin
+od --traditional -c nonl +1 +7
+od -w3 -tx2 bin
+od -j99 t nonl
+od -An -tx1 t >/dev/full

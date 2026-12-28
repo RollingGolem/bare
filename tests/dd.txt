@@ -1,0 +1,11 @@
+dd if=bin ibs=7 obs=11 skip=3B count=29B conv=swab status=noxfer
+dd if=bin bs=9 conv=ibm,ucase status=none
+dd if=bin ibs=17 obs=8 conv=ascii,lcase status=noxfer
+dd if=t ibs=5 obs=3 cbs=4 conv=block,sync status=noxfer
+dd if=t ibs=3 obs=5 cbs=7 conv=unblock,swab status=noxfer
+dd bs=4 count=5B skip=1B iflag=fullblock status=noxfer <nonl
+!dd if=zero of=t bs=4 seek=2B status=noxfer
+!dd if=zero of=t bs=2 seek=3 conv=notrunc status=none
+!printf 'ab\0\0\0\0' | dd of=copy bs=2 conv=sparse status=noxfer
+dd if=bin ibs=3 obs=5 of=/dev/full status=noxfer
+dd count=0x3 status=none

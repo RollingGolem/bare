@@ -1,0 +1,10 @@
+basenc --base64url -w0 bin
+printf 'YWJj+AAA' | basenc --base64url -d
+basenc --base32hex bin
+printf 'FF0a1' | basenc --base16 -d
+basenc --base2lsbf -w19 bin
+printf '0101\n0101\n11111111' | basenc --base2msbf -d
+printf '\0\0\377abc' | basenc --base58
+basenc --base58 -w37 num | basenc --base58 -d
+printf 'HelloWorld#####' | basenc --z85 -d
+basenc --z85 nonl

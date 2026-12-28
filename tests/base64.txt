@@ -1,0 +1,5 @@
+base64 bin
+base64 -w0 long | base64 -d
+printf 'Y!WJj\nYQ==Yg' | base64 -di
+printf 'YWJjYf==' | base64 -d
+printf 'YQ!' | base64 -d >/dev/full
