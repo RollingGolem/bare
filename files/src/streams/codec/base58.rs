@@ -16,8 +16,8 @@ pub(super) fn run(fd: i32, decoding: bool, ignore: bool, width: usize) {
     let chunks = data.len().div_ceil(128).next_power_of_two();
     let leaf = data.len().div_ceil(chunks).max(1);
     let vector = chunks > 1 && rt::has(2) && core::arch::x86_64::__cpuid_count(7, 0).ebx >> 21 & 1 != 0;
-    // Above 64 KiB the upper levels benefit from exact convolutions. Keep their coefficients bounded.
-    let large = vector && data.len() > 64 << 10 && data.len() <= 64 << 20;
+    // Split large products into bounded exact convolutions above the Karatsuba levels.
+    let large = vector && data.len() > (if decoding { 40 } else { 64 }) << 10;
     let levels = if large { 8 } else { chunks.ilog2() as usize };
     let (from, to, mut digits) = if decoding { (58, 256u64, 7) } else { (256, 58, 10) };
     if large {
@@ -44,12 +44,20 @@ pub(super) fn run(fd: i32, decoding: bool, ignore: bool, width: usize) {
             powers.push(base.combine(p, p, vec![]));
         }
     }
-    let limbs = if large { unsafe { ntt::convert(&base, data, powers) } } else { base.convert(data, &powers) };
-    let mut out = input;
-    out.clear();
-    out.reserve(limbs.len() * digits as usize + zeros);
-    for mut x in limbs {
-        for _ in 0..digits { out.push((x % to) as u8); x /= to; }
+    let (limbs, mut out) = if large {
+        (unsafe { ntt::convert(&base, input, zeros, powers) }, vec![])
+    } else {
+        let limbs = base.convert(data, &powers);
+        input.clear();
+        (limbs, input)
+    };
+    out.reserve_exact(limbs.len() * digits as usize + zeros);
+    if decoding {
+        for x in limbs { out.extend_from_slice(&x.to_le_bytes()[..digits as usize]); }
+    } else {
+        for mut x in limbs {
+            for _ in 0..digits { out.push((x % 58) as u8); x /= 58; }
+        }
     }
     while out.last() == Some(&0) { out.pop(); }
     out.resize(out.len() + zeros, 0);
@@ -68,6 +76,7 @@ fn splits(n: usize, vector: bool) -> usize { n.div_ceil(cutoff(vector)).next_pow
 struct Radix { from: u64, leaf: usize, vector: bool, radix: u64, shift: u32 }
 
 impl Radix {
+    #[inline]
     fn carry(&self, value: u128, digit: &mut u64) -> u128 {
         if self.shift > 0 {
             *digit = value as u64 & (self.radix - 1);

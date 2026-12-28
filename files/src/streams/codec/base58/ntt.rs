@@ -27,6 +27,7 @@ fn roots(n: usize) -> Vec<u64> {
 
 // Values stay below 2P < 2^52. Multiplication by v uses q = floor(v * 2^52 / P).
 #[target_feature(enable = "avx512ifma")]
+#[inline]
 unsafe fn mul(x: V, v: V, q: V) -> V {
     let a = _mm512_madd52hi_epu64(_mm512_setzero_si512(), x, q);
     let b = _mm512_madd52lo_epu64(_mm512_setzero_si512(), x, v);
@@ -34,6 +35,7 @@ unsafe fn mul(x: V, v: V, q: V) -> V {
 }
 
 #[target_feature(enable = "avx512ifma")]
+#[inline]
 unsafe fn butterfly<const REV: bool>(x: V, y: V, q: V) -> (V, V) {
     let twice = _mm512_set1_epi64((2 * P) as i64);
     let reduce = |v| _mm512_min_epu64(v, _mm512_sub_epi64(v, twice));
@@ -54,8 +56,8 @@ unsafe fn transform<const REV: bool>(data: &mut [u64], roots: &[u64]) {
         if step >= 8 {
             for (j, group) in data.chunks_exact_mut(2 * step).enumerate() {
                 let q = _mm512_set1_epi64(value(j) as i64);
-                let (x, y) = group.split_at_mut(step);
-                for (a, b) in x.chunks_exact_mut(8).zip(y.chunks_exact_mut(8)) {
+                let (x, y) = group.as_chunks_mut::<8>().0.split_at_mut(step / 8);
+                for (a, b) in x.iter_mut().zip(y) {
                     let (a, b) = (a.as_mut_ptr().cast(), b.as_mut_ptr().cast());
                     let (u, v) = butterfly::<REV>(_mm512_loadu_si512(a), _mm512_loadu_si512(b), q);
                     _mm512_storeu_si512(a, u);
@@ -105,65 +107,129 @@ unsafe fn scale(w: &mut [u64]) {
 }
 
 #[target_feature(enable = "avx512ifma")]
-pub(super) unsafe fn convert(base: &Radix, data: &[u8], mut powers: Vec<Vec<u64>>) -> Vec<u64> {
+pub(super) unsafe fn convert(base: &Radix, input: Vec<u8>, zeros: usize, mut powers: Vec<Vec<u64>>) -> Vec<u64> {
     let mut place = powers.pop().unwrap();
     let leaf = base.leaf << powers.len();
-    let mut groups: Vec<_> = data.rchunks(leaf).map(|d| base.convert(d, &powers)).collect();
-    // Split each limb so that overlaps * (chunk - 1)^2 < P, even for all-maximum digits.
-    let (chunk, pieces) = if base.shift == 0 { (58 * 58, 4) } else if data.len() <= 2 << 20 { (65536, 3) } else { (4096, 4) };
+    let data = &input[zeros..];
+    let mut width = place.len();
+    let len = data.len();
+    // Each pair of slots becomes one wider slot. The last group can be short.
+    let mut src = vec![0u64; width * len.div_ceil(leaf)];
+    let mut jobs: Vec<_> = src.chunks_mut(width).zip(data.rchunks(leaf)).collect();
+    let per_thread = jobs.len().div_ceil(4).max(2);
+    bare::thread::each(&mut jobs, per_thread, &|(dest, d)| {
+        let block = base.convert(d, &powers);
+        dest[..block.len()].copy_from_slice(&block);
+    });
+    drop(jobs);
+    drop(input);
+    drop(powers);
+    bare::heap::trim();
+    let mut dst = vec![0; src.len()];
+    // A tile has at most limit/2 overlapping products. Their sum must stay below P.
+    let shift = if len < 1 << 20 { 2 } else { 3 };
+    let limit = ((1usize << len.ilog2()) >> shift).clamp(1 << 16, 1 << 28);
+    let pieces = if base.shift != 0 && limit <= 1 << 20 { 3 } else { 4 };
     let shape = |p: &[u64]| {
         let skip = p.iter().take_while(|&&b| b == 0).count();
         (skip, ((2 * p.len() - skip) * pieces).next_power_of_two())
     };
-    let size = shape(&place).1 * (groups.len().next_power_of_two() / 2);
+    let size = (shape(&place).1 * (len.div_ceil(leaf).next_power_of_two() / 2)).min(limit);
     let roots = roots(size);
     let mut tmp = vec![0; size];
     let mut factor = vec![0; size];
-    while groups.len() > 1 {
-        let (skip, n) = shape(&place);
+    while width < src.len() {
+        let (skip, full) = shape(&place);
+        let n = full.min(size);
+        let stride = if full <= size { place.len() } else { n / (pieces * 2) };
         let (buf, w) = (&mut tmp[..n], &mut factor[..n]);
         let expand = |digits: &[u64], out: &mut [u64]| {
-            out[digits.len() * pieces..].fill(0);
-            for (mut v, c) in digits.iter().copied().zip(out.chunks_exact_mut(pieces)) {
-                for d in c { *d = v % chunk; v /= chunk; }
+            match (base.shift, pieces) {
+                (0, _) => expand::<3364, 4>(digits, out),
+                (_, 3) => expand::<65536, 3>(digits, out),
+                _ => expand::<4096, 4>(digits, out),
             }
             transform::<false>(out, &roots);
         };
-        expand(&place[skip..], w);
-        if groups.len() > 2 { buf.copy_from_slice(w); }
-        scale(w);
-        let combine = |input: &mut [u64], mut lo: Vec<u64>, start: usize| {
-            for (x, y) in input.chunks_exact_mut(8).zip(w.chunks_exact(8)) {
-                let q = _mm512_loadu_si512(y.as_ptr().cast());
-                let one = _mm512_maskz_set1_epi64(_mm512_cmpneq_epi64_mask(q, _mm512_setzero_si512()), 1);
-                let v = _mm512_madd52hi_epu64(one, q, _mm512_set1_epi64(P as i64));
-                let p = x.as_mut_ptr().cast();
-                _mm512_storeu_si512(p, mul(_mm512_loadu_si512(p), v, q));
-            }
-            transform::<true>(input, &roots);
-            lo.resize(place.len() * 2, 0);
-            let mut carry = 0;
-            for (x, c) in lo[start..].iter_mut().zip(input.chunks_exact(pieces)) {
-                let mut v = 0u128;
-                for &y in c.iter().rev() { v = v * chunk as u128 + (if y >= P { y - P } else { y }) as u128; }
-                carry = base.carry(v + *x as u128 + carry, x);
-            }
-            if carry > 0 { lo.push(carry as u64); }
-            while lo.last() == Some(&0) { lo.pop(); }
-            lo
-        };
-        let next = (groups.len() > 2).then(|| combine(buf, vec![], 2 * skip));
-        let mut used = 0;
-        for j in (0..groups.len()).step_by(2) {
-            let lo = core::mem::take(&mut groups[j]);
-            groups[used] = if let Some(hi) = groups.get(j + 1) {
-                expand(hi, buf);
-                combine(buf, lo, skip)
-            } else { lo };
-            used += 1;
+        let mut next = (src.len() > 2 * width).then(|| vec![0; 2 * place.len()]);
+        for (pair, dest) in src.chunks(2 * width).zip(dst.chunks_mut(2 * width)) {
+            let k = pair.len().min(width);
+            dest[..k].copy_from_slice(&pair[..k]);
+            dest[k..].fill(0);
         }
-        groups.truncate(used);
-        if let Some(p) = next { place = p; }
+        // Transform each part of the power once for all pairs, including its own square.
+        for (i, part) in place[skip..].chunks(stride).enumerate() {
+            expand(part, w);
+            if next.is_some() { buf.copy_from_slice(w); }
+            scale(w);
+            let add = |input: &mut [u64], lo: &mut [u64], limbs: usize, double: bool| {
+                for (x, y) in input.chunks_exact_mut(8).zip(w.chunks_exact(8)) {
+                    let q = _mm512_loadu_si512(y.as_ptr().cast());
+                    let one = _mm512_maskz_set1_epi64(_mm512_cmpneq_epi64_mask(q, _mm512_setzero_si512()), 1);
+                    let v = _mm512_madd52hi_epu64(one, q, _mm512_set1_epi64(P as i64));
+                    let p = x.as_mut_ptr().cast();
+                    _mm512_storeu_si512(p, mul(_mm512_loadu_si512(p), v, q));
+                }
+                transform::<true>(input, &roots);
+                match (base.shift, pieces) {
+                    (0, _) => add::<3364, 4>(input, lo, limbs, double),
+                    (_, 3) => add::<65536, 3>(input, lo, limbs, double),
+                    _ => add::<4096, 4>(input, lo, limbs, double),
+                }
+            };
+            if let Some(out) = next.as_mut() {
+                for (j, other) in place[skip..].chunks(stride).enumerate().skip(i) {
+                    if i != j { expand(other, buf); }
+                    add(buf, &mut out[2 * skip + (i + j) * stride..], part.len() + other.len(), i != j);
+                }
+            }
+            for (pair, dest) in src.chunks(2 * width).zip(dst.chunks_mut(2 * width)) {
+                if pair.len() <= width { break; }
+                let high = &pair[width..];
+                let used = high.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+                for (j, other) in high[..used].chunks(stride).enumerate() {
+                    expand(other, buf);
+                    add(buf, &mut dest[skip + (i + j) * stride..], part.len() + other.len(), false);
+                }
+            }
+        }
+        core::mem::swap(&mut src, &mut dst);
+        width *= 2;
+        if let Some(mut p) = next {
+            while p.last() == Some(&0) { p.pop(); }
+            place = p;
+        }
+        if width * 8 >= src.len() { bare::heap::trim(); }
     }
-    groups.pop().unwrap()
+    while src.last() == Some(&0) { src.pop(); }
+    src
+}
+
+fn expand<const UNIT: u64, const PARTS: usize>(digits: &[u64], out: &mut [u64]) {
+    let (filled, tail) = out.split_at_mut(digits.len() * PARTS);
+    tail.fill(0);
+    for (&v, c) in digits.iter().zip(filled.as_chunks_mut::<PARTS>().0) {
+        let mut v = v;
+        for d in c { *d = v % UNIT; v /= UNIT; }
+    }
+}
+
+fn add<const UNIT: u64, const PARTS: usize>(input: &[u64], lo: &mut [u64], limbs: usize, double: bool) {
+    let radix = const { (UNIT as u128).pow(PARTS as u32) };
+    let (digits, tail) = lo.split_at_mut(limbs);
+    let mut carry = 0;
+    for (x, c) in digits.iter_mut().zip(input.as_chunks::<PARTS>().0) {
+        let mut v = 0u128;
+        for &y in c.iter().rev() { v = v * UNIT as u128 + (if y >= P { y - P } else { y }) as u128; }
+        let sum = (v << (double as u8)) + *x as u128 + carry;
+        *x = (sum % radix) as u64;
+        carry = sum / radix;
+    }
+    for x in tail {
+        if carry == 0 { break; }
+        carry += *x as u128;
+        *x = (carry % radix) as u64;
+        carry /= radix;
+    }
+    debug_assert_eq!(carry, 0);
 }

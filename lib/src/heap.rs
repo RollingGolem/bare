@@ -157,3 +157,12 @@ unsafe impl<const THREADS: bool> GlobalAlloc for Alloc<THREADS> {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { mine::<THREADS>().get_zeroed(l) }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { mine::<THREADS>().resize(p, l, n) }
 }
+
+/// Return cached mappings before a phase that needs different sizes.
+pub fn trim() {
+    unsafe {
+        for (p, n) in &mut mine::<true>().kept {
+            if *n != 0 { unmap(*p, *n); *p = null_mut(); *n = 0; }
+        }
+    }
+}

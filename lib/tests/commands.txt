@@ -9,6 +9,8 @@ base32 text
 base64 big
 basename -s .rs src/lib.rs
 basenc --base64 text
+basenc --base58 numbers
+basenc --base58 -d base58
 cat text
 chgrp +GID work/f
 chmod 640 work/f

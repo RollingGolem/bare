@@ -63,6 +63,7 @@ fn fixtures() {
         write("small", &text.as_bytes()[..8192]);
         write("keys", keys.as_bytes());
         write("numbers", numbers.as_bytes());
+        write("base58", &b"theQwickBrnFxJmpsVr9\n".repeat(8192));
         write("pairs", pairs.as_bytes());
         write("duplicates", b"1234\n1234\n1234\nxyz\n".repeat(65536).as_slice());
         write("utf8", "café\t世界 🏃\n".repeat(131072).as_bytes());
