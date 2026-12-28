@@ -38,7 +38,7 @@ fn manager<'a>(parts: &mut impl Iterator<Item = &'a [u8]>) -> (&'a [u8], &'a [u8
 
 pub(super) fn show(out: &mut Vec<u8>, name: &[u8], data: &[u8], root: &[u8]) {
     let Some(raw) = path(data) else { return; };
-    let path = raw.strip_prefix(root).filter(|s| s.is_empty() || s.starts_with(b"/")).unwrap_or(raw);
+    let path = raw.strip_prefix(root).filter(|s| s.starts_with(b"/")).unwrap_or(raw);
     let mut parts = path.split(|&c| c == b'/').filter(|s| !s.is_empty());
     let (slice, unit) = manager(&mut parts);
     let session = || unit.strip_prefix(b"session-")?.strip_suffix(b".scope")

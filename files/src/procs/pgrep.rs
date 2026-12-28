@@ -1,18 +1,29 @@
 use super::*;
 use bare::regex::{Mode, Regex, Syn, Whole};
 
-const HELP: &[u8] = b"
-Usage:
- pgrep [options] <pattern>
+mod action;
+use action::{Action, Target};
 
-Options:
- -d, --delimiter <string>  specify output delimiter
+fn tool() -> Arg { cli::base(cli::name()) }
+fn help(fd: i32) {
+    let extra: &[u8] = match tool() {
+        b"pkill" => b" -<sig>                    signal to send (either number or name)
+ -H, --require-handler     match only if signal handler is present
+ -q, --queue <value>       integer value to be sent with the signal
+ -e, --echo                display what is killed
+ -m, --mrelease            release process memory immediately after kill
+",
+        b"pidwait" => b" -e, --echo                display PIDs before waiting
+",
+        _ => b" -d, --delimiter <string>  specify output delimiter
  -l, --list-name           list PID and process name
  -a, --list-full           list PID and full command line
      --quiet               suppress all normal output
  -v, --inverse             negates the matching
  -w, --lightweight         list all TID
- -c, --count               count of matching processes
+",
+    };
+    let common = b" -c, --count               count of matching processes
  -f, --full                use full command line to match
  -g, --pgroup <PGID,...>   match listed process group IDs
  -G, --group <GID,...>     match real group IDs
@@ -47,8 +58,10 @@ Options:
 For more details see pgrep(1).
 ";
 
-fn usage() -> ! { let _ = sys::write_all(2, HELP); cli::exit(2) }
-fn error(code: i32, s: &[u8]) -> ! { die(code, &[s, b"\nTry \x60pgrep --help' for more information."]); }
+    let _ = sys::write_all(fd, &[&b"\nUsage:\n "[..], tool(), b" [options] <pattern>\n\nOptions:\n", extra, common].concat());
+}
+fn usage() -> ! { help(2); cli::exit(2) }
+fn error(code: i32, s: &[u8]) -> ! { die(code, &[s, b"\nTry `", tool(), b" --help' for more information."]); }
 
 const LONG: &[Long] = &[
     Long("signal", 256, 1), flag("ignore-ancestors", b'A'), flag("require-handler", b'H'), flag("count", b'c'),
@@ -61,10 +74,19 @@ const LONG: &[Long] = &[
     Long("mrelease", 264, 0), flag("help", b'h'), flag("version", b'V'),
 ];
 
-fn signal(s: &[u8]) -> Option<u64> {
-    if let Some(n @ 1..=64) = number(s) { return Some(1 << (n - 1)); }
+fn signal(s: &[u8]) -> Option<i32> {
+    if let Ok(n) = core::str::from_utf8(s.trim_ascii_start()).unwrap_or("").parse::<i32>() {
+        return (n >= 0).then_some(n);
+    }
     let s = if s.get(..3).is_some_and(|a| a.eq_ignore_ascii_case(b"SIG")) { &s[3..] } else { s };
-    SIGNALS.iter().position(|a| a.eq_ignore_ascii_case(s)).map(|n| 1 << n)
+    if let Some(n) = bare::proc::signal_number(s) { return Some(n); }
+    let min = s.get(..5)?.eq_ignore_ascii_case(b"RTMIN");
+    if !min && !s[..5].eq_ignore_ascii_case(b"RTMAX") { return None; }
+    let k = if s.len() == 5 { 0 } else {
+        if s[5] != if min { b'+' } else { b'-' } { return None; }
+        number(&s[6..]).filter(|&i| i <= 30)? as i32
+    };
+    Some(if min { 34 + k } else { 64 - k })
 }
 
 fn split(s: Arg) -> impl Iterator<Item = Arg> {
@@ -86,7 +108,10 @@ fn numbers(a: Arg, kind: u8, args: Args) -> Vec<u32> {
             Some(0) => 0,
             Some(_) if word.starts_with(b"-") => u32::MAX,
             Some(n) => n.min(u32::MAX as u64) as u32,
-            None if matches!(kind, b'u' | b'U' | b'G') => id(word, kind == b'G').unwrap_or_else(|| cli::original(args)),
+            None if matches!(kind, b'u' | b'U' | b'G') => {
+                if !ids::local(false) { cli::original(args); }
+                id(word, kind == b'G').unwrap_or_else(|| cli::original(args))
+            }
             None => {
                 let what: &[u8] = match kind { b'g' => b"invalid process group: ", b's' => b"invalid session id: ", _ => b"not a number: " };
                 die(2, &[what, word])
@@ -194,17 +219,38 @@ fn quoted_args(p: &mut Proc, buf: &mut Buf, out: &mut Vec<u8>) {
 }
 
 pub(super) fn run(args: Args) -> i32 {
-    let mut o = Options::new(args, b"dFgGOPpstuUr", b"", LONG, usage);
+    let acting = tool() != b"pgrep";
+    let kill = tool() == b"pkill";
+    let mut action = Action { signal: 15, ..Action::default() };
+    // procps removes the first signal option before getopt, even after a pattern.
+    let mut adjusted;
+    let words = if let Some((i, sig)) = kill.then(|| args.iter().enumerate().skip(1)
+        .find_map(|(i, s)| Some((i, signal(s.strip_prefix(b"-")?)?)))).flatten() {
+        action.signal = sig;
+        adjusted = args.to_vec();
+        adjusted.remove(i);
+        &adjusted
+    } else { args };
+    if acting && args.iter().any(|v| v.strip_prefix(b"--").is_some_and(|s| {
+        let key = s.split(|&b| b == b'=').next().unwrap();
+        !key.is_empty() && ["inverse", "lightweight", "list-name", "list-full", "delimiter"].iter().any(|l| l.as_bytes().starts_with(key))
+    })) { cli::original(args); }
+    let needs: &[u8] = if kill { b"FgGOPpstuUrq" } else if acting { b"FgGOPpstuUr" } else { b"dFgGOPpstuUr" };
+    let mut o = Options::new(words, needs, b"", LONG, usage);
     let mut f = Filter::default();
     let (mut full, mut exact, mut icase, mut ignore_ancestors, mut threads) = (false, false, false, false, false);
     let (mut list_name, mut list_args, mut count, mut quiet, mut shell) = (false, false, false, false, false);
     let (mut delim, mut choice, mut criterion, mut file, mut locked) = (&b"\n"[..], 0, false, None, false);
     let (mut ns_pid, mut ns_mask) = (0, 0x3f);
-    let (mut handler, mut mask) = (false, 1 << 14);
+    let mut handler = false;
     while let Some((c, a)) = o.next() {
         let v = a.unwrap_or_default();
         match c {
-            256 => mask = signal(v).unwrap_or_else(|| cli::original(args)),
+            256 => action.signal = signal(v).unwrap_or_else(|| {
+                if v.first().is_some_and(u8::is_ascii_digit) { return atoi(v); }
+                let _ = sys::write_all(2, &[&b"Unknown signal \""[..], v, b"\"."].concat());
+                usage()
+            }),
             257 => { f.cgroups = split(v).collect(); criterion = true; }
             262 => quiet = true,
             263 => { f.env = split(v).collect(); criterion = true; }
@@ -217,13 +263,21 @@ pub(super) fn run(args: Args) -> i32 {
                 // procps 4.0.6 resets this mask for each list item.
                 ns_mask = 1 << NAMESPACES.iter().position(|path| &path[3..] == name).unwrap_or_else(|| cli::exit(2));
             }
+            258 if acting => action.echo = true,
+            261 if kill => action.queue = Some(atoi(v)),
+            264 if kill => action.release = true,
             258 | 261 | 264 => cli::original(args),
             _ => match c as u8 {
-                b'h' => { cli::write(HELP); return 0; }
+                b'e' if acting => action.echo = true,
+                b'q' if kill => action.queue = Some(atoi(v)),
+                b'm' if kill => action.release = true,
+                b'v' | b'w' | b'd' | b'l' | b'a' if acting => o.invalid(c),
+                b'Q' if acting && !kill => o.invalid(c),
+                b'h' => { help(1); return 0; }
                 b'V' => return version(),
                 b'?' => usage(),
                 b'f' => full = true, b'x' => exact = true, b'A' => ignore_ancestors = true,
-                b'i' if icase => { cli::write(HELP); return 0; }
+                b'i' if icase => { help(1); return 0; }
                 b'i' => icase = true, b'w' => threads = true, b'l' => list_name = true, b'a' => list_args = true,
                 b'c' => count = true, b'Q' => shell = true, b'd' => delim = v,
                 b'F' => { file = Some(v); criterion = true; }
@@ -249,13 +303,20 @@ pub(super) fn run(args: Args) -> i32 {
             }
         }
     }
-    if handler { f.caught = mask; }
+    if handler { f.caught = 1u64.wrapping_shl(action.signal.wrapping_sub(1) as u32); }
     if locked && file.is_none() { error(2, b"-L without -F makes no sense"); }
     if file.is_some() && !f.pid.is_empty() { error(1, b"Cannot use pidfile and pid option together"); }
     if locked { cli::original(args); }
     let pattern = o.free.first().copied();
     // Backreferences can exhaust the regex engine's bounded search.
     if pattern.is_some_and(|s| s.windows(2).any(|w| w[0] == b'\\' && matches!(w[1], b'1'..=b'9'))) { cli::original(args); }
+    if acting {
+        // Never restart after reading a pidfile or sending a signal.
+        if file.is_some() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 })
+            || unsafe { sys::geteuid() == 0 || sys::geteuid() != sys::getuid() }
+            || bare::path::readlink(b"/proc/self").ok().and_then(|v| number(&v)) != Some(unsafe { sys::getpid() } as u64)
+        { cli::original(args); }
+    }
     if let Some(path) = file { f.pid.push(pidfile(path)); }
     if quiet && list_args { error(2, b"Cannot use --quiet and -a,--list-full options together"); }
     if quiet && list_name { error(2, b"Cannot use --quiet and -l,--list-name options together"); }
@@ -293,7 +354,7 @@ pub(super) fn run(args: Args) -> i32 {
     let direct = !inverse && !f.pid.is_empty();
     let need_status = direct || handler || !f.ruid.is_empty() || !f.rgid.is_empty();
     let show_args = list_args && !count;
-    let show_name = list_name && !count && !list_args;
+    let show_name = list_name && !count && !list_args || action.echo && (pattern.is_some() || shell);
     let (mut found, mut best) = (0u64, None);
     let now = ticks();
     let mut out = cli::Out::new();
@@ -302,6 +363,10 @@ pub(super) fn run(args: Args) -> i32 {
     let list = if direct { &f.pid } else { all = processes(); &all };
     visit(list, threads, |p| {
         if p.tid == myself || skip.binary_search(&p.tid).is_ok() { return true; }
+        let target = if acting {
+            let Some(t) = Target::open(p.pid, args) else { return true };
+            Some(t)
+        } else { None };
         let mut ok = accepts(&f.pid, p.pid);
         let mut start = 0;
         name.clear();
@@ -340,8 +405,16 @@ pub(super) fn run(args: Args) -> i32 {
             best = Some(key);
             found = 0;
             out.buf.clear();
+            action.targets.clear();
         }
         found += 1;
+        if let Some(mut t) = target {
+            if action.echo {
+                if shell { quote(&name, &mut t.name); } else { t.name.extend(&name); }
+            }
+            action.targets.push(t);
+            return true;
+        }
         if count { return true; }
         if quiet { return false; }
         if found > 1 { out.put(delim); }
@@ -358,8 +431,9 @@ pub(super) fn run(args: Args) -> i32 {
         true
     });
     if found == 0 && !full && pattern.is_some_and(|s| s.len() > 15 && !s.contains(&b'|') && !s.contains(&b'[')) {
-        say(&[b"pattern that searches for process name longer than 15 characters will result in zero matches\nTry \x60pgrep -f' option to match against the complete command line."]);
+        say(&[b"pattern that searches for process name longer than 15 characters will result in zero matches\nTry \x60", tool(), b" -f' option to match against the complete command line."]);
     }
+    if acting { return action.finish(count); }
     if count { num(&mut out.buf, found); }
     if count || (!quiet && found != 0) { out.buf.push(b'\n'); }
     out.flush();

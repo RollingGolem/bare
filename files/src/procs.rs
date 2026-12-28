@@ -1,4 +1,4 @@
-// Read-only process and system reports.
+// Process selection and system reports.
 use bare::{cli::{self, Long, Options}, ids, locale, prelude::*, rt, sys, time};
 use crate::{die, say, Buf};
 
@@ -14,7 +14,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"nproc" => host::nproc(args),
         b"free" => host::free(args),
         b"uptime" => host::uptime(args),
-        b"pgrep" => pgrep::run(args),
+        b"pgrep" | b"pkill" | b"pidwait" => pgrep::run(args),
         b"ps" => ps::run(args),
         _ => 127,
     }
@@ -237,9 +237,3 @@ const fn flag(name: &'static str, c: u8) -> Long { Long(name, c as u32, 0) }
 const fn arg(name: &'static str, c: u8) -> Long { Long(name, c as u32, 1) }
 
 const NAMESPACES: &[Arg] = &[b"ns/cgroup", b"ns/ipc", b"ns/mnt", b"ns/net", b"ns/pid", b"ns/time", b"ns/user", b"ns/uts"];
-
-const SIGNALS: &[&[u8]] = &[
-    b"HUP", b"INT", b"QUIT", b"ILL", b"TRAP", b"ABRT", b"BUS", b"FPE", b"KILL", b"USR1", b"SEGV", b"USR2", b"PIPE",
-    b"ALRM", b"TERM", b"STKFLT", b"CHLD", b"CONT", b"STOP", b"TSTP", b"TTIN", b"TTOU", b"URG", b"XCPU", b"XFSZ",
-    b"VTALRM", b"PROF", b"WINCH", b"IO", b"PWR", b"SYS",
-];

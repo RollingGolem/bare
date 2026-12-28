@@ -1,0 +1,3 @@
+pkill -0 -ec -p 2147483647
+pkill --signal=0 -p 2147483647 -f '^missing$'
+pkill -0 -p 2147483647 -x '['

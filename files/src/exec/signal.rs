@@ -1,18 +1,15 @@
 use super::*;
 
-const NAMES: &[&str] = &[
-    "EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE",
-    "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM",
-    "PROF", "WINCH", "POLL", "PWR", "SYS", "SIG32", "SIG33", "RTMIN",
-];
-
 pub(super) fn name(n: i32) -> String {
     match n {
         0 => "0".into(),
         35..=49 => format!("RTMIN+{}", n - 34),
         50..=63 => format!("RTMAX-{}", 64 - n),
         64 => "RTMAX".into(),
-        _ => NAMES[n as usize].into(),
+        29 => "POLL".into(),
+        32 | 33 => format!("SIG{n}"),
+        34 => "RTMIN".into(),
+        _ => bare::proc::SIGNALS[n as usize].into(),
     }
 }
 
@@ -31,9 +28,9 @@ fn number(s: &[u8]) -> Option<i32> {
         }
     }
     match s {
-        "IOT" => Some(6), "CLD" => Some(17), "IO" => Some(29),
+        "EXIT" => Some(0),
         _ if s.as_bytes().first()?.is_ascii_digit() => s.parse().ok(),
-        _ => NAMES[..32].iter().position(|&t| s == t).map(|i| i as i32),
+        _ => bare::proc::signal_number(s.as_bytes()),
     }
 }
 

@@ -69,6 +69,8 @@ od -Ax -tx1 small
 paste text other
 pathchk -p src/lib.rs
 pgrep -x bash
+pidwait -p 2147483647
+pkill -0 -c -f ^bare-no-such-cmd$
 pinky
 pr text
 printenv PATH

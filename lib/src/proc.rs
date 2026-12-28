@@ -2,6 +2,17 @@
 use crate::{prelude::*, rt, sys};
 use core::{ffi::c_void, ptr::null};
 
+pub const SIGNALS: [&str; 32] = ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE",
+    "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"];
+
+/// Traditional signal names without SIG, including Linux aliases.
+pub fn signal_number(s: &[u8]) -> Option<i32> {
+    if s.eq_ignore_ascii_case(b"IOT") { return Some(6); }
+    if s.eq_ignore_ascii_case(b"CLD") { return Some(17); }
+    if s.eq_ignore_ascii_case(b"POLL") { return Some(29); }
+    SIGNALS[1..].iter().position(|a| a.as_bytes().eq_ignore_ascii_case(s)).map(|i| i as i32 + 1)
+}
+
 struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
 /// Runs in our memory until the program starts, while we wait.
 extern "C" fn child(s: *mut c_void) -> i32 {

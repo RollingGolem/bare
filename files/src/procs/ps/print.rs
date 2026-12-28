@@ -367,7 +367,7 @@ fn signames(out: &mut Vec<u8>, bits: u64, width: usize) {
         match sig {
             0 => out.extend(b"BOGUS_-65"),
             29 => out.extend(b"POLL"),
-            1..=31 => out.extend(SIGNALS[sig as usize - 1]),
+            1..=31 => out.extend(bare::proc::SIGNALS[sig as usize].as_bytes()),
             32 | 33 => { out.extend(b"LIBC+"); two(out, sig as u64 - 32); }
             34 => out.extend(b"RTMIN"),
             64 => out.extend(b"RTMAX"),

@@ -1081,9 +1081,8 @@ fn mapfile(sh: &mut Shell, a: &[B]) -> i32 {
 }
 
 // ---- traps, jobs, signals ----
-const SIGS: [&str; 32] = ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"];
 pub fn sig_name(n: usize) -> String {
-    match n { 0..=31 => SIGS[n].into(), T_ERR => "ERR".into(), T_DEBUG => "DEBUG".into(), T_RETURN => "RETURN".into(), 34 => "RTMIN".into(), 64 => "RTMAX".into(), 35..=49 => format!("RTMIN+{}", n - 34), _ => format!("RTMAX-{}", 64usize.saturating_sub(n)) }
+    match n { 0..=31 => bare::proc::SIGNALS[n].into(), T_ERR => "ERR".into(), T_DEBUG => "DEBUG".into(), T_RETURN => "RETURN".into(), 34 => "RTMIN".into(), 64 => "RTMAX".into(), 35..=49 => format!("RTMIN+{}", n - 34), _ => format!("RTMAX-{}", 64usize.saturating_sub(n)) }
 }
 fn sig_num(s: &[u8]) -> Option<usize> {
     if let Some(n) = atoi(s) { return if (0..65).contains(&n) { Some(n as usize) } else { None }; }

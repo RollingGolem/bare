@@ -1,0 +1,2 @@
+pidwait -ec -p 2147483647
+pidwait -p 2147483647 -n -o
