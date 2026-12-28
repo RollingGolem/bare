@@ -179,6 +179,7 @@ pub unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
     if n >= 2048 { asm!("rep stosb", inout("rcx") n => _, inout("rdi") d => _, in("al") c as u8, options(nostack, preserves_flags)); return d; }
     let v = _mm_set1_epi8(c as i8);
     let mut i = 0;
+    while i + 64 <= n { st(d.add(i), v); st(d.add(i + 16), v); st(d.add(i + 32), v); st(d.add(i + 48), v); i += 64; }
     while i + 16 < n { st(d.add(i), v); i += 16; }
     st(d.add(n - 16), v);
     d

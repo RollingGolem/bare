@@ -21,14 +21,8 @@ impl Dictionary {
         Self { head: vec![0; W], prev: vec![0; W], good, lazy, nice, tries }
     }
     fn slide(&mut self) {
-        use core::arch::x86_64::*;
         for table in [&mut self.head, &mut self.prev] {
-            for part in table.as_chunks_mut::<8>().0 {
-                unsafe {
-                    let p = part.as_mut_ptr().cast();
-                    _mm_storeu_si128(p, _mm_subs_epu16(_mm_loadu_si128(p), _mm_set1_epi16(W as i16)));
-                }
-            }
+            for x in table { *x = x.saturating_sub(W as u16); }
         }
     }
     #[inline]
@@ -49,14 +43,14 @@ impl Dictionary {
         for (i, bytes) in s[start..end + 2].windows(3).enumerate() { self.insert(bytes, start + i); }
     }
     #[inline(always)]
-    fn search(&self, s: &[u8], p: usize, mut q: usize, prev: usize) -> (usize, usize) {
+    fn search(&self, s: &[u8; 2 * W + 258], p: usize, mut q: usize, prev: usize) -> (usize, usize) {
         let mut best = prev.max(2);
         let mut distance = 0;
         let limit = p.saturating_sub(MAX_DIST);
         if q == 0 || q < limit { return (1, 0); }
         let tries = if best >= self.good { self.tries / 4 } else { self.tries };
         // Both offsets fit in 16 bits. The window has another 258 bytes for lookahead.
-        let pair = |i: usize| unsafe { s.as_ptr().add(i).cast::<u16>().read_unaligned() };
+        let pair = |i: usize| u16::from_le_bytes(*s[i..].first_chunk().unwrap());
         let prefix = pair(p);
         let mut suffix = pair(p + best - 1);
         for _ in 0..tries {
@@ -64,7 +58,7 @@ impl Dictionary {
             if (pair(q + best - 1) == suffix) & (pair(q) == prefix) {
                 let mut n = 2;
                 while n < 258 {
-                    let load = |i: usize| unsafe { s.as_ptr().add(i).cast::<u64>().read_unaligned() };
+                    let load = |i: usize| u64::from_le_bytes(*s[i..].first_chunk().unwrap());
                     let diff = load(p + n) ^ load(q + n);
                     if diff != 0 { n += diff.trailing_zeros() as usize / 8; break; }
                     n += 8;
@@ -294,12 +288,12 @@ impl Encoder {
 
     pub fn deflate(&mut self, input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
         self.window.resize(2 * W + 258, 0);
-        encode(&mut self.window, input, level, emit, self.member)
+        encode(self.window.first_chunk_mut()?, input, level, emit, self.member)
     }
 }
 
 #[inline(never)]
-fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit, member: bool) -> Option<()> {
+fn encode(window: &mut [u8; 2 * W + 258], input: &mut dyn Input, level: u8, emit: &mut Emit, member: bool) -> Option<()> {
     if !(1..=9).contains(&level) { return None; }
     let mut dict = Dictionary::new(level);
     let mut b = Block::new();
@@ -335,7 +329,7 @@ fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit, 
             let q = dict.insert(&s[p..], p);
             if pending.0 < dict.lazy {
                 if member { dict.nice = dict.nice.min(have - p); }
-                best = dict.search(s, p, q, pending.0);
+                best = dict.search(window, p, q, pending.0);
                 best.0 = best.0.min(have - p);
                 if level > 3 && best.0 == 3 && best.1 > 4096 { best = (1, 0); }
             }
