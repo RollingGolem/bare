@@ -159,8 +159,9 @@ pub fn inflate(src: &[u8], size: usize) -> Option<Vec<u8>> { run(src, size, true
 /// At most the first `size` bytes. The second is whether that was all; then it's checked too.
 pub fn some(src: &[u8], size: usize) -> Option<(Vec<u8>, bool)> { run(src, size, false) }
 /// Adler-32, 32 bytes at a time.
-fn sum(d: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
+/// Continue a zlib checksum. The initial sum is 1.
+pub fn adler32(sum: u32, d: &[u8]) -> u32 {
+    let (mut a, mut b) = (sum & 65535, sum >> 16);
     for part in d.chunks(5536) {
         let mut c = part.chunks_exact(32);
         for x in &mut c {
@@ -179,7 +180,7 @@ fn run(src: &[u8], size: usize, whole: bool) -> Option<(Vec<u8>, bool)> {
     if src.len() < 2 || src[0] & 0x8f != 8 || (src[0] as u32 * 256 + src[1] as u32) % 31 != 0 || src[1] & 32 != 0 { return None; }
     let mut src = &src[2..];
     let (out, last) = unpack(&mut src, size, whole, size, None)?;
-    if last && src.get(..4)? != sum(&out).to_be_bytes() { return None; }
+    if last && src.get(..4)? != adler32(1, &out).to_be_bytes() { return None; }
     Some((out, last))
 }
 
