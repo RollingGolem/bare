@@ -107,6 +107,7 @@ fn fixtures() {
         report(50);
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
+        write("sum.awk", b"function sq(x) { return x*x }\n{ total+=sq($1) }\nEND { print total }\n");
         write("report.jq", b"def chosen($level): select(.level == $level); chosen(\"warn\") | .path\n");
         write("source", b"one\ntwo\nthree\n");
         write("change.diff", b"--- source\n+++ source\n@@ -1,3 +1,3 @@\n one\n-two\n+second\n three\n");

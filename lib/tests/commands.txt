@@ -4,6 +4,7 @@ awk {print($1)} text
 awk {n+=$1}END{print(n)} numbers
 awk -F: /warn/{print($2)} text
 awk -f report.awk text
+awk -f sum.awk numbers
 b2sum big
 base32 text
 base64 big
@@ -14,6 +15,7 @@ basenc --base58 -d base58
 bc -l <calc.bc
 bunzip2 -c text.bz2
 bzcat text.bz2
+bzip2 -c text
 bzip2 -dc text.bz2
 bzip2 -t text.bz2
 cat text
