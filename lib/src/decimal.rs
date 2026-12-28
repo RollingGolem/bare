@@ -9,13 +9,16 @@ pub type Limbs = Vec<u32>;
 pub fn limbs(s: &[u8]) -> Limbs {
     s.rchunks(DIGITS).map(|chunk| chunk.iter().fold(0, |x, c| x * 10 + (c - b'0') as u32)).collect()
 }
-pub fn trim(n: &mut Limbs) { while n.last() == Some(&0) { n.pop(); } }
-pub fn show(mut n: Limbs, neg: bool) -> Vec<u8> {
-    trim(&mut n);
+fn significant(n: &[u32]) -> usize { n.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1) }
+pub fn trim(n: &mut Limbs) { n.truncate(significant(n)); }
+pub fn show(n: &[u32], neg: bool) -> Vec<u8> {
+    let n = &n[..significant(n)];
     let mut s = Vec::with_capacity(DIGITS * n.len() + 1);
     if neg && !n.is_empty() { s.push(b'-'); }
-    s.extend(n.pop().unwrap_or(0).to_string().bytes());
-    for mut x in n.into_iter().rev() {
+    let (&top, low) = n.split_last().unwrap_or((&0, &[]));
+    s.extend_from_slice(crate::num::digits(top as u64, &mut [0; 20]));
+    for &part in low.iter().rev() {
+        let mut x = part;
         let k = s.len();
         s.resize(k + DIGITS, 0);
         for d in s[k..].iter_mut().rev() { *d = b'0' + (x % 10) as u8; x /= 10; }
