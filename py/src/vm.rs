@@ -141,25 +141,30 @@ pub const DEEP: usize = 999;
 
 /// The interpreter and generic JIT operations both see mixed numeric inputs.
 #[inline(always)]
-fn arithmetic(c: &Code, r: Frame<'_>, op: O, p: &Op, a: u16, b: u16) -> Option<V> {
+fn arithmetic(c: &Code, r: Frame<'_>, op: O, p: &Op, a: u16, b: u16) -> Option<Py<V>> {
     let (a, b) = (r.number(c, a)?, r.number(c, b)?);
     let (x, y, k) = match (a, b) {
         (Num::I(x), Num::I(y)) => {
             note(&p.t, 1);
-            return Some(V::Int(match op {
+            return Some(Ok(V::Int(match op {
                 O::Add => x.checked_add(y)?, O::Sub => x.checked_sub(y)?, O::Mul => x.checked_mul(y)?,
+                O::Floor | O::Mod => divmod(x, y, op == O::Floor)?,
+                O::Div if y != 0 && x.unsigned_abs().max(y.unsigned_abs()) < 1 << 53 => return Some(Ok(V::Float(x as f64 / y as f64))),
                 O::And => x & y, O::Or => x | y, O::Xor => x ^ y,
                 O::Shr if y >= 0 => x >> y.min(63),
                 O::Shl if (0..63).contains(&y) => x.checked_mul(1 << y)?,
                 _ => return None,
-            }))
+            })))
         }
         (Num::F(x), Num::F(y)) => (x, y, 2),
         (Num::I(x), Num::F(y)) => (x as f64, y, 3),
         (Num::F(x), Num::I(y)) => (x, y as f64, 4),
     };
     note(&p.t, k);
-    Some(V::Float(match op { O::Add => x + y, O::Sub => x - y, O::Mul => x * y, _ => return None }))
+    Some(Ok(V::Float(match op {
+        O::Add => x + y, O::Sub => x - y, O::Mul => x * y, O::Div if y != 0.0 => x / y,
+        O::Pow => return Some(power(x, y)), _ => return None,
+    })))
 }
 
 pub fn exec(c: &'static Code, r: Frame<'_>, pc: usize) -> Py<V> {
@@ -183,7 +188,7 @@ fn run(c: &'static Code, r: Frame<'_>, mut pc: usize) -> Py<usize> {
         match p.o {
             O::Add | O::Sub | O::Mul | O::And | O::Or | O::Xor | O::Shl | O::Shr => {
                 let v = match arithmetic(c, r, p.o, p, p.b, p.c) {
-                    Some(v) => v, None => calculate(c, p, r)?,
+                    Some(v) => v?, None => calculate(c, p, r)?,
                 };
                 put(r, p.a, v);
             }
@@ -474,12 +479,12 @@ pub fn step(c: &'static Code, p: &Op, r: Frame<'_>) -> Py<()> {
     let bounds = |x: u16| -> [V; 3] { core::array::from_fn(|i| r[x as usize + i].take()) };
     let v = match p.o {
         O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => {
-            if let Some(v) = arithmetic(c, r, p.o, p, p.b, p.c) { put(r, p.a, v); return Ok(()); }
+            if let Some(v) = arithmetic(c, r, p.o, p, p.b, p.c) { put(r, p.a, v?); return Ok(()); }
             calculate(c, p, r)? }
         O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot => { let y = compare(binary_op(p.o as u8), &see(c, r, p.b), &see(c, r, p.c))?; done(r, p.b); done(r, p.c); V::Bool(y) }
         O::Grow => {
             let op = binary_op(p.w.get());
-            if let Some(v) = arithmetic(c, r, ar(op), p, p.a, p.b) { put(r, p.a, v); return Ok(()); }
+            if let Some(v) = arithmetic(c, r, ar(op), p, p.a, p.b) { put(r, p.a, v?); return Ok(()); }
             let v = &see(c, r, p.b);
             let slot = &r[p.a as usize];
             // Keep string growth in place only when this register is the sole owner.
@@ -639,6 +644,25 @@ pub fn step(c: &'static Code, p: &Op, r: Frame<'_>) -> Py<()> {
         O::CallAll => { let mut a = of(p.b, 3); let (V::Dict(d), l) = (a.pop().unwrap(), a.pop().unwrap()) else { over("such arguments") }; let kw = d.r().iter().map(|(k, v)| { let k = k.bytes().unwrap_or_else(|| over("such arguments")); (g().intern(k), v.clone()) }).collect(); if !iterable(&l) { over("a star before such a thing") } call(&a[0], all(&l)?, kw)? }
         O::Method | O::MethodNamed => {
             let b = &r[p.b as usize..][..=p.c as usize];
+            if p.o == O::Method && p.c == 1 && b[0].inspect(|v| matches!(v, V::Mod(Mo::Math))) {
+                let a = &b[1];
+                if let Some(f) = a.inspect(num) {
+                    let f = f.f();
+                    let v = match known(p.x as u32) {
+                        Some(N::sqrt) if f >= 0.0 => Some(text::sqrt(f)),
+                        Some(N::fabs) => Some(f.abs()),
+                        Some(N::exp) if f < 700.0 => Some(crate::math::exp(f)),
+                        Some(N::log) if f > 0.0 => Some(crate::math::log(f)),
+                        _ => None,
+                    };
+                    if let Some(v) = v {
+                        note(&p.u, b[0].tag());
+                        b[0].clear(); a.clear();
+                        put(r, p.a, V::Float(v));
+                        return Ok(());
+                    }
+                }
+            }
             let mut n = p.c as usize;
             let mut kw = vec![];
             let owner = b[0].take();
@@ -665,19 +689,6 @@ pub fn step(c: &'static Code, p: &Op, r: Frame<'_>) -> Py<()> {
                     _ => call(&of(p.b + 1, n)),
                 }?;
                 put(r, p.a, v); return Ok(());
-            }
-            if let (V::Mod(Mo::Math), [a], true) = (&owner, args, kw.is_empty()) {
-                if let Some(f) = num(&a.read()) {
-                    let f = f.f();
-                    let v = match known(sym) {
-                        Some(N::sqrt) if f >= 0.0 => Some(text::sqrt(f)),
-                        Some(N::fabs) => Some(f.abs()),
-                        Some(N::exp) if f < 700.0 => Some(crate::math::exp(f)),
-                        Some(N::log) if f > 0.0 => Some(crate::math::log(f)),
-                        _ => None,
-                    };
-                    if let Some(v) = v { a.clear(); put(r, p.a, V::Float(v)); return Ok(()); }
-                }
             }
             match (&owner, known(sym), args, kw.is_empty()) {
                 (V::Dict(d), Some(N::get), [k, rest @ ..], true) if rest.len() <= 1 => {
@@ -830,6 +841,11 @@ fn within(a: &V, b: &V) -> Py<bool> {
 }
 pub fn bin(op: B, a: &V, b: &V) -> Py<V> { binary(op, a, b, false) }
 fn by_zero() -> Raised { crate::err::error!(ZeroDivisionError, "division by zero") }
+fn divmod(x: i64, y: i64, floor: bool) -> Option<i64> {
+    let r = x.checked_rem(y)?;
+    let low = r != 0 && (r < 0) != (y < 0);
+    Some(if floor { x / y - low as i64 } else if low { r + y } else { r })
+}
 /// Own: as in a += b.
 pub fn binary(op: B, a: &V, b: &V, own: bool) -> Py<V> {
     if let (Some(x), Some(y)) = (num(a), num(b)) {
@@ -838,7 +854,7 @@ pub fn binary(op: B, a: &V, b: &V, own: bool) -> Py<V> {
             let r = match op {
                 B::Add => x.checked_add(y), B::Sub => x.checked_sub(y), B::Mul => x.checked_mul(y),
                 B::Div => { if y == 0 { return Err(by_zero()) } if x.unsigned_abs().max(y.unsigned_abs()) >> 53 > 0 { None } else { return Ok(V::Float(x as f64 / y as f64)) } }
-                B::Floor | B::Mod => { if y == 0 { return Err(by_zero()) } if y == -1 && x == i64::MIN { None } else { let (q, r) = (x / y, x % y); let low = r != 0 && (r < 0) != (y < 0); Some(if op == B::Floor { q - low as i64 } else if low { r + y } else { r }) } }
+                B::Floor | B::Mod => { if y == 0 { return Err(by_zero()) } divmod(x, y, op == B::Floor) }
                 B::Pow => if y < 0 { return power(x as f64, y as f64) } else { u32::try_from(y).ok().and_then(|y| x.checked_pow(y)) },
                 B::And => Some(x & y), B::Or => Some(x | y), B::Xor => Some(x ^ y),
                 B::Shl => if (0..63).contains(&y) { x.checked_mul(1 << y) } else if x == 0 && y >= 0 { Some(0) } else { None }, B::Shr => if y < 0 { None } else { Some(x >> y.min(63)) }, _ => None,

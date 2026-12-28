@@ -280,12 +280,16 @@ fn is_key(a: &V, b: &V) -> bool { match (a, b) { (V::Short(i, a), V::Short(j, b)
 #[inline(always)]
 fn mix(h: u64, x: u64) -> u64 { let m = (h ^ x) as u128 * 0x9E37_79B9_7F4A_7C15_F39C_u128; (m >> 64) as u64 ^ m as u64 }
 fn long(b: &[u8]) -> u64 { let mut h = b.len() as u64; let mut c = b.chunks_exact(8); for x in &mut c { h = mix(h, u64::from_le_bytes(x.try_into().unwrap())); } let mut l = [0; 8]; l[..c.remainder().len()].copy_from_slice(c.remainder()); mix(mix(h, u64::from_le_bytes(l)), 77) }
+// Fibonacci hashing spreads consecutive and power-of-two spaced integers.
+// Equal bool, integer and floating-point keys must share the same hash.
+#[inline(always)]
+fn integer(i: i64) -> u64 { (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(16) }
 /// For a set (w is 1) or a dict, as a part of `all`.
 pub fn hash(v: &V, w: u8, all: &V) -> Py<u64> {
     Ok(match v {
-        V::Short(..) => { let [a, b] = words(v); mix(mix(a, 0x5bd1e995), b) } V::Int(i) => mix(1, *i as u64), V::Str(s) => long(s.b()),
-        V::None => 5, V::Bool(b) => mix(1, *b as u64),
-        V::Float(f) => if f.abs() < 9e18 && *f as i64 as f64 == *f { mix(1, *f as i64 as u64) } else if f.abs() >= 9e18 && f.is_finite() { let i = Big::from_f(*f).v(); hash(&i, w, all)? } else { mix(2, f.to_bits()) }, V::Big(b) => b.hash(), V::Class(k) => k.addr() as u64 >> 4,
+        V::Short(..) => { let [a, b] = words(v); mix(mix(a, 0x5bd1e995), b) } V::Int(i) => integer(*i), V::Str(s) => long(s.b()),
+        V::None => 5, V::Bool(b) => integer(*b as i64),
+        V::Float(f) => if f.abs() < 9e18 && *f as i64 as f64 == *f { integer(*f as i64) } else if f.abs() >= 9e18 && f.is_finite() { let i = Big::from_f(*f).v(); hash(&i, w, all)? } else { mix(2, f.to_bits()) }, V::Big(b) => b.hash(), V::Class(k) => k.addr() as u64 >> 4,
         V::Path(s) => mix(3, long(s.b())), V::Bytes(s) => mix(4, long(s.b())), V::Tuple(t) => t.iter().try_fold(9, |h, v| Ok(mix(h, hash(v, w, all)?)))?,
         V::Fn(a, b) => mix(*a as u64 + 10, *b as u64), V::Obj(o) => o.addr() as u64 >> 4, V::Fun(f) => f.addr() as u64 >> 4, V::List(_) | V::Dict(_) | V::Set(_) => fail!(TypeError, "cannot use '{}' as a {} (unhashable type: '{}')", kind(all), if w == 1 { "set element" } else { "dict key" }, kind(v)), _ => over("such a key"),
     })

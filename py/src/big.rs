@@ -88,6 +88,20 @@ fn ratio(a: &[u64], b: &[u64], neg: bool) -> Option<f64> {
 }
 /// What two whole numbers make, when 64 bits don't do.
 pub fn op(o: Op, a: &V, b: &V) -> Py<Option<V>> {
+    // A machine-word divisor needs no quotient or temporary Big operands.
+    if let (Op::Mod, V::Big(a), V::Int(d)) = (o, a, b) {
+        if *d == 0 { fail!(ZeroDivisionError, "division by zero") }
+        let r = a.d.iter().rev().fold(0, |r, &x| div2(r, x, d.unsigned_abs()).1) as i64;
+        let r = if a.neg { -r } else { r };
+        return Ok(Some(V::Int(if r != 0 && (r < 0) != (*d < 0) { r + d } else { r })));
+    }
+    if let (Op::Mul, V::Int(x), V::Int(y)) = (o, a, b) {
+        let n = *x as i128 * *y as i128;
+        let m = n.unsigned_abs();
+        let mut digits = vec![m as u64, (m >> 64) as u64];
+        trim(&mut digits);
+        return Ok(Some(Big::new(n < 0, digits).v()));
+    }
     let (Some(a), Some(b)) = (Big::of(a), Big::of(b)) else { return Ok(None) };
     Ok(Some(match o {
         Op::Add => a.add(&b, false), Op::Sub => a.add(&b, true), Op::Mul => Big::new(a.neg != b.neg, times(&a.d, &b.d)), Op::Floor => a.divide(&b)?.0, Op::Mod => a.divide(&b)?.1,
