@@ -5,6 +5,7 @@ extern crate alloc;
 use bare::{cli, crc::Mode, fs::{self, Fd}, prelude::*, rt, sys, time};
 use zip::Input;
 
+mod create;
 mod gzip;
 mod output;
 mod rpm;
@@ -17,6 +18,7 @@ type Args<'a> = &'a [Arg];
 pub fn main(args: Args) -> i32 {
     let tool = cli::base(args[0]);
     match tool {
+        b"zip" => create::run(args),
         b"unzip" | b"zipinfo" => unzip::run(args, tool == b"zipinfo"),
         b"gzip" | b"gunzip" | b"zcat" => gzip::run(args, tool),
         b"rpm2cpio" | b"rpm2archive" => rpm::run(args),
