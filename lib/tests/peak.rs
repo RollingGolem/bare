@@ -5,7 +5,7 @@
 extern crate alloc;
 use bare::sys;
 mod measure;
-bare::program!(main, false);
+bare::program!(main);
 unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
     if argc < 2 { return 2; }
     let timed = sys::from_c(*argv.add(1)) == b"--time";

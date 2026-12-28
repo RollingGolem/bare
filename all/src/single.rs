@@ -1,6 +1,6 @@
 // A command with its own SELinux entry point must never dispatch another tool.
 use bare::cli;
-bare::program!(main, false);
+bare::program!(main);
 
 unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let name = env!("CARGO_BIN_NAME").as_bytes();

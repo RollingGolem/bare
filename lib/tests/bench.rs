@@ -7,7 +7,7 @@ extern crate alloc;
 use bare::{cli, prelude::*, rt, sys};
 use core::{ptr, str};
 mod measure;
-bare::program!(main, false);
+bare::program!(main);
 
 fn env(key: &[u8]) -> Option<&'static str> { str::from_utf8(rt::getenv(key)?).ok() }
 fn open(path: &str, flags: i32) -> i32 {

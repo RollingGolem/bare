@@ -3,7 +3,7 @@
 #![no_main]
 extern crate alloc;
 use bare::{cli, path, rt, sys};
-bare::program!(main, true);
+bare::program!(main);
 
 type Main = fn(&[&'static [u8]]) -> i32;
 // The package uses these same groups to install links and restore the previous programs.

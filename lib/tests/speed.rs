@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate alloc;
 use bare::{locale::Coll, regex::{Mode, Regex, Syn, Whole}, rt, scan::Scan, sys};
-bare::program!(main, false);
+bare::program!(main);
 unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     // perf_event_open: this program's cycles, without the kernel's.
     let mut a = [0u32; 32];

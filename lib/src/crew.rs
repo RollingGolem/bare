@@ -3,14 +3,14 @@
 // Whichever thread finishes the next slot in line passes its output on. The earliest task is always done first, and if too
 // much waits for its turn, none that are later than all begun so far.
 use crate::{prelude::*, thread::{self, Lock}};
-use core::{ffi::c_void, ptr::null_mut, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*}};
+use core::{ptr::null_mut, sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*}};
 
 pub struct Slot<P> { done: AtomicBool, next: AtomicPtr<Slot<P>>, /** Its place in the output, and how much after it is its own to give away. If that runs out, places are equal and tasks done in some other order. */ at: u128, span: u128, piece: P }
 fn slot<P: Default>(next: *mut Slot<P>, at: u128, span: u128) -> *mut Slot<P> { Box::into_raw(Box::new(Slot { at, span, done: AtomicBool::new(false), next: AtomicPtr::new(next), piece: P::default() })) }
 pub trait Job: Sync + Sized + 'static {
-    type Task;
+    type Task: Send;
     /// What a task leaves for the output.
-    type Piece: Default;
+    type Piece: Default + Send;
     /// What each thread keeps between tasks.
     type Worker;
     fn crew(&self) -> &Crew<Self>;
@@ -71,8 +71,8 @@ impl<J: Job> Crew<J> {
     }
     #[cold]
     fn grow(&self, j: &'static J) {
-        extern "C" fn go<J: Job>(j: *mut c_void) { let j: &'static J = unsafe { &*(j as *const J) }; let mut w = j.hire(); j.crew().go(j, &mut w, false) }
-        if self.threads.fetch_add(1, Relaxed) >= self.cpus || !thread::spawn(go::<J>, j as *const J as *mut c_void) { self.threads.fetch_sub(1, Relaxed); }
+        fn go<J: Job>(j: &'static J) { let mut w = j.hire(); j.crew().go(j, &mut w, false) }
+        if self.threads.fetch_add(1, Relaxed) >= self.cpus || !thread::spawn(go::<J>, j) { self.threads.fetch_sub(1, Relaxed); }
     }
     fn close(&self, j: &J, s: *mut Slot<J::Piece>, p: J::Piece) {
         self.held.fetch_add(J::size(&p), Relaxed);

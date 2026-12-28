@@ -15,7 +15,7 @@ mod print;
 mod shell;
 mod vars;
 
-bare::program!(main, false);
+bare::program!(main);
 #[allow(unused_imports)] use bare::{locale, num, pattern, prelude, regex, sys, time};
 use prelude::*;
 

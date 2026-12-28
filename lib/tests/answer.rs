@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate alloc;
 use bare::{date, locale as loc, net, num, prelude::*, regex, rt, sys, time};
-bare::program!(main, false);
+bare::program!(main);
 unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     let mut b = vec![];
     let _ = sys::read_all(0, &mut b);

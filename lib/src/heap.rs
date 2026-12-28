@@ -1,12 +1,11 @@
 // Allocator without headers or locks: sizes come from Layout, and every thread has its own heap.
-// Alloc<true> is for programs with threads.
 // Up to 512 bytes: 16-byte classes. Up to 128 KB: four classes per doubling. Above that: whole pages from mmap,
 // with a few freed blocks kept, because faulting fresh pages in costs more than anything else here.
 use crate::rt;
 use alloc::alloc::{GlobalAlloc, Layout};
 use core::{ptr::{addr_of, addr_of_mut, null_mut}, sync::atomic::{AtomicBool, AtomicPtr, Ordering::{Acquire, Relaxed, Release}}};
 
-pub struct Alloc<const THREADS: bool>;
+pub struct Alloc;
 
 /// Large buffers get their own mmap. Include the last page so mremap can grow it.
 pub fn large_pages(data: &mut alloc::vec::Vec<u8>) {
@@ -39,7 +38,7 @@ fn spare<R>(c: usize, f: impl FnOnce(&AtomicPtr<u8>) -> R) -> R {
 }
 static THREADED: AtomicBool = AtomicBool::new(false);
 /// Makes h, which is zeroed or the main heap, the calling thread's.
-unsafe fn adopt(h: *mut Heap) { (*h).me = h as usize; if (*h).chunk == 0 { (*h).chunk = 128 << 10; } rt::call(158, 0x1002, h as usize, 0, 0, 0, 0); } // arch_prctl, SET_FS
+unsafe fn adopt(h: *mut Heap) { (*h).me = h as usize; if (*h).chunk == 0 { (*h).chunk = 128 << 10; } if rt::call(158, 0x1002, h as usize, 0, 0, 0, 0) != 0 { crate::sys::_exit(127); } } // arch_prctl, SET_FS
 /// Before the first thread starts.
 pub unsafe fn share() { if !THREADED.load(Relaxed) { adopt(addr_of_mut!(MAIN)); THREADED.store(true, Relaxed); } }
 /// First thing on a new thread, with a zeroed h.
@@ -60,7 +59,20 @@ unsafe fn map(n: usize) -> *mut u8 {
     if r as usize > -4096isize as usize { null_mut() } else { r as *mut u8 }
 }
 unsafe fn unmap(p: *mut u8, n: usize) { rt::call(11, p as usize, n, 0, 0, 0, 0); }
-// Every alignment our programs ask for is at most 16.
+// Small blocks are 16-byte aligned. Over-aligned requests need their own pages.
+#[cold]
+unsafe fn aligned(l: Layout) -> *mut u8 {
+    let n = pages(l.size());
+    let extra = l.align().saturating_sub(4096);
+    let Some(size) = n.checked_add(extra) else { return null_mut() };
+    let p = map(size);
+    if p.is_null() || extra == 0 { return p; }
+    let before = p.addr().wrapping_neg() & (l.align() - 1);
+    if before != 0 { unmap(p, before); }
+    if before < extra { unmap(p.add(before + n), extra - before); }
+    p.add(before)
+}
+
 impl Heap {
     #[cold]
     unsafe fn refill(&mut self, c: usize, n: usize) -> *mut u8 {
@@ -111,6 +123,7 @@ impl Heap {
     }
     #[inline]
     unsafe fn get(&mut self, l: Layout) -> *mut u8 {
+        if l.align() > 16 { return aligned(l); }
         if l.size() > MAX { return self.big(l.size()).0; }
         let (c, n) = class(l.size());
         let p = self.free[c];
@@ -121,6 +134,7 @@ impl Heap {
     }
     #[inline]
     unsafe fn put(&mut self, p: *mut u8, l: Layout) {
+        if l.align() > 16 { return unmap(p, pages(l.size())); }
         if l.size() > MAX { return self.free_big(p, l.size()); }
         let (c, n) = class(l.size());
         *(p as *mut *mut u8) = self.free[c];
@@ -129,47 +143,47 @@ impl Heap {
         if self.held[c] > SHARE { self.share(c); }
     }
     unsafe fn get_zeroed(&mut self, l: Layout) -> *mut u8 {
+        if l.align() > 16 { return aligned(l); }
         if l.size() > MAX { let (p, z) = self.big(l.size()); if !z && !p.is_null() { core::ptr::write_bytes(p, 0, l.size()); } return p; }
         let p = self.get(l);
         if !p.is_null() { core::ptr::write_bytes(p, 0, l.size()); }
         p
     }
     unsafe fn resize(&mut self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        if l.size() > MAX && n > MAX {
+        if l.align() <= 16 && l.size() > MAX && n > MAX {
             if pages(l.size()) == pages(n) { return p; }
             let r = rt::call(25, p as usize, pages(l.size()), pages(n), 1, 0, 0); // mremap, MAYMOVE
             return if r as usize > -4096isize as usize { null_mut() } else { r as *mut u8 };
         }
-        if l.size() <= MAX && n <= MAX && class(l.size()).0 == class(n).0 { return p; }
-        let q = self.get(Layout::from_size_align_unchecked(n, l.align()));
+        if l.align() <= 16 && l.size() <= MAX && n <= MAX && class(l.size()).0 == class(n).0 { return p; }
+        let Ok(layout) = Layout::from_size_align(n, l.align()) else { return null_mut() };
+        let q = self.get(layout);
         if !q.is_null() { core::ptr::copy_nonoverlapping(p, q, l.size().min(n)); self.put(p, l); }
         q
     }
 }
 /// The calling thread's heap.
 #[inline(always)]
-unsafe fn local<const THREADS: bool>() -> *mut Heap {
-    if !THREADS || !THREADED.load(Relaxed) { return addr_of_mut!(MAIN); }
+unsafe fn local() -> *mut Heap {
+    if !THREADED.load(Relaxed) { return addr_of_mut!(MAIN); }
     let h: *mut Heap;
     core::arch::asm!("mov {}, fs:[0]", out(reg) h, options(nostack, readonly, preserves_flags));
     h
 }
-#[inline(always)]
-unsafe fn mine<const THREADS: bool>() -> &'static mut Heap { &mut *local::<THREADS>() }
-pub(crate) unsafe fn errno() -> *mut i32 { addr_of_mut!((*local::<true>()).errno) }
-unsafe impl<const THREADS: bool> GlobalAlloc for Alloc<THREADS> {
+pub(crate) unsafe fn errno() -> *mut i32 { addr_of_mut!((*local()).errno) }
+unsafe impl GlobalAlloc for Alloc {
     #[inline]
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 { mine::<THREADS>().get(l) }
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { (*local()).get(l) }
     #[inline]
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { mine::<THREADS>().put(p, l) }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { mine::<THREADS>().get_zeroed(l) }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { mine::<THREADS>().resize(p, l, n) }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { (*local()).put(p, l) }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { (*local()).get_zeroed(l) }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 { (*local()).resize(p, l, n) }
 }
 
 /// Return cached mappings before a phase that needs different sizes.
 pub fn trim() {
     unsafe {
-        for (p, n) in &mut mine::<true>().kept {
+        for (p, n) in &mut (*local()).kept {
             if *n != 0 { unmap(*p, *n); *p = null_mut(); *n = 0; }
         }
     }
