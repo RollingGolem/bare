@@ -1,0 +1,5 @@
+!touch -d @-0.25 t; touch -a -r t -d '1 day' empty; stat -c '%.X %.Y' t empty
+!touch -c missing; touch -h -t 202402291230.45 dir/bad; stat -c '%Y' dir/bad
+!touch -t 202603080230 missing
+!touch --time=modify -d 'TZ="UTC" 2024-10-31 12:00' new; stat -c '%Y' new
+!touch -r t -t 202002040000 empty

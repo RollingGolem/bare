@@ -1,0 +1,6 @@
+df --output=source,fstype,size,file,target --total t dir
+df --direct --output=file,target dir/good dir/a.c
+df -BKiB --output=size,file t empty
+df -P --output=used t
+df --output=target --output=target t
+df -t tmpfs -x tmpfs t

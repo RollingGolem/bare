@@ -1,0 +1,7 @@
+stat -c '%N %F %m %a %A %Hd:%Ld %s' dir/good dir/bad 'dir/a b' dir/pipe empty
+stat --cached=always -L --printf='%n|%y|%+.6Y|%.Y|%#06a\n' dir/good t
+stat -fc '%n %i %t %T %s %S %l' dir t
+stat -c '%w|%W|%x|%y|%z' t
+stat --printf='\x41\101\0%n\n' dir
+QUOTING_STYLE=invalid stat -c '%%N %5N' 'dir/a b'
+stat -c '%5%' missing t

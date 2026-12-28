@@ -1,0 +1,9 @@
+date -ud @-0.0000000001 '+%FT%T.%N %s %3N %-3N %:z'
+date -ud 'TZ="Asia/Kathmandu" 2024-02-29 12:34:56.789' -Ins
+date -d '2026-01-01 +1 day ago' --rfc-3339=ns
+date -d '2021-03-14 02:30:00'
+date -d '2021-11-07 01:30:00 CST' -R
+date -d '2021-01-01 00:00:00 9223372036854775807 hours'
+date -r t '+%G-W%V-%u %F %X %s.%N %:::z'
+printf '%s\n' @0 invalid '2026-02-28 +1 day' '29.2.24 13:00' '1.2. 3:4:5.6' @1 | date -uf - '+%F %T.%N'
+printf '%s\n' '2024-01-01' 'TZ="America/Chicago" 2024-11-03 01:30' '2024-06-01' 'TZ="America/Chicago" 2024-11-03 01:30' | date -f - '+%FT%T%z'
