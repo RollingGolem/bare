@@ -4,17 +4,28 @@
 extern crate alloc;
 pub mod cat;
 pub mod checksum;
+pub mod cut;
+pub mod date;
+pub mod df;
 pub mod dircolors;
 pub mod du;
 pub mod exec;
+pub mod expand;
 pub mod head;
 pub mod identity;
+pub mod join;
 pub mod ls;
 pub mod mode;
 pub mod names;
+pub mod paste;
 pub mod paths;
 pub mod sessions;
+pub mod sleep;
+pub mod stat;
 pub mod tail;
+pub mod touch;
+pub mod tr;
+pub mod unexpand;
 pub mod wc;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
