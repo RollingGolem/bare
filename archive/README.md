@@ -4,6 +4,8 @@
 
 `unzip` and `zipinfo` list, filter, test and read stored or deflated ZIP members. Extraction checks member paths, file types, destination collisions and CRCs before creating directories. It publishes complete files without following symlinks or replacing existing names.
 
-`gzip`, `gunzip` and `zcat` handle streams, concatenated members, listing, testing and fresh files with `-k`. Compression supports levels 1 through 9. The `zip` crate supplies DEFLATE for these commands and Git.
+`gzip`, `gunzip` and `zcat` handle streams, concatenated members, listing, testing and fresh files with `-k`. Compression supports levels 1 through 9. The [zip](../zip) crate supplies DEFLATE for these commands and Git.
+
+`rpm2cpio` and `rpm2archive -n -f cpio` unpack supported gzip or Zstandard RPM payloads up to 13 MiB. The [Zstandard](../zstd) decoder also serves `zstd -dc`, `zstd -t` and their aliases. Other compressors have their own crates for [bzip2](../bzip2) and [XZ](../xz).
 
 Other cases go to the original command, including encrypted archives, ZIP64 directories, links, overwrites, source removal and gzip recursion. `BARE_ONLY=1` makes a handoff exit 125.

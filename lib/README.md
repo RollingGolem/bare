@@ -1,22 +1,26 @@
 # lib
 
-What our tools are built on: everything a C library and the usual packages would provide. x86-64 Linux, `no_std` Rust with `alloc`.
+The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 
 | File | Role |
 |---|---|
 | `rt.rs` | Program entry, system calls, memory and byte-search primitives |
-| `heap.rs` | Allocator without headers or locks; every thread has its own heap |
-| `thread.rs`, `crew.rs` | Threads, futexes, a small lock; work shared by threads whose output stays in order |
-| `cli.rs`, `quote.rs` | Options as getopt_long reads them, messages, output; names quoted as GNU's tools do |
-| `proc.rs` | Starts programs; command lines filled with as many arguments as fit |
+| `heap.rs` | Per-thread allocator without headers or locks |
+| `thread.rs`, `crew.rs` | Threads, futexes, locks and ordered parallel work |
+| `cli.rs`, `quote.rs` | Options, diagnostics, GNU quoting and handoff to an original executable |
+| `proc.rs` | Child processes, argument limits, exit status and resource usage |
+| `fs.rs`, `path.rs` | Owned descriptors, pinned directories, paths and input snapshots |
 | `sys.rs` | The system interface, named after the C functions it stands in for |
 | `regex.rs`, `perl.rs` | glibc's, GNU grep's, Perl's and Rust's regular expressions |
 | `scan.rs` | Finds the lines of a text that a regular expression matches |
 | `locale.rs`, `tables.rs`, `locale.bin` | Character classes, case and sort order of glibc's C and UTF-8 locales |
 | `unicode.rs`, `unicode.bin` | Unicode's properties, for `\p{...}` |
 | `pattern.rs` | Shell patterns and pathname expansion |
-| `num.rs`, `time.rs`, `date.rs` | Number formatting and parsing; time zones and dates; dates as GNU's `date -d` reads them |
-| `net.rs`, `ids.rs` | Accounts, host names and connections; names of users and groups |
+| `num.rs`, `decimal.rs` | Number formatting, parsing and arbitrary-precision decimal arithmetic |
+| `time.rs`, `date.rs` | Time zones and dates, including GNU `date -d` syntax |
+| `net.rs`, `ids.rs` | Host names, connections, users and groups |
+| `term.rs` | Compiled terminfo entries |
+| `crc.rs`, `sha.rs` | Integrity checks shared by checksums, archive readers and Git |
 
 A program is `bare::program!(main, threads);` and `unsafe fn main(argc, argv, envp) -> i32`. One that does nothing is 616 bytes.
 

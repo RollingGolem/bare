@@ -1,4 +1,4 @@
-// GNU coreutils on Linux. The dispatcher checks the locale before entering a tool.
+// File, text and system tools. The dispatcher checks the locale before entering a tool.
 #![no_std]
 #[macro_use]
 extern crate alloc;
