@@ -14,6 +14,8 @@ jq -nc 'reduce inputs as $x ({n:0,sum:0}; .n += 1 | .sum += $x)' num
 jq -sc '[length,min,max,add,.[-3:]]' num
 printf '%s\n' '{"x":[1,{"a":null}],"y":[true,[]]}' | jq --stream -c .
 printf '%s\n' '{"x":[1,]}' 'true' | jq --stream-errors -c .
+printf '\0361\n\036[2,]\n\036{"ok":true}\n' | jq --seq -sc .
+printf '\036[1,\0362\n\036["x"]\n' | jq --seq --stream-errors -c .
 printf '%s\n' '[{"a":1},{"a":2}]' | jq --stream -nc 'fromstream(1|truncate_stream(inputs))'
 jq -nc '[range(6)|{n:.,odd:(.%2==1)}] | group_by(.odd) | map({odd:.[0].odd,values:map(.n),sum:add(.[].n)})'
 jq -nc '[{k:"z",v:1},{k:"x",v:0},{k:"z",v:2}] | [sort_by(.k, -.v), unique_by(.k), max_by(.v), INDEX(.k)]'

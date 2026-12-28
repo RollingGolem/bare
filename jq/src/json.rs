@@ -14,9 +14,16 @@ pub struct Json {
     column: usize,
     bom: usize,
     pub stream: bool,
+    pub seq: bool,
+    started: bool,
+    whitespace: bool,
+    to_rs: usize,
     end: Option<V>,
     keys: Vec<Option<Rc<str>>>,
 }
+
+const RS:u8 = 0x1e;
+const TRUNCATED:&str = "Potentially truncated top-level numeric value";
 
 struct Frame {
     object: bool,
@@ -65,7 +72,7 @@ fn literal(s: &[u8]) -> R<V,&'static str> {
     match s {
         b"true" => Ok(V::Bool(true)), b"false" => Ok(V::Bool(false)), b"null" => Ok(V::Null),
         [b't' | b'f', ..] | [b'n', b'u', ..] => Err("Invalid literal"),
-        _ => value::number(s).ok_or("Invalid numeric literal"),
+        _ => value::number(s).or_else(|| value::number(&s[..rt::memchr(s,0)?])).ok_or("Invalid numeric literal"),
     }
 }
 
@@ -215,22 +222,76 @@ impl Json {
         }
         Ok(None)
     }
+    fn sequence(&mut self,data:&mut &[u8],eof:bool) -> R<Option<V>,&'static str> {
+        if eof && self.bom > 3 { return Ok(None); }
+        if !self.started {
+            if let Some(i) = rt::memchr(data,RS) {
+                *data = &data[i+1..];
+                self.started = true;
+            } else {
+                *data = &[];
+                if eof { self.started = true; return Err("Unfinished abandoned text"); }
+            }
+            return Ok(None);
+        }
+        if data.first() == Some(&RS) {
+            *data = &data[1..];
+            let mut event = None;
+            if !self.stack.is_empty() {
+                if self.stream || !self.whitespace { return Err("Truncated value"); }
+            } else if !self.tail.is_empty() {
+                let token = literal(&self.tail);
+                if !self.stream {
+                    return Err(if token.is_ok_and(|v| v.num().is_some()) { TRUNCATED } else { "Truncated value" });
+                }
+                let v = token?;
+                if !self.quoted { event = self.item(v)?; }
+            }
+            self.reset();
+            return Ok(event);
+        }
+        // Cache the boundary while --stream returns multiple events from the same chunk.
+        let n = if self.to_rs > 0 { self.to_rs } else { rt::memchr(data,RS).unwrap_or(data.len()) };
+        let mut part = &data[..n];
+        let v = self.parse(&mut part,eof);
+        self.to_rs = part.len();
+        let consumed = n-part.len();
+        if consumed > 0 { self.whitespace = !self.quoted && data[consumed-1].is_ascii_whitespace(); }
+        *data = &data[consumed..];
+        let value = v?;
+        if eof && !self.stream && value.as_ref().and_then(V::num).is_some() { return Err(TRUNCATED); }
+        Ok(value)
+    }
     pub fn next(&mut self, data: &mut &[u8], eof: bool) -> R<Option<V>, String> {
         while self.bom < 3 && !data.is_empty() {
             if self.bom == 0 && data[0] != 0xef { self.bom = 3; break; }
-            if data[0] != b"\xef\xbb\xbf"[self.bom] { return Err("Malformed BOM".into()); }
+            if data[0] != b"\xef\xbb\xbf"[self.bom] {
+                if !self.seq { return Err("Malformed BOM".into()); }
+                self.bom = 4; self.started = true; break;
+            }
             self.bom += 1; *data = &data[1..];
         }
         let before = *data;
-        let result = self.parse(data,eof);
-        let mut read = &before[..before.len()-data.len()];
-        while let Some(i) = rt::memchr(read,b'\n') {
-            self.line += 1; self.column = 0; read = &read[i+1..];
+        let result = if self.seq && self.end.is_none() { self.sequence(data,eof) } else { self.parse(data,eof) };
+        if eof {
+            let mut read = &before[..before.len()-data.len()];
+            while let Some(i) = rt::memchr(read,b'\n') {
+                self.line += 1; self.column = 0; read = &read[i+1..];
+            }
+            self.column += read.len();
+        } else {
+            // Input::more splits at newlines. Finish a whole JSON line in one pass.
+            if *data == b"\n" && result.is_ok() {
+                *data = &[];
+                if self.seq { self.to_rs = 0; self.whitespace = true; }
+            }
+            if data.is_empty() && before.last() == Some(&b'\n') { self.line += 1; self.column = 0; }
+            else { self.column += before.len()-data.len(); }
         }
-        self.column += read.len();
         result.map_err(|why| {
-            let at_eof = eof && data.is_empty() && (why.starts_with("Unfinished") || ((why.contains("literal") || why.starts_with("Expected separator")) && !before.last().is_some_and(|b| b.is_ascii_whitespace() || b"[]{}:,\"".contains(b))));
-            format!("{why}{} at line {}, column {}",if at_eof { " at EOF" } else { "" },self.line+1,self.column)
+            let at_eof = eof && data.is_empty() && (why == TRUNCATED || why.starts_with("Unfinished") || ((why.contains("literal") || why.starts_with("Expected separator")) && !before.last().is_some_and(|b| b.is_ascii_whitespace() || b"[]{}:,\"".contains(b))));
+            let suffix = if self.seq && !eof && before.first() != Some(&RS) { " (need RS to resync)" } else { "" };
+            format!("{why}{} at line {}, column {}{suffix}",if at_eof { " at EOF" } else { "" },self.line+1,self.column)
         })
     }
 }

@@ -43,6 +43,7 @@ struct Output {
     raw: bool,
     nul: bool,
     join: bool,
+    seq: bool,
     flush: bool,
     buf: String,
     last: Option<bool>,
@@ -55,7 +56,10 @@ impl Output {
             self.buf.push_str(s);
         } else if self.raw && self.print.ascii && matches!(v,V::Str(_)) {
             Print { ascii:true, ..Default::default() }.dump(&v,&mut self.buf,0);
-        } else { self.print.dump(&v,&mut self.buf,0); }
+        } else {
+            if self.seq { self.buf.push('\x1e'); }
+            self.print.dump(&v,&mut self.buf,0);
+        }
         if self.nul { self.buf.push('\0'); }
         else if !self.join { self.buf.push('\n'); }
         if self.flush || self.buf.len() >= 65536 { print::flush(&mut self.buf); }
@@ -113,6 +117,7 @@ impl Options {
                 b"--from-file" => b"f",
                 b"--raw-output0" => { out.nul = true; b"r" }
                 b"--unbuffered" => { out.flush = true; continue; }
+                b"--seq" => { input.json.seq = true; out.seq = true; continue; }
                 b"--tab" => { out.print.indent = Some(-1); continue; }
                 b"--indent" => {
                     let s = words.next().unwrap_or_else(|| bad("--indent takes one parameter"));
@@ -223,7 +228,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut status = 0;
     loop {
         let v = if opt.null { V::Null } else {
-            match ctx.input.next() {
+            match ctx.input.next(true) {
                 Ok(Some(v)) => v,
                 Ok(None) => break,
                 Err(e) => { message(&[b"parse error: ",e.as_bytes()]); status = 5; break; }

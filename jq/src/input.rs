@@ -80,7 +80,7 @@ impl Input {
         }
         (self.slurp || !buf.is_empty()).then(|| V::Str(text(&buf)))
     }
-    fn read_json(&mut self) -> R<Option<V>,String> {
+    fn read_json(&mut self,top:bool) -> R<Option<V>,String> {
         loop {
             let eof = !self.json.has_end() && !self.more();
             let mut data = &self.buf[self.pos..self.end];
@@ -89,24 +89,24 @@ impl Input {
             match v {
                 Ok(None) if !eof => (),
                 Err(e) => {
-                    self.pos = self.end;
-                    let event = if self.stream_errors && e != "Malformed BOM" {
-                        Ok(Some(V::array(vec![V::s(&e),self.json.path()])))
-                    } else { Err(e) };
+                    if !self.json.seq { self.pos = self.end; }
+                    let event = (self.stream_errors && e != "Malformed BOM").then(|| V::array(vec![V::s(&e),self.json.path()]));
                     self.json.reset();
-                    return event;
+                    if event.is_some() { return Ok(event); }
+                    if !top || !self.json.seq { return Err(e); }
+                    message(&[b"ignoring parse error: ",e.as_bytes()]);
                 }
                 _ => return v,
             }
         }
     }
-    pub fn next(&mut self) -> R<Option<V>,String> {
+    pub fn next(&mut self,top:bool) -> R<Option<V>,String> {
         if self.done { return Ok(None); }
         if self.slurp { self.done = true; }
         if self.raw { return Ok(self.read_raw()); }
-        if !self.slurp { return self.read_json(); }
+        if !self.slurp { return self.read_json(top); }
         let mut rows = vec![];
-        while let Some(v) = self.read_json()? { rows.push(v); }
+        while let Some(v) = self.read_json(top)? { rows.push(v); }
         Ok(Some(V::array(rows)))
     }
 }

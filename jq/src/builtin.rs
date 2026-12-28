@@ -63,7 +63,7 @@ impl Func {
             Empty => return Ok(()),
             Input | Inputs => {
                 loop {
-                    match ctx.input.next() {
+                    match ctx.input.next(false) {
                         Ok(Some(x)) => { out(ctx,x)?; if self == Input { return Ok(()); } }
                         Ok(None) if self == Input => return err("break"),
                         Ok(None) => return Ok(()),
