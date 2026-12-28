@@ -9,7 +9,7 @@ fn node(path: &[u8], minor: u64) -> Option<Fd> {
     let s = fd.stat().ok()?;
     // The vendor tool requires read and write access. We only open for reading.
     (fs::kind(&s) == 0o020000 && s.rdev == (195 << 8 | minor)
-        && unsafe { sys::faccessat(fd.0, c"".as_ptr().cast(), 6, 0x1000) } == 0).then_some(fd)
+        && sys::faccessat(fd.0, b"\0", 6, 0x1000) == 0).then_some(fd)
 }
 
 fn ioctl<T>(ctl: &Fd, nr: u8, data: &mut T) -> Option<()> {

@@ -151,7 +151,7 @@ fn write_error(o: &Options, n: usize, e: i32) -> i32 {
 fn stream(o: &Options, fd: i32, size: Option<usize>, dst: i32) -> i32 {
     let mut status = None;
     let result = zstd::encode(size, o.check,
-        |pos, buf| unsafe { read(fd, pos, buf.as_mut_ptr(), buf.len()) },
+        |pos, buf| fs::read_some(fd, (fd != 0).then_some(pos), buf),
         |buf| sys::write_all(dst, buf).inspect_err(|&e| status = Some(write_error(o, buf.len(), e))));
     match result {
         Ok(()) => 0,
@@ -213,14 +213,13 @@ fn create(o: &Options) -> Option<i32> {
         let dest = [base, b".zst"].concat();
         if !matches!(sys::stat_at(dir.0, &sys::cstr(&dest), false), Err(sys::ENOENT)) { return None; }
         dir.plain()?;
-        let temp = output::temporary(dir.0, 0o600).ok()?;
+        let temp = output::temporary(&dir, 0o600).ok()?;
         if temp.stat().ok()?.gid != st.gid { return None; }
         Some((temp, dest))
     };
     // A virtual file may advertise a size unrelated to its contents.
     if st.blocks == 0 {
-        let mut b = 0;
-        if unsafe { read(file.0, n.saturating_sub(1), &mut b, 1) }.ok()? != (n != 0) as usize { return None; }
+        if fs::read_some(file.0, Some(n.saturating_sub(1)), &mut [0]).ok()? != (n != 0) as usize { return None; }
     }
     let Some((temp, dest)) = output else { return Some(stream(o, file.0, Some(n), 1)); };
     let status = stream(o, file.0, Some(n), temp.0);
@@ -231,7 +230,7 @@ fn create(o: &Options) -> Option<i32> {
     }
     let times = [sys::Timespec { sec: 0, nsec: 0x3ffffffe }, sys::Timespec { sec: st.mtime, nsec: st.mtimensec }];
     let packed = if o.quiet == 0 { temp.stat().ok().map(|s| s.size as usize) } else { None };
-    if let Err(e) = output::metadata(&temp, Some(st.mode & 0o777), times).and_then(|_| output::publish(temp, dir.0, &dest)) {
+    if let Err(e) = output::metadata(&temp, Some(st.mode & 0o777), times).and_then(|_| output::publish(temp, &dir, &dest)) {
         return Some(o.failure(&[name, b".zst"].concat(), &sys::strerr(e)));
     }
     if let Some(packed) = packed { compressed(name, n, packed); }

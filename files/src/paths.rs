@@ -54,7 +54,7 @@ fn same(a: &sys::Stat, b: &sys::Stat) -> bool { id(a) == id(b) }
 fn result(r: isize) -> Result<i32, i32> { if r < 0 { Err(-r as i32) } else { Ok(r as i32) } }
 // An invalid descriptor tests the flag support without touching a file.
 fn access_supported() -> bool {
-    unsafe { sys::faccessat(-1, c"".as_ptr().cast(), 0, AT_EMPTY_PATH as i32 | 0x200) < 0 && sys::errno() == EBADF }
+    sys::faccessat(-1, b"\0", 0, AT_EMPTY_PATH as i32 | 0x200) < 0 && sys::errno() == EBADF
 }
 
 fn openat(d: i32, p0: &[u8], flags: i32, mode: u32) -> Result<Fd, i32> {

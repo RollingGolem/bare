@@ -315,6 +315,35 @@ unsafe fn count32(p: *const u8, len: usize, c: u8) -> usize {
     if i < len { n += (ones(len - 32) >> (32 - (len - i))).count_ones() as usize; }
     n
 }
+/// Wrapping byte sum for tar, cpio and System V sum. Both loops operate on
+/// complete vectors. SSE2 is part of x86-64, wider instructions need OS support.
+pub fn byte_sum(bytes: &[u8]) -> u32 {
+    if has(2) && bytes.len() >= 64 { unsafe { sum64(bytes) } } else { unsafe { sum16(bytes) } }
+}
+#[target_feature(enable = "sse2")]
+fn sum16(bytes: &[u8]) -> u32 {
+    let mut sum = _mm_setzero_si128();
+    let (parts, rest) = bytes.as_chunks::<16>();
+    for p in parts {
+        let [a, b] = *p.as_chunks::<8>().0.first_chunk::<2>().unwrap();
+        let x = _mm_set_epi64x(i64::from_le_bytes(b), i64::from_le_bytes(a));
+        sum = _mm_add_epi64(sum, _mm_sad_epu8(x, _mm_setzero_si128()));
+    }
+    let n = _mm_cvtsi128_si32(_mm_add_epi64(sum, _mm_srli_si128::<8>(sum))) as u32;
+    rest.iter().fold(n, |s, &b| s.wrapping_add(b as u32))
+}
+#[target_feature(enable = "avx512f,avx512bw")]
+fn sum64(bytes: &[u8]) -> u32 {
+    let mut sum = _mm512_setzero_si512();
+    let (parts, rest) = bytes.as_chunks::<64>();
+    for p in parts {
+        let [a,b,c,d,e,f,g,h] = p.as_chunks::<8>().0.first_chunk::<8>().unwrap().map(i64::from_le_bytes);
+        let x = _mm512_set_epi64(h,g,f,e,d,c,b,a);
+        sum = _mm512_add_epi64(sum, _mm512_sad_epu8(x, _mm512_setzero_si512()));
+    }
+    (_mm512_reduce_add_epi64(sum) as u32).wrapping_add(sum16(rest))
+}
+
 /// A byte, or a letter in either case (then `fold` is the bit that differs), and how far on it is.
 #[derive(Clone, Copy)]
 pub struct Rare { pub at: usize, pub byte: u8, pub fold: u8 }

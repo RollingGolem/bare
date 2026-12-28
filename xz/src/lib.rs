@@ -140,9 +140,7 @@ impl Chunks<'_, '_> {
 fn reserve(data: &mut Vec<u8>, n: usize) -> Option<()> {
     if data.capacity() < n {
         data.try_reserve_exact(n).ok()?;
-        if n >= 2 << 20 {
-            unsafe { bare::rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); } // MADV_HUGEPAGE
-        }
+        bare::heap::large_pages(data);
     }
     Some(())
 }

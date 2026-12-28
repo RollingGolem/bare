@@ -28,21 +28,17 @@ fn note(bytes: &[u8]) { let _ = sys::write_all(2, bytes); }
 struct Input { fd: i32, range: Option<(usize, usize)> }
 impl Input {
     fn read(&mut self, dst: &mut [u8]) -> Result<usize> {
-        let (call, pos, size) = match self.range {
-            None => (0, 0, dst.len()),
-            Some((pos, end)) => (17, pos, dst.len().min(end - pos)),
+        let (offset, size) = match self.range {
+            None => (None, dst.len()),
+            Some((pos, end)) => (Some(pos), dst.len().min(end - pos)),
         };
         if size == 0 { return Ok(0); }
-        loop {
-            let n = unsafe { rt::call(call, self.fd as usize, dst.as_mut_ptr() as usize, size, pos, 0, 0) };
-            if n == -(sys::EINTR as isize) { continue; }
-            if n < 0 { return Err(Io(-n as i32)); }
-            if let Some((pos, _)) = &mut self.range {
-                if n == 0 { return Err(Short); }
-                *pos += n as usize;
-            }
-            return Ok(n as usize);
+        let n = bare::fs::read_some(self.fd, offset, &mut dst[..size]).map_err(Io)?;
+        if let Some((pos, _)) = &mut self.range {
+            if n == 0 { return Err(Short); }
+            *pos += n;
         }
+        Ok(n)
     }
 }
 

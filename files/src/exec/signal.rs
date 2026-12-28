@@ -47,10 +47,7 @@ pub(super) const fn bit(n: i32) -> u64 { 1 << (n - 1) }
 pub(super) const RESERVED: u64 = bit(32) | bit(33);
 
 pub(super) fn mask(how: usize, set: Option<&u64>) -> u64 {
-    let mut old = 0u64;
-    let r = unsafe { rt::call(14, how, set.map_or(0, |s| s as *const _ as usize), &mut old as *mut _ as usize, 8, 0, 0) };
-    if r < 0 { die(125, &[b"failed to change signal mask: ", &sys::strerr(-r as i32)]); }
-    old
+    sys::signal_mask(how, set).unwrap_or_else(|e| die(125, &[b"failed to change signal mask: ", &sys::strerr(e)]))
 }
 
 #[derive(Default)]

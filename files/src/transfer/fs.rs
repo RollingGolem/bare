@@ -84,7 +84,7 @@ impl Path {
         if self.name() == b.name() { return true; }
         match (self.parent().stat(true), b.parent().stat(true)) { (Ok(a), Ok(b)) => id(&a) == id(&b), _ => true }
     }
-    pub fn writable(&self) -> bool { unsafe { sys::faccessat(self.dir, self.ptr(), 2, 0x200) == 0 } }
+    pub fn writable(&self) -> bool { sys::faccessat(self.dir, &self.full[self.off..], 2, 0x200) == 0 }
     /// statx mount IDs distinguish bind mounts even on a single device.
     pub fn mount(&self, follow: bool) -> Option<(u64, u64)> {
         let mut st = [0u64; 32];

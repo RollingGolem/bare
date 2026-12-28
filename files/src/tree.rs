@@ -213,7 +213,7 @@ impl<'a> Tree<'a> {
         let mut entries = Vec::with_capacity((raw.len() / 40).min(4096));
         let stat = o.metadata() || o.du || o.format == Format::Html && o.color || matches!(o.sort, Sort::Size | Sort::Mtime | Sort::Ctime);
         // Reading names without search permission works, but lstat of every name fails.
-        let searchable = stat || unsafe { sys::faccessat(fd, c".".as_ptr().cast(), 1, 0x200) != -1 };
+        let searchable = stat || sys::faccessat(fd, b".\0", 1, 0x200) != -1;
         let base = path.len();
         if searchable {
             for (_, ty, name0) in sys::entries(&raw) {

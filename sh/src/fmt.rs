@@ -209,7 +209,7 @@ impl Shell {
             b'f' => kind(sys::S_IFREG), b'd' => kind(sys::S_IFDIR), b'p' => kind(sys::S_IFIFO), b'S' => kind(0o140000), b'b' => kind(0o060000), b'c' => kind(0o020000),
             b'h' | b'L' => st(false).map_or(false, |s| s.mode & sys::S_IFMT == 0o120000),
             b's' => st(true).map_or(false, |s| s.size > 0),
-            b'r' | b'w' | b'x' => unsafe { sys::faccessat(-100, sys::cstr(x).as_ptr(), match op { b'r' => 4, b'w' => 2, _ => 1 }, 0x200) == 0 },
+            b'r' | b'w' | b'x' => sys::faccessat(-100, x, match op { b'r' => 4, b'w' => 2, _ => 1 }, 0x200) == 0,
             b'u' => st(true).map_or(false, |s| s.mode & 0o4000 != 0), b'g' => st(true).map_or(false, |s| s.mode & 0o2000 != 0), b'k' => st(true).map_or(false, |s| s.mode & 0o1000 != 0),
             b'O' => st(true).map_or(false, |s| s.uid == sys::geteuid()), b'G' => st(true).map_or(false, |s| s.gid == sys::getegid()),
             b'N' => st(true).map_or(false, |s| (s.mtime, s.mtimensec) > (s.atime, s.atimensec)),

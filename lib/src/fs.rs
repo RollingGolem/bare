@@ -91,7 +91,7 @@ impl Snapshot {
         if n > limit { return None; }
         // Some virtual files report a size of zero even when they supply data.
         let mut data = vec![0; n + 1];
-        if unsafe { rt::call(17, fd as usize, data.as_mut_ptr() as usize, n + 1, start, 0, 0) } != n as isize { return None; }
+        if read_some(fd, Some(start), &mut data).ok()? != n { return None; }
         data.pop();
         Some(Self { data, file: Some(Self::stamp(&st)) })
     }
@@ -128,7 +128,7 @@ pub fn entries(path: &[u8], follow: bool) -> Io<Vec<u8>> {
     let dir = open(CWD, path, DIRECTORY | if follow { 0 } else { 0o400000 }, 0)?;
     sys::list(dir.0).map_err(|(_, e)| e)
 }
-fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
+pub fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
     let how = [flags | sys::O_CLOEXEC as u64, mode as u64, resolve];
     let p = sys::cstr(path);
     check(unsafe { rt::call(437, dir as usize, p.as_ptr() as usize, how.as_ptr() as usize, 24, 0, 0) }).map(|n| Fd(n as i32))
@@ -171,7 +171,7 @@ impl Fd {
     }
     pub fn dir(&self, name: &[u8]) -> Io<Fd> { self.beneath(name, PATH | DIRECTORY, 0) }
     pub fn plain(&self) -> Option<()> {
-        if unsafe { sys::faccessat(self.0, c"".as_ptr().cast(), 3, AT_EMPTY as i32 | 0x200) } != 0 { return None; }
+        if sys::faccessat(self.0, b"\0", 3, AT_EMPTY as i32 | 0x200) != 0 { return None; }
         let dir = open(self.0, b".", DIRECTORY, 0).ok()?;
         for key in [b"system.posix_acl_default\0".as_slice(), b"system.posix_acl_access\0"] {
             let r = unsafe { rt::call(193, dir.0 as usize, key.as_ptr() as usize, 0, 0, 0, 0) };
@@ -233,11 +233,20 @@ impl Fd {
     }
 }
 
+/// Read a prefix, using pread64 for an explicit offset. Retry interrupted calls.
+pub fn read_some(fd: i32, offset: Option<usize>, buf: &mut [u8]) -> Io<usize> {
+    loop {
+        let op = if offset.is_some() { 17 } else { 0 };
+        let n = unsafe { rt::call(op, fd as usize, buf.as_mut_ptr() as usize, buf.len(), offset.unwrap_or(0), 0, 0) };
+        if n != -4 { return check(n); }
+    }
+}
+pub fn pwrite(fd: i32, offset: usize, data: &[u8]) -> Io<usize> {
+    check(unsafe { rt::call(18, fd as usize, data.as_ptr() as usize, data.len(), offset, 0, 0) })
+}
 pub fn pread(fd: i32, mut offset: usize, mut buf: &mut [u8]) -> Io<()> {
     while !buf.is_empty() {
-        let n = unsafe { rt::call(17, fd as usize, buf.as_mut_ptr() as usize, buf.len(), offset, 0, 0) };
-        if n == -4 { continue; }
-        let n = check(n)?;
+        let n = read_some(fd, Some(offset), buf)?;
         if n == 0 { return Err(5); }
         buf = &mut buf[n..];
         offset += n;

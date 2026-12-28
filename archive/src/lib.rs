@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 
@@ -29,15 +30,6 @@ pub fn main(args: Args) -> i32 {
 
 fn word(b: &[u8], i: usize) -> usize { u16::from_le_bytes([b[i], b[i + 1]]) as usize }
 fn long(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) }
-
-// Named inputs use pread. Only a committed stdin operation advances a shared offset.
-unsafe fn read(fd: i32, pos: usize, buf: *mut u8, len: usize) -> Result<usize, i32> {
-    loop {
-        let n = rt::call(if fd == 0 { 0 } else { 17 }, fd as usize, buf as usize, len, pos, 0, 0);
-        if n >= 0 { return Ok(n as usize); }
-        if -n as i32 != sys::EINTR { return Err(-n as i32); }
-    }
-}
 
 struct Reader {
     fd: i32, data: Vec<u8>, base: usize, pos: usize, end: usize, error: i32,
@@ -97,10 +89,10 @@ impl Input for Reader {
             while self.data.len() < want.min(left) {
                 let n = self.data.len();
                 let room = self.data.capacity() - n;
-                let more = unsafe { read(self.fd, self.base + n, self.data.as_mut_ptr().add(n), room) };
-                match more {
+                let offset = (self.fd != 0).then_some(self.base + n);
+                match sys::read_more_at(self.fd, offset, &mut self.data, room) {
                     Ok(0) => break,
-                    Ok(k) => unsafe { self.data.set_len(n + k); },
+                    Ok(_) => (),
                     Err(e) => { self.error = e; return None; }
                 }
             }

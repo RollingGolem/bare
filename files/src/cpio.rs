@@ -1,8 +1,9 @@
 //! GNU cpio. Validate the whole operation while the original can still read stdin.
+#![forbid(unsafe_code)]
 use alloc::collections::BTreeMap;
 use bare::{cli, fs::{self, Fd, Io, CWD, PATH, SYM}, ids, num, path, pattern::Pat, prelude::*, rt, sys};
 use sys::{S_IFDIR as DIR, S_IFIFO as FIFO, S_IFREG as REG};
-use crate::checksum::byte_sum;
+use bare::rt::byte_sum;
 
 mod create;
 mod extract;
@@ -209,7 +210,7 @@ fn run(args: &[Arg]) -> Option<i32> {
         if fs::id(&out) == fs::id(&sys::do_fstat(2)?) && !(fs::kind(&out) == 0o020000 && format::device(out.rdev) == (1, 3)) { return None; }
     }
     let root = directory(f.dir.unwrap_or(b"."))?;
-    if f.dir.is_some() && unsafe { sys::faccessat(root.0, c"".as_ptr().cast(), 1, 0x1200) } != 0 { return None; }
+    if f.dir.is_some() && sys::faccessat(root.0, b"\0", 1, 0x1200) != 0 { return None; }
     if f.create || f.pass.is_some() { create::run(&f, &root) } else { read::run(&f, root) }
 }
 

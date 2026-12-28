@@ -1,32 +1,22 @@
 use super::*;
-
 pub use bare::fs::CWD;
-const DIRECTORY: usize = 0o200000;
-const TMPFILE: usize = 0o20000000 | DIRECTORY;
 
-fn check(n: isize) -> Result<i32, i32> {
-    if n < 0 { Err(-n as i32) } else { Ok(n as i32) }
+pub fn directory(parent: i32, name: &[u8]) -> fs::Io<Fd> {
+    fs::open2(parent, name, fs::DIRECTORY as u64, 0, 4) // RESOLVE_NO_SYMLINKS
 }
-pub fn directory(parent: i32, name: &[u8]) -> Result<Fd, i32> {
-    let how = [DIRECTORY | sys::O_CLOEXEC as usize, 0, 4]; // openat2, RESOLVE_NO_SYMLINKS
-    let fd = check(unsafe { rt::call(437, parent as usize, sys::cstr(name).as_ptr() as usize, how.as_ptr() as usize, 24, 0, 0) })?;
-    Ok(Fd(fd))
+pub fn mkdir(parent: &Fd, name: &[u8], mode: u32) -> fs::Io<Fd> {
+    parent.mkdir(name, mode)?;
+    directory(parent.0, name)
 }
-pub fn mkdir(parent: i32, name: &[u8], mode: usize) -> Result<Fd, i32> {
-    check(unsafe { rt::call(258, parent as usize, sys::cstr(name).as_ptr() as usize, mode, 0, 0, 0) })?;
-    directory(parent, name)
-}
-pub fn metadata(file: &Fd, mode: Option<u32>, times: [sys::Timespec; 2]) -> Result<(), i32> {
-    if let Some(m) = mode { check(unsafe { rt::call(91, file.0 as usize, m as usize, 0, 0, 0, 0) })?; }
-    check(unsafe { rt::call(280, file.0 as usize, 0, times.as_ptr() as usize, 0, 0, 0) })?;
-    Ok(())
+pub fn metadata(file: &Fd, mode: Option<u32>, [a, m]: [sys::Timespec; 2]) -> fs::Io<()> {
+    if let Some(bits) = mode { file.chmod(bits)?; }
+    file.set_times([a.sec, a.nsec, m.sec, m.nsec])
 }
 // An unnamed inode stays invisible until all bytes and metadata are in place.
-pub fn temporary(dir: i32, mode: usize) -> Result<Fd, i32> {
-    let flags = TMPFILE | (sys::O_CLOEXEC | sys::O_WRONLY) as usize;
-    check(unsafe { rt::call(257, dir as usize, c".".as_ptr() as usize, flags, mode, 0, 0) }).map(Fd)
+pub fn temporary(dir: &Fd, mode: u32) -> fs::Io<Fd> {
+    fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_WRONLY, mode)
 }
-pub fn publish(file: Fd, dir: i32, name: &[u8]) -> Result<(), i32> {
-    check(unsafe { rt::call(265, file.0 as usize, c"".as_ptr() as usize, dir as usize, sys::cstr(name).as_ptr() as usize, 0x1000, 0) })?;
+pub fn publish(file: Fd, dir: &Fd, name: &[u8]) -> fs::Io<()> {
+    file.link(dir, name)?;
     file.finish()
 }

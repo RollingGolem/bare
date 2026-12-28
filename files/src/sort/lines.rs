@@ -1,4 +1,5 @@
 // sort, uniq and comm keep records in the read buffer. Only a record that outlives the buffer moves.
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::locale as loc;
 use core::cmp::Ordering;
@@ -63,17 +64,12 @@ impl Lines {
             }
             i = self.buf.len();
             let room = self.room.max((i - self.at).min(128 << 10));
-            self.buf.reserve(room);
-            let dst = unsafe { self.buf.as_mut_ptr().add(i) };
             let n = if let Some(r) = &mut self.range {
                 let count = room.min((r.end - r.start) as usize);
-                let n = unsafe { rt::call(17, self.fd as usize, dst as usize, count, r.start as usize, 0, 0) };
-                if n == -4 { continue; }
-                if n > 0 { r.start += n as u64; }
+                let n = sys::read_more_at(self.fd, Some(r.start as usize), &mut self.buf, count)?;
+                r.start += n as u64;
                 n
-            } else { read(self.fd, dst, room) };
-            if n < 0 { return Err(-n as i32); }
-            unsafe { self.buf.set_len(i + n as usize) };
+            } else { sys::read_more(self.fd, &mut self.buf, room)? };
             self.eof = n == 0;
         }
     }

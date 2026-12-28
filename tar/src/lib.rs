@@ -1,5 +1,6 @@
 // GNU tar. Only a complete, read-only inspection can enter the native writer or extractor.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 use bare::{cli, prelude::*, rt, sys::{self, Stat, S_IFDIR as DIR, S_IFREG as REG}};

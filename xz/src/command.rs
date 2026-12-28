@@ -127,9 +127,7 @@ fn run(mut o: Options) -> Option<i32> {
     if !o.test && (flags < 0 || flags & 3 == 0 || flags & 0o44000 != 0) { return None; }
     if !o.test && matches!(fs::kind(&stdout), sys::S_IFIFO | 0o140000) {
         // xz unblocks SIGPIPE. Leave inherited signal masks to the original.
-        let mut mask = 0u64;
-        let err = unsafe { rt::call(14, 0, 0, &mut mask as *mut _ as usize, 8, 0, 0) };
-        if err != 0 || mask & (1 << (sys::SIGPIPE - 1)) != 0 { return None; }
+        if sys::signal_mask(0, None).ok()? & (1 << (sys::SIGPIPE - 1)) != 0 { return None; }
     }
     o.sparse &= if !o.test && fs::kind(&stdout) == sys::S_IFREG {
         if o.sparse && flags & sys::O_APPEND != 0 { return None; }

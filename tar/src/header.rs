@@ -1,6 +1,5 @@
 use super::*;
 use bare::{quote, time};
-use core::arch::x86_64::*;
 
 pub const GNU_MAGIC: &[u8; 8] = b"ustar  \0";
 pub const USTAR_MAGIC: &[u8; 8] = b"ustar\x0000";
@@ -12,14 +11,7 @@ pub struct Entry<'a> {
 
 // Sum unsigned bytes, counting the eight checksum positions as spaces.
 pub fn checksum(b: &[u8; BLOCK]) -> u32 {
-    unsafe {
-        let mut sum = _mm_setzero_si128();
-        for bytes in b.as_chunks::<16>().0 {
-            sum = _mm_add_epi64(sum, _mm_sad_epu8(_mm_loadu_si128(bytes.as_ptr().cast()), _mm_setzero_si128()));
-        }
-        let n = _mm_cvtsi128_si32(_mm_add_epi64(sum, _mm_srli_si128::<8>(sum))) as u32;
-        n + 8 * 32 - b[148..156].iter().map(|&x| x as u32).sum::<u32>()
-    }
+    rt::byte_sum(b) + 8 * 32 - b[148..156].iter().map(|&x| x as u32).sum::<u32>()
 }
 
 pub fn number(bytes: &[u8]) -> Option<i64> {

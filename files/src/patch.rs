@@ -115,7 +115,7 @@ impl File {
     fn open(fd: Fd) -> Option<Self> {
         let stat = fd.stat().ok()?;
         if fs::kind(&stat) != sys::S_IFREG || stat.size as usize > LIMIT { return None; }
-        if stat.size == 0 && unsafe { rt::call(17, fd.0 as usize, &mut 0u8 as *mut _ as usize, 1, 0, 0, 0) } != 0 { return None; }
+        if stat.size == 0 && fs::read_some(fd.0, Some(0), &mut [0]) != Ok(0) { return None; }
         Some(Self { fd, stat })
     }
     fn stable(&self) -> Option<()> {
@@ -198,7 +198,7 @@ fn run(args: &[Arg]) -> Option<Io<()>> {
             let file = File::open(fs::regular(parent.0, leaf, true).ok()?)?;
             let id = fs::id(&file.stat);
             if streams.contains(&Some(id)) || input.file.as_ref().is_some_and(|p| fs::id(&p.stat) == id) { return None; }
-            if f.output.is_none() && unsafe { sys::faccessat(file.fd.0, c"".as_ptr().cast(), 2, 0x1200) } != 0 { return None; }
+            if f.output.is_none() && sys::faccessat(file.fd.0, b"\0", 2, 0x1200) != 0 { return None; }
             budget = budget.checked_sub(file.stat.size as usize)?;
             Some(file)
         };

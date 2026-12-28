@@ -104,10 +104,12 @@ pub(crate) fn lines_from_end(fd: i32, start: u64, end: u64, mut n: u64, eol: u8)
     while at > start {
         // Whole blocks, after the first.
         let from = ((at - 1) & !(SIZE as u64 - 1)).max(start);
-        let mut got = 0;
+        b.clear();
         let want = (at - from) as usize;
-        while got < want { let r = unsafe { rt::call(17, fd as usize, b.as_mut_ptr() as usize + got, want - got, from as usize + got, 0, 0) }; if r < 0 { return Err(-r as i32); } if r == 0 { break; } got += r as usize; } // pread64
-        unsafe { b.set_len(got) };
+        while b.len() < want {
+            let got = b.len();
+            if sys::read_more_at(fd, Some(from as usize + got), &mut b, want - got)? == 0 { break; }
+        }
         let mut t = &b[..];
         // The last line's own end doesn't count.
         if at == end && t.last() == Some(&eol) { t = &t[..t.len() - 1]; }

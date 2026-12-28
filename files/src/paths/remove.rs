@@ -135,7 +135,7 @@ fn kind(st: &sys::Stat) -> &'static [u8] {
     }
 }
 fn protected(d: i32, p: &[u8], st: &sys::Stat) -> bool {
-    st.mode & sys::S_IFMT != S_IFLNK && unsafe { sys::faccessat(d, p.as_ptr(), 2, 0x300) } < 0 && sys::errno() == EACCES
+    st.mode & sys::S_IFMT != S_IFLNK && sys::faccessat(d, &p, 2, 0x300) < 0 && sys::errno() == EACCES
 }
 impl Questions {
     fn prompt(&mut self, action: &[u8], protected: bool, kind: &[u8], path: &[u8]) -> bool {

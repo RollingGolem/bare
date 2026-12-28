@@ -50,7 +50,6 @@ syscalls! {
     fork() -> i32 = 57;
     execve(p: CStr0, argv: *const CStr0, envp: *const CStr0) -> i32 = 59;
     chdir(p: CStr0) -> i32 = 80;
-    faccessat(d: i32, p: CStr0, m: i32, fl: i32) -> i32 = 439;
 }
 
 // The ABI takes scalars or borrows a complete buffer for the duration of the call.
@@ -206,21 +205,27 @@ pub fn write_all(fd: i32, mut b: &[u8]) -> Result<(), i32> {
     }
     Ok(())
 }
-/// Append a single read, preserving EINTR for callers with signal handlers.
-#[inline]
+/// A single read, preserving EINTR for callers with signal handlers.
 pub fn read_once(fd: i32, out: &mut Vec<u8>, limit: usize) -> isize {
+    append(fd, None, out, limit)
+}
+#[inline]
+fn append(fd: i32, offset: Option<usize>, out: &mut Vec<u8>, limit: usize) -> isize {
     out.reserve(limit);
-    let n = read_spare(fd, &mut out.spare_capacity_mut()[..limit]);
-    // read initializes precisely this prefix, without zeroing a large buffer first.
+    let n = read_spare(fd, offset, &mut out.spare_capacity_mut()[..limit]);
+    // read and pread initialize precisely this prefix, avoiding an extra zero-fill.
     if n > 0 { unsafe { out.set_len(out.len() + n as usize); } }
     n
 }
-pub fn read_spare(fd: i32, b: &mut [core::mem::MaybeUninit<u8>]) -> isize {
-    unsafe { sc!(0, fd, b.as_mut_ptr(), b.len()) }
+pub fn read_spare(fd: i32, offset: Option<usize>, b: &mut [core::mem::MaybeUninit<u8>]) -> isize {
+    unsafe { sc!(if offset.is_some() { 17 } else { 0 }, fd, b.as_mut_ptr(), b.len(), offset.unwrap_or(0)) }
 }
 pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
+    read_more_at(fd, None, out, limit)
+}
+pub fn read_more_at(fd: i32, offset: Option<usize>, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
     loop {
-        let n = read_once(fd, out, limit);
+        let n = append(fd, offset, out, limit);
         if n >= 0 { return Ok(n as usize); }
         if errno() != EINTR { return Err(errno()); }
     }
@@ -228,6 +233,12 @@ pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32>
 pub fn limit(resource: i32) -> Option<u64> {
     let mut pair = [0; 2];
     (getrlimit(resource, &mut pair) == 0).then_some(pair[0])
+}
+fn terminated(p: &[u8]) -> alloc::borrow::Cow<'_, [u8]> {
+    if p.last() == Some(&0) { p.into() } else { cstr(p).into() }
+}
+pub fn faccessat(dir: i32, path: &[u8], mode: i32, flags: i32) -> i32 {
+    unsafe { sc!(439, dir, terminated(path).as_ptr(), mode, flags) as i32 }
 }
 pub fn check_access(path: &[u8], mode: i32) -> Result<(), i32> {
     if unsafe { access(cstr(path).as_ptr(), mode) } == 0 { Ok(()) } else { Err(errno()) }
@@ -301,6 +312,11 @@ pub fn high(fd: i32) -> i32 {
         n
     }
 }
+pub fn signal_mask(how: usize, set: Option<&u64>) -> Result<u64, i32> {
+    let mut old = 0u64;
+    let r = unsafe { rt::call(14, how, set.map_or(0, |s| s as *const _ as usize), &mut old as *mut _ as usize, 8, 0, 0) };
+    if r < 0 { Err(-r as i32) } else { Ok(old) }
+}
 pub fn set_signal(sig: i32, handler: usize) {
     unsafe {
         let a = Sigaction { handler, flags: 0x4000000, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 };
@@ -372,8 +388,7 @@ pub fn perms(m: u32, known: bool, o: &mut Vec<u8>) {
 /// What is at a path from an open folder, or the error.
 pub fn stat_at(dir: i32, p0: &[u8], follow: bool) -> Result<Stat, i32> {
     let mut s = Stat::default();
-    let nul;
-    let p0 = if p0.last() == Some(&0) { p0 } else { nul = cstr(p0); &nul };
+    let p0 = terminated(p0);
     let r = unsafe { rt::call(262, dir as usize, p0.as_ptr() as usize, &mut s as *mut _ as usize, if follow { 0 } else { 0x100 }, 0, 0) }; // newfstatat, AT_SYMLINK_NOFOLLOW
     if r < 0 { Err(-r as i32) } else { Ok(s) }
 }

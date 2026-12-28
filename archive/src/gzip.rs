@@ -72,7 +72,7 @@ fn peek(fd: i32, st: &sys::Stat) -> Option<bool> {
     } else if st.mode & sys::S_IFMT == sys::S_IFREG {
         let pos = if fd == 0 { sys::lseek(0, 0, 1) } else { 0 };
         if pos < 0 { return None; }
-        unsafe { rt::call(17, fd as usize, header.as_mut_ptr() as usize, 4, pos as usize, 0, 0) }
+        fs::read_some(fd, Some(pos as usize), &mut header).ok()? as isize
     } else { return None; };
     match header.get(..n as usize)? {
         [0x1f, 0x8b, 8, flags] if flags & 0xe0 == 0 => Some(true),
@@ -133,7 +133,7 @@ impl Source {
         let st = self.stat;
         let times = [sys::Timespec { sec: st.atime, nsec: st.atimensec }, sys::Timespec { sec: st.mtime, nsec: st.mtimensec }];
         metadata(&file, Some(st.mode & 0o777), times)?;
-        publish(file, self.dir.as_ref().unwrap().0, cli::base(&self.dest))
+        publish(file, self.dir.as_ref().unwrap(), cli::base(&self.dest))
     }
 }
 
@@ -160,7 +160,7 @@ pub(super) fn run(args: Args, tool: Arg) -> Option<i32> {
         sources.push(s);
     }
     let mut outputs = Vec::new();
-    for s in &sources { outputs.push(s.dir.as_ref().map(|d| temporary(d.0, 0o600)).transpose().ok()?); }
+    for s in &sources { outputs.push(s.dir.as_ref().map(|d| temporary(d, 0o600)).transpose().ok()?); }
     let mut total = Stats::default();
     let mut encoder = zip::Encoder::default();
     let mut status = 0;

@@ -14,7 +14,7 @@ impl Input {
             REG => {
                 if stdin { s.start = sys::lseek(0, 0, 1).try_into().ok()?; }
                 s.len = usize::try_from(stat.size).ok()?.checked_sub(s.start)?;
-                if s.len == 0 && unsafe { rt::call(17, s.file.0 as usize, &mut 0u8 as *mut _ as usize, 1, s.start, 0, 0) } != 0 { return None; }
+                if s.len == 0 && fs::read_some(s.file.0, Some(s.start), &mut [0]) != Ok(0) { return None; }
             }
             FIFO if stdin => {
                 (s.buf, s.eof) = fs::peek_stdin()?;

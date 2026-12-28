@@ -282,13 +282,10 @@ impl Piece<'_> {
         self.len = self.files.names.name(n, &mut self.path);
         self.bytes = 0;
         // Do not expose a created file before its name is included in cleanup.
-        let mut old = 0u64;
-        unsafe {
-            rt::call(14, 0, &!0u64 as *const _ as usize, &mut old as *mut _ as usize, 8, 0, 0);
-            self.fd = sys::open(self.path.as_ptr(), sys::O_CREAT | sys::O_CLOEXEC | sys::O_WRONLY | sys::O_TRUNC, 0o666);
-            if self.fd >= 0 { self.files.count.store(n+1, Release); }
-            rt::call(14, 2, &old as *const _ as usize, 0, 8, 0, 0);
-        }
+        let old = sys::signal_mask(0, Some(&!0)).unwrap_or_else(|e| self.fail(e));
+        self.fd = unsafe { sys::open(self.path.as_ptr(), sys::O_CREAT | sys::O_CLOEXEC | sys::O_WRONLY | sys::O_TRUNC, 0o666) };
+        if self.fd >= 0 { self.files.count.store(n+1, Release); }
+        if let Err(e) = sys::signal_mask(2, Some(&old)) { self.fail(e); }
         if self.fd < 0 { self.fail(sys::errno()); }
     }
     fn write(&self, t: &[u8]) { if let Err(e) = sys::write_all(self.fd, t) { self.fail(e); } }

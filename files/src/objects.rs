@@ -1,4 +1,5 @@
 // GNU nm and size share the same file, archive and ELF readers.
+#![forbid(unsafe_code)]
 use crate::*;
 use elf::{Elf, Section};
 mod archive;
@@ -35,10 +36,7 @@ impl File {
         b.try_reserve_exact(len).ok()?;
         while b.len() < len {
             let at = b.len();
-            let n = unsafe { rt::call(17, self.fd as usize, b.as_mut_ptr().add(at) as usize, len - at, part.start + at, 0, 0) };
-            if n == -4 { continue; }
-            if n <= 0 { return None; }
-            unsafe { b.set_len(at + n as usize) };
+            if sys::read_more_at(self.fd, Some(part.start + at), &mut b, len - at).ok()? == 0 { return None; }
         }
         Some(b)
     }

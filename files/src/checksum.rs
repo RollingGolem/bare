@@ -8,8 +8,7 @@ use bare::sha;
 mod md5;
 mod blake;
 mod sha3;
-mod sum;
-pub(crate) use sum::byte_sum;
+use bare::rt::byte_sum;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Bsd, Sysv, Crc, Crc32b, Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha2, Sha3, Blake, Sm3 }

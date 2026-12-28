@@ -1,6 +1,11 @@
 use super::*;
 use bare::crc;
 
+fn bsd(mut sum: u16, bytes: &[u8]) -> u16 {
+    for &b in bytes { sum = sum.rotate_right(1).wrapping_add(b as u16); }
+    sum
+}
+
 const SIZE: usize = 128 << 10;
 pub(super) struct Input {
     buf: Vec<u8>,
@@ -86,7 +91,7 @@ impl Input {
                 Crc => sum = self.crc.update::<false>(sum, data),
                 Crc32b => sum = self.crc.update::<true>(sum, data),
                 Sysv => sum = sum.wrapping_add(byte_sum(data)),
-                Bsd => sum = sum::bsd(sum as u16, data) as u32,
+                Bsd => sum = bsd(sum as u16, data) as u32,
                 Sha2 => unreachable!(),
             }
             if end { break; }

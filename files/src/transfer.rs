@@ -162,7 +162,7 @@ fn supported(f: &Flags, src: &Path, dst: &Path, mount: &mut Option<Id>) -> bool 
     let dest = dst.stat(true);
     if matches!(dest, Err(40)) && f.force && (f.ask || f.update != Update::All) { return false; }
     let unlink = f.remove || f.backup != Backup::Off || f.has(LINKS) && dest.as_ref().is_ok_and(|d| d.nlink > 1);
-    if unlink && kind(&s) == REG && unsafe { sys::faccessat(src.dir, src.ptr(), 4, 0x200) } != 0 && dst.stat(false).is_ok() { return false; }
+    if unlink && kind(&s) == REG && sys::faccessat(src.dir, src.rel(), 4, 0x200) != 0 && dst.stat(false).is_ok() { return false; }
     if f.symbolic && !src.name().starts_with(b"/") && (unlink || !f.follows(true) || f.recurse) && dst.stat(false).is_ok()
         && (isdir(&s) || !dst.in_cwd()) { return false; }
     if let Ok(d) = dest {

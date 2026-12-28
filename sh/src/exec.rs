@@ -878,7 +878,7 @@ impl Shell {
             p.extend_from_slice(name);
             if let Some(st) = sys::do_stat(&p, true) {
                 if st.mode & sys::S_IFMT == sys::S_IFDIR { continue; }
-                if unsafe { sys::faccessat(-100, sys::cstr(&p).as_ptr(), 1, 0x200) } == 0 { return Some(p); }
+                if sys::faccessat(-100, &p, 1, 0x200) == 0 { return Some(p); }
                 if fallback.is_none() { fallback = Some(p); }
             }
         }

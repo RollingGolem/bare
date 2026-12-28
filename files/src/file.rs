@@ -256,13 +256,7 @@ impl Input {
     }
     fn append(&self, off: usize, n: usize, buf: &mut Vec<u8>) -> Option<()> {
         if n > BYTES || off.checked_add(n)? > self.size { return None; }
-        let len = buf.len();
-        buf.reserve(n);
-        // pread64 never advances a shared descriptor. Expose only initialized bytes.
-        let r = unsafe { rt::call(17, self.fd.0 as usize, buf.as_mut_ptr().add(len) as usize, n, off, 0, 0) };
-        if r != n as isize { return None; }
-        unsafe { buf.set_len(len + n); }
-        Some(())
+        (sys::read_more_at(self.fd.0, Some(off), buf, n).ok()? == n).then_some(())
     }
 }
 

@@ -133,7 +133,7 @@ impl Walk<'_> {
             hit
         } else { self.patterns.matches(name) };
         if !hit { return false; }
-        if o.executable && kind != 4 && unsafe { sys::faccessat(dir, name0.as_ptr(), 1, 0) } != 0 { return false; }
+        if o.executable && kind != 4 && sys::faccessat(dir, name0, 1, 0) != 0 { return false; }
         if let Some((min, max)) = o.size {
             if kind != 8 && !(kind == 10 && sys::stat_at(dir, name0, true).is_ok_and(|s| fs::kind(&s) == sys::S_IFREG)) { return false; }
             let Ok(st) = sys::stat_at(dir, name0, o.follow) else { return false; };

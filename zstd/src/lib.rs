@@ -1,7 +1,7 @@
 //! Checked, dictionary-free Zstandard frames (RFC 8878).
 #![no_std]
 extern crate alloc;
-use bare::{fs::pread, prelude::*, rt};
+use bare::{fs::pread, heap::large_pages, prelude::*, rt};
 const BUFFER: usize = 128 << 10;
 const MAX_FRAME: usize = 1 << 30;
 const COPY: usize = 32;
@@ -12,13 +12,6 @@ pub use encode::encode;
 use entropy::{Bits, Fse, Huffman, STATES};
 
 pub const MAGIC: &[u8] = b"\x28\xb5\x2f\xfd";
-
-fn large_pages(data: &mut Vec<u8>) {
-    // Include the final partial page so mremap can grow the mapping.
-    if data.capacity() >= 2 << 20 {
-        unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); }
-    }
-}
 
 fn take<'a>(src: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
     let (part, rest) = src.split_at_checked(n)?;

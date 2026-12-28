@@ -109,7 +109,7 @@ impl Destination {
     }
     fn finish(self, file: Fd) -> Io<()> {
         if id(&directory(CWD, self.path)?.stat()?) != self.id { return Err(116); }
-        publish(file, self.parent.0, &self.name)
+        publish(file, &self.parent, &self.name)
     }
 }
 
@@ -249,7 +249,7 @@ pub(super) fn run(args: Args) -> Option<i32> {
     // Load the time zone before the temporary file takes the last free descriptor.
     time::local(0);
     let file = if let Some(d) = &dest {
-        temporary(d.parent.0, 0o666).ok()?
+        temporary(&d.parent, 0o666).ok()?
     } else {
         let fd = sys::memfd_create(c"zip", 1);
         if fd < 0 { return None; }

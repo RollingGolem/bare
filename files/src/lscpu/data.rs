@@ -281,7 +281,7 @@ impl Machine<'_> {
         // A saved tree may include only part of either side.
         if live && !self.caches.is_empty() && self.caches.iter().all(|c| c.shared[i].is_some()) {
             let next = sys::cstr(format!("cache/index{}", self.caches.len()).as_bytes());
-            if unsafe { sys::faccessat(d.0, next.as_ptr(), 0, 0) } != 0 { return; }
+            if sys::faccessat(d.0, &next, 0, 0) != 0 { return; }
         }
         for index_no in 0.. {
             let Ok(dir) = d.sub(format!("cache/index{index_no}").as_bytes()) else { break };

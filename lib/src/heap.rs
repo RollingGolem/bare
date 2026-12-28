@@ -7,6 +7,14 @@ use alloc::alloc::{GlobalAlloc, Layout};
 use core::{ptr::{addr_of, addr_of_mut, null_mut}, sync::atomic::{AtomicBool, AtomicPtr, Ordering::{Acquire, Relaxed, Release}}};
 
 pub struct Alloc<const THREADS: bool>;
+
+/// Large buffers get their own mmap. Include the last page so mremap can grow it.
+pub fn large_pages(data: &mut alloc::vec::Vec<u8>) {
+    if data.capacity() >= 2 << 20 {
+        unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); } // MADV_HUGEPAGE
+    }
+}
+
 const SMALL: usize = 512;
 const MAX: usize = 128 << 10;
 const CLASSES: usize = 33 + 8 * 4;

@@ -85,8 +85,7 @@ impl Staged<'_> {
         let unlink = || fs::check(unsafe { rt::call(263, d, backup.as_ptr() as usize, 0, 0, 0, 0) }).map(drop);
 
         // Defer termination only while the scratch name is visible.
-        let mut mask = 0u64;
-        fs::check(unsafe { rt::call(14, 0, &!0u64 as *const _ as usize, &mut mask as *mut _ as usize, 8, 0, 0) })?;
+        let mask = sys::signal_mask(0, Some(&!0))?;
         let result = (|| {
             tmp.link(dir, &key)?;
             let exchange = tmp.finish().and_then(|_| {
@@ -109,7 +108,7 @@ impl Staged<'_> {
             }
             unlink()
         })();
-        unsafe { rt::call(14, 2, &mask as *const _ as usize, 0, 8, 0, 0); }
+        sys::signal_mask(2, Some(&mask))?;
         if result.is_err() && !matches!(at(&backup), Err(sys::ENOENT)) {
             cli::say(&[b"check retained file ", path::dir(files[0].name), b"/", &key]);
         }

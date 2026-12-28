@@ -117,7 +117,7 @@ impl Test<'_> {
             }
             b'r' | b'w' | b'x' => {
                 let mode = match c { b'r' => 4, b'w' => 2, _ => 1 };
-                return unsafe { sys::faccessat(-100, sys::cstr(x).as_ptr(), mode, 0x200) == 0 };
+                return sys::faccessat(-100, x, mode, 0x200) == 0;
             }
             _ => {}
         }

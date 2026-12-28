@@ -79,7 +79,7 @@ impl Tree {
         }
         if k == b'2' { link = parent.readlink(leaf).ok()?; }
         if k == b'0' && (st.size < 0 || (st.uid != self.uid || st.mode & 0o400 == 0)
-            && unsafe { sys::faccessat(parent.0, sys::cstr(leaf).as_ptr(), 4, 0x200) } != 0) { return None; }
+            && sys::faccessat(parent.0, leaf, 4, 0x200) != 0) { return None; }
         if !f.numeric && (self.users.name(false, f.uid.unwrap_or(st.uid)).is_some_and(|s| s.len() > 31)
             || self.groups.name(true, f.gid.unwrap_or(st.gid)).is_some_and(|s| s.len() > 31)) { return None; }
         if f.ustar && (split(relative(&name)).is_none() || link.len() > 100 || st.size >= 1 << 33

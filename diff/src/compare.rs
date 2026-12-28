@@ -87,8 +87,7 @@ fn common_tail(files: &[Input; 2], sizes: [usize; 2], read: usize, keep: usize) 
     for end in (BLOCK..=left).step_by(BLOCK) {
         for k in 0..2 {
             let n = BLOCK + usize::from(end == BLOCK);
-            let got = unsafe { rt::call(17, files[k].0 as usize, buf[k].as_mut_ptr() as usize, n, sizes[k] - end, 0, 0) };
-            if got != BLOCK as isize { return 0; }
+            if bare::fs::read_some(files[k].0, Some(sizes[k] - end), &mut buf[k][..n]) != Ok(BLOCK) { return 0; }
         }
         if buf[0] != buf[1] { break; }
         if rt::count(&buf[0], b'\n') > keep {

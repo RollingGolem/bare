@@ -1,4 +1,5 @@
 //! ffprobe metadata from local, seekable files. Finish the whole query before writing.
+#![forbid(unsafe_code)]
 #![no_std]
 #[macro_use]
 extern crate alloc;

@@ -50,7 +50,7 @@ impl Output {
             let at = offset - self.start;
             self.buf[at..at + data.len()].copy_from_slice(data);
         } else {
-            let n = fs::check(unsafe { rt::call(18, self.fd as usize, data.as_ptr() as usize, data.len(), offset, 0, 0) })?;
+            let n = fs::pwrite(self.fd, offset, data)?;
             if n != data.len() { return Err(5); }
         }
         Ok(())
@@ -89,7 +89,7 @@ impl Output {
 
         let data = self.pos();
         let level = if try_deflate { o.level } else { 0 };
-        if !dir && size == 0 && unsafe { read(e.fd.0, 0, &mut 0u8, 1)? } != 0 { return Err(116); }
+        if !dir && size == 0 && fs::read_some(e.fd.0, Some(0), &mut [0])? != 0 { return Err(116); }
         let (crc, text, deflated) = pack.write(e.fd.0, size, level, stream, self)?;
         if !deflated { h[0] = 10; h[4] = 0; }
         let packed = self.pos() - data;

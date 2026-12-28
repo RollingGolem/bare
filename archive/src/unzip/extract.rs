@@ -95,12 +95,12 @@ impl<'a> Plan<'a> {
         for t in targets.iter().flatten() { needed[t.parent] = true; }
         for (i, d) in dirs.iter().enumerate().rev() {
             if let Some(fd) = &d.fd {
-                if needed[i] { temporary(fd.0, 0o600).ok()?; }
+                if needed[i] { temporary(fd, 0o600).ok()?; }
             } else { needed[d.parent] = true; }
         }
         Some(Self { dirs, targets, cache })
     }
-    fn fd(&self, id: usize) -> i32 { self.dirs[id].fd.as_ref().unwrap().0 }
+    fn fd(&self, id: usize) -> &Fd { self.dirs[id].fd.as_ref().unwrap() }
     fn write(&mut self, files: &[Entry], opts: &Options, r: &mut Reader, out: &mut cli::Out) -> Result<(), i32> {
         for i in 1..self.dirs.len() {
             let d = &self.dirs[i];

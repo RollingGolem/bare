@@ -163,7 +163,7 @@ impl Dirs {
                     if made.is_ok() { self.created(&p[..end]); }
                     let flags = O_PATH | O_DIRECTORY | if made.is_ok() { O_NOFOLLOW } else { 0 };
                     d = openat(d.0, &part, flags, 0).map_err(|e| (CREATE, &p[..end], if e == sys::ENOENT { made.err().unwrap_or(e) } else { e }))?;
-                    if unsafe { sys::faccessat(d.0, c"".as_ptr().cast(), 1, AT_EMPTY_PATH as i32 | 0x200) } < 0 { return Err((CREATE, &p[..end], sys::errno())); }
+                    if sys::faccessat(d.0, b"\0", 1, AT_EMPTY_PATH as i32 | 0x200) < 0 { return Err((CREATE, &p[..end], sys::errno())); }
                 } else if end == 0 {
                     d = openat(CWD, b"/\0", O_PATH | O_DIRECTORY, 0).map_err(|e| (CREATE, path, e))?;
                 }
