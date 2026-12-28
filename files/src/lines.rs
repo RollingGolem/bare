@@ -1,4 +1,5 @@
 use crate::*;
+use bare::num::digits;
 use bare::{cli::{Long, Options, Out}, locale as loc, regex::{Mode, Regex, Syn, Whole}};
 
 mod nl;
@@ -42,7 +43,6 @@ fn option(o: &mut Options, args: Args) -> Option<(u8, Arg)> {
     if c >= 256 { cli::original(args); }
     Some((c as u8, v.unwrap_or_default()))
 }
-fn quoted(s: &[u8]) -> Vec<u8> { let mut q = vec![]; quote(s, Style::Locale, &mut q); q }
 fn bad(m: &[&[u8]]) -> ! { say(m); usage1() }
 fn extra(s: &[u8]) -> ! { bad(&[b"extra operand ", &quoted(s)]) }
 fn invalid(what: &[u8], v: &[u8], why: &[u8]) -> ! { die(1, &[b"invalid ", what, b": ", &quoted(v), why]) }
@@ -56,26 +56,6 @@ fn integer_syntax(s: &[u8], signed: bool) -> bool {
 fn field_width(v: &[u8], what: &[u8], max: i64) -> usize {
     let n = core::str::from_utf8(v.trim_ascii_start()).ok().and_then(|s| s.parse::<i64>().ok());
     n.filter(|&n| (0..=max).contains(&n)).unwrap_or_else(|| invalid(what, v, if integer_syntax(v, true) { LARGE } else { b"" })) as usize
-}
-const PAIRS: [[u8;2]; 100] = {
-    let mut pairs = [[0;2]; 100];
-    let mut i = 0;
-    while i < pairs.len() {
-        pairs[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
-        i += 1;
-    }
-    pairs
-};
-fn digits(mut n: u64, d: &mut [u8; 20]) -> &[u8] {
-    let mut k = d.len();
-    while n >= 100 {
-        let pair = (n % 100) as u8;
-        n /= 100;
-        k -= 2;
-        d[k..k+2].copy_from_slice(&PAIRS[pair as usize]);
-    }
-    d[k-2..k].copy_from_slice(&PAIRS[n as usize]);
-    &d[k-2+(n < 10) as usize..]
 }
 fn file(path: &[u8], flags: i32) -> i32 {
     let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), flags | sys::O_CLOEXEC, 0o666) };

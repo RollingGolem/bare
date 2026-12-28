@@ -1,3 +1,25 @@
+const PAIRS: [[u8;2]; 100] = {
+    let mut pairs = [[0;2]; 100];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+        i += 1;
+    }
+    pairs
+};
+/// Write a decimal number backwards into a caller's buffer.
+pub fn digits(mut n: u64, d: &mut [u8; 20]) -> &[u8] {
+    let mut k = d.len();
+    while n >= 100 {
+        let pair = (n % 100) as u8;
+        n /= 100;
+        k -= 2;
+        d[k..k+2].copy_from_slice(&PAIRS[pair as usize]);
+    }
+    d[k-2..k].copy_from_slice(&PAIRS[n as usize]);
+    &d[k-2+(n < 10) as usize..]
+}
+
 // x87 80-bit floating point as printf %Lf/%Le/%Lg/%La and strtold see it, done exactly with integers.
 use crate::prelude::*;
 

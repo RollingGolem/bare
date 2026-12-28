@@ -30,15 +30,7 @@ fn number(s: &[u8]) -> Option<u64> {
     s.iter().try_fold(0u64, |v, &b| b.is_ascii_digit().then(|| v.saturating_mul(10).saturating_add((b - b'0') as u64)))
 }
 
-fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 { return &buf[i..]; }
-    }
-}
+use bare::num::digits as decimal;
 fn num(out: &mut Vec<u8>, n: u64) { out.extend_from_slice(decimal(n, &mut [0; 20])); }
 fn two(out: &mut Vec<u8>, n: u64) { out.extend([b'0' + (n / 10) as u8, b'0' + (n % 10) as u8]); }
 fn spaces(out: &mut Vec<u8>, n: usize) { out.resize(out.len() + n, b' '); }

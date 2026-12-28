@@ -209,13 +209,7 @@ fn scaled(n: f64, places: usize) -> Option<u64> {
     u64::try_from(floor + (tail > half || tail == half && floor & 1 == 1) as u128).ok()
 }
 
-pub fn digits(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    while n >= 10 { i -= 1; buf[i] = b'0' + (n % 10) as u8; n /= 10; }
-    i -= 1;
-    buf[i] = b'0' + n as u8;
-    &buf[i..]
-}
+pub use bare::num::digits;
 pub fn decimal(n: u64, out: &mut Vec<u8>) { out.extend_from_slice(digits(n, &mut [0; 20])); }
 
 pub struct Format { text: Vec<u8>, parts: Vec<(usize, Spec)> }

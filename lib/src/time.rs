@@ -265,10 +265,7 @@ pub fn bounded_format(f: &[u8]) -> bool {
     }
     true
 }
-fn digits(mut n: u64, b: &mut [u8; 20]) -> &[u8] {
-    let mut k = b.len();
-    loop { k -= 1; b[k] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { return &b[k..]; } }
-}
+use crate::num::digits;
 fn number(o: &mut Vec<u8>, n: u64, sign: u8, width: usize, pad: u8) {
     let mut b = [0; 20];
     let d = digits(n, &mut b);

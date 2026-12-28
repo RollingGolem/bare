@@ -15,6 +15,7 @@ pub mod expand;
 pub mod head;
 pub mod identity;
 pub mod join;
+pub mod lines;
 pub mod ls;
 pub mod mode;
 pub mod names;
