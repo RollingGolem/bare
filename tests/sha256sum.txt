@@ -12,3 +12,4 @@ sha256sum -cz t
 sha256sum -c dir missing
 sha256sum t dir missing
 sha256sum t >/dev/full
+sha256sum t - <&-

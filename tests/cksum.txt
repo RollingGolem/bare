@@ -18,3 +18,5 @@ cksum -a crc -c t
 cksum --raw t bin
 cksum --raw --base64 bin
 cksum --algorithm=sha
+printf 'MD5-0200 (empty) = d41d8cd98f00b204e9800998ecf8427e\n' | cksum -cw
+cksum t missing >/dev/full

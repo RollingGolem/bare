@@ -164,29 +164,54 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     cli::set_name(tool);
     let named = !o.free.is_empty();
     if !named { o.free.push(b"-"); }
-    let mut run = Run { f, input: hash::Input::new(), out: Out::new() };
+    let mut run = Run { f, input: hash::Input::new(), out: Out::new(), stdin: false, write_error: None };
     let mut ok = true;
     let mut fmt = check::Format { kind: k, reversed: None };
     for file in o.free {
         ok &= if run.f.check { run.verify(file, &mut fmt) } else { run.print(file, named, digest) };
     }
+    if run.stdin && unsafe { sys::close(0) } < 0 {
+        say(&[b"standard input: ", &sys::strerr(sys::errno())]);
+        ok = false;
+    }
     run.out.flush();
+    if let Some(e) = run.write_error {
+        if e == 9 { die(1, &[b"write error: ", &sys::strerr(e)]); }
+        die(1, &[b"write error"]);
+    }
     !ok as i32
 }
 
-struct Run { f: Flags, input: hash::Input, out: Out }
+struct Run { f: Flags, input: hash::Input, out: Out, stdin: bool, write_error: Option<i32> }
 impl Run {
-    fn file(&mut self, name: &[u8], d: Digest) -> Result<hash::Value, i32> {
+    fn open(&mut self, name: &[u8]) -> Result<i32, i32> {
+        if name == b"-" { self.stdin = true; return Ok(0); }
         let fd = open(name)?;
+        if fd >= 3 { return Ok(fd); }
+        // A named file must never take the place of a closed standard stream.
+        unsafe {
+            let n = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, 3);
+            let e = sys::errno();
+            sys::close(fd);
+            if n < 0 { Err(e) } else { Ok(n) }
+        }
+    }
+    // Legacy sums report line-buffered write failures at exit.
+    fn flush_pending(&mut self) {
+        if let Err(e) = sys::write_all(1, &self.out.buf) { self.write_error = Some(e); }
+        self.out.buf.clear();
+    }
+    fn file(&mut self, name: &[u8], d: Digest) -> Result<hash::Value, i32> {
+        let fd = self.open(name)?;
         if self.f.debug && matches!(d.kind, Crc | Crc32b) {
             if let Some(mode) = self.input.crc_mode(d.kind) { say(&[b"using ", mode, b" hardware support"]); }
             if d.kind == Crc { self.f.debug = false; }
         }
         let result = self.input.hash(fd, d);
-        close(fd);
+        if fd != 0 && unsafe { sys::close(fd) } < 0 && result.is_ok() { return Err(sys::errno()); }
         result
     }
-    fn error(&mut self, file: &[u8], e: i32) { self.out.flush(); say(&[&prefix(file), b": ", &sys::strerr(e)]); }
+    fn error(&mut self, file: &[u8], e: i32) { self.flush_pending(); say(&[&prefix(file), b": ", &sys::strerr(e)]); }
     fn print(&mut self, file: &[u8], named: bool, d: Digest) -> bool {
         let v = match self.file(file, d) { Ok(v) => v, Err(e) => { self.error(file, e); return false; } };
         let bytes = &v.bytes[..d.n];
@@ -221,6 +246,9 @@ impl Run {
             if self.f.tag { self.out.put(b") = "); self.out.put(code); }
         }
         self.out.put(if self.f.zero { b"\0" } else { b"\n" });
+        if !self.f.zero {
+            if d.kind.legacy() { self.flush_pending(); } else { self.out.flush(); }
+        }
         true
     }
 }

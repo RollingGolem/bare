@@ -56,12 +56,20 @@ impl Format {
             let mut size = k.size();
             if (f.cksum || k == Blake) && s.starts_with(b"-") {
                 s = &s[1..];
-                let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
-                if n == 0 || n > 3 || s[0] == b'0' { return None; }
-                let bits = s[..n].iter().fold(0usize, |a, c| a * 10 + (c - b'0') as usize);
-                if bits % 8 != 0 { return None; }
-                size = bits / 8;
-                s = &s[n..];
+                // Tags use C base prefixes, unlike --length.
+                let radix = match s {
+                    [b'0', b'x' | b'X', ..] => { s = &s[2..]; 16 }
+                    [b'0', b'b' | b'B', ..] => { s = &s[2..]; 2 }
+                    [b'0', ..] => 8, _ => 10,
+                };
+                let mut bits = 0;
+                while let Some(v) = s.first().and_then(|&b| (b as char).to_digit(radix)) {
+                    bits = bits * radix + v;
+                    if bits > 512 { return None; }
+                    s = &s[1..];
+                }
+                if bits == 0 || bits % 8 != 0 { return None; }
+                size = bits as usize / 8;
             }
             let s = s.strip_prefix(b" ").unwrap_or(s).strip_prefix(b"(")?;
             let close = rt::memrchr(s, b')')?;
@@ -100,7 +108,6 @@ impl Checks {
         let Some(r) = fmt.parse(&run.f, s, &mut self.scratch).filter(|r| !self.stdin || r.path != b"-") else {
             self.malformed += 1;
             if run.f.report == Report::Warn {
-                run.out.flush();
                 say(&[&self.source, b": ", self.line.to_string().as_bytes(), b": improperly formatted ", fmt.kind.name(), b" checksum line"]);
             }
             return;
@@ -119,7 +126,7 @@ impl Checks {
                 } else { self.failed += 1; b": FAILED\n" }
             }
         };
-        if run.f.report != Report::Status { run.out.put(&prefix(r.path)); run.out.put(status); }
+        if run.f.report != Report::Status { run.out.put(&prefix(r.path)); run.out.put(status); run.out.flush(); }
     }
     fn summary(&self, f: &Flags) -> bool {
         if !self.valid { say(&[&self.source, b": no properly formatted checksum lines found"]); return false; }
@@ -138,7 +145,7 @@ impl Checks {
 
 impl Run {
     pub(super) fn verify(&mut self, file: &[u8], fmt: &mut Format) -> bool {
-        let fd = match open(file) { Ok(fd) => fd, Err(e) => { self.error(file, e); return false; } };
+        let fd = match self.open(file) { Ok(fd) => fd, Err(e) => { self.error(file, e); return false; } };
         let stdin = file == b"-";
         let mut checks = Checks { source: prefix(if stdin { b"standard input" } else { file }), stdin, ..Checks::default() };
         let mut buf = Buf::new(32 << 10);
@@ -147,7 +154,7 @@ impl Run {
             let mut s = match buf.fill(fd, 32 << 10) {
                 Ok([]) => break,
                 Ok(s) => s,
-                Err(_) => { close(fd); self.out.flush(); say(&[&checks.source, b": read error"]); return false; }
+                Err(_) => { close(fd); say(&[&checks.source, b": read error"]); return false; }
             };
             while let Some(i) = sys::find_byte(s, b'\n') {
                 if pending.is_empty() { checks.line(self, fmt, &s[..i]); }
@@ -158,7 +165,6 @@ impl Run {
         }
         if !pending.is_empty() { checks.line(self, fmt, &pending); }
         close(fd);
-        self.out.flush();
         checks.summary(&self.f)
     }
 }
