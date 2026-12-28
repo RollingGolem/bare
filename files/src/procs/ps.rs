@@ -58,7 +58,7 @@ struct Ps {
 fn terminal() -> (usize, usize) {
     let mut window = [0u16; 4];
     for fd in [1, 2, 0] {
-        if unsafe { rt::call(16, fd, 0x5413, window.as_mut_ptr() as usize, 0, 0, 0) } == 0 && window[0] != 0 && window[1] != 0 { break; }
+        if bare::sys::winsize(fd, &mut window) == 0 && window[0] != 0 && window[1] != 0 { break; }
         window = [0; 4];
     }
     let dim = |key: &[u8], default| rt::getenv(key).and_then(integer).filter(|&n| n > 0 && n < ARG_MAX as u64).map_or(default, |n| n as usize);

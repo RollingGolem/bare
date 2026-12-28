@@ -101,6 +101,14 @@ pub fn realpath(p: &[u8]) -> Result<Vec<u8>, i32> {
 }
 pub unsafe fn sigaction(s: i32, a: *const Sigaction, o: *mut Sigaction) -> i32 { sc!(13, s, a, o, 8) as i32 }
 pub fn isatty(fd: i32) -> i32 { (tcgetattr(fd, &mut [0; 16]) == 0) as i32 }
+/// Linux TIOCGWINSZ and TIOCSWINSZ. Return zero or the negated errno.
+#[inline]
+pub fn winsize(fd: i32, window: &mut [u16; 4]) -> i32 {
+    unsafe { rt::call(16, fd as usize, 0x5413, window.as_mut_ptr() as usize, 0, 0, 0) as i32 }
+}
+pub fn set_winsize(fd: i32, window: &[u16; 4]) -> i32 {
+    unsafe { rt::call(16, fd as usize, 0x5414, window.as_ptr() as usize, 0, 0, 0) as i32 }
+}
 pub fn tcgetattr(fd: i32, t: &mut [u32; 16]) -> i32 { unsafe { sc!(16, fd, 0x5401, t as *mut _) as i32 } }
 pub fn tcsetattr(fd: i32, t: &[u32; 16]) -> i32 { unsafe { sc!(16, fd, 0x5402, t as *const _) as i32 } }
 pub fn hostname(b: &mut [u8; 65]) -> &[u8] {

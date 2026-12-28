@@ -167,7 +167,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         o.raw = false;
         if tty && !o.json {
             let mut w = [0u16; 4];
-            unsafe { rt::call(16, 1, 0x5413, w.as_mut_ptr() as usize, 0, 0, 0); }
+            bare::sys::winsize(1, &mut w);
             o.width = if w[1] != 0 { w[1] as usize } else {
                 rt::getenv(b"COLUMNS").and_then(|v| core::str::from_utf8(v.trim_ascii_start()).ok()?.parse::<u32>().ok())
                     .filter(|&n| n != 0).unwrap_or(80) as usize

@@ -37,7 +37,7 @@ pub(super) fn write(out: &[u8]) {
 
 pub(super) fn window() -> (usize, usize) {
     let mut w = [0u16; 4];
-    unsafe { rt::call(16, 1, 0x5413, w.as_mut_ptr() as usize, 0, 0, 0); } // TIOCGWINSZ
+    bare::sys::winsize(1, &mut w);
     (w[0] as usize, w[1] as usize)
 }
 

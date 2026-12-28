@@ -170,7 +170,7 @@ impl Table {
 
     fn widths(&self, header: bool) -> Vec<usize> {
         let mut tty = [0u16; 4];
-        let terminal = unsafe { rt::call(16, 1, 0x5413, tty.as_mut_ptr() as usize, 0, 0, 0) == 0 };
+        let terminal = bare::sys::winsize(1, &mut tty) == 0;
         let mut stats = Vec::new();
         let mut widths = Vec::with_capacity(self.cols.len());
         let mut cells = Vec::new();

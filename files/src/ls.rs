@@ -140,7 +140,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     o.sort = sort.unwrap_or(if time_set && o.format != Format::Long { Sort::Time } else { Sort::Name });
     if o.dir { o.recurse = false; }
     if o.deref == 9 { o.deref = if o.dir || o.mark == 3 || o.format == Format::Long { 0 } else { 1 }; }
-    o.width = width.or_else(|| { if tty { let mut w = [0u16; 4]; if unsafe { rt::call(16, 1, 0x5413, w.as_mut_ptr() as usize, 0, 0, 0) } == 0 && w[1] > 0 { return Some(w[1] as usize); } } env(b"COLUMNS").and_then(number).map(|n| n as usize) }).unwrap_or(80);
+    o.width = width.or_else(|| { if tty { let mut w = [0u16; 4]; if bare::sys::winsize(1, &mut w) == 0 && w[1] > 0 { return Some(w[1] as usize); } } env(b"COLUMNS").and_then(number).map(|n| n as usize) }).unwrap_or(80);
     if o.width == 0 { o.width = usize::MAX / 2; o.tab = 0; }
     if o.format == Format::Long {
         let s = style.or_else(|| env(b"TIME_STYLE").map(|s| s.to_vec())).unwrap_or(b"locale".to_vec());

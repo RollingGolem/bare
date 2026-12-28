@@ -24,9 +24,6 @@ type State = Term<32>;
 type Kernel = Term<19>;
 const _: () = assert!(size_of::<Kernel>() == 44);
 
-fn ioctl<T>(fd: i32, op: usize, data: &mut T) -> i32 {
-    unsafe { rt::call(16, fd as usize, op, data as *mut _ as usize, 0, 0, 0) as i32 }
-}
 #[derive(Default)]
 struct Device {
     path: Option<Arg>,
@@ -72,18 +69,20 @@ impl Device {
         let flags = sys::fcntl(0, 3, 0);
         if flags < 0 || sys::fcntl(0, 4, flags & !0o4000) < 0 { self.error(sys::errno()); }
     }
-    fn request<T>(&self, op: usize, data: &mut T) {
-        let r = ioctl(0, op, data);
-        if r < 0 { self.error(-r); }
+    fn result(&self, r: i32) { if r < 0 { self.error(-r); } }
+    fn termios(&self, data: &mut Kernel, set: Option<bool>) {
+        // TCGETS2, TCSETS2 or TCSETSW2 all pass the kernel's 44-byte termios2.
+        let op = match set { None => 0x802c542a, Some(drain) => 0x402c542b + drain as usize };
+        self.result(unsafe { rt::call(16, 0, op, data as *mut Kernel as usize, 0, 0, 0) as i32 });
     }
     fn window(&self) -> [u16; 4] {
         let mut w = [0u16; 4];
-        self.request(0x5413, &mut w);
+        self.result(sys::winsize(0, &mut w));
         w
     }
     fn get(&self) -> State {
         let mut k = Kernel::default();
-        self.request(0x802c542a, &mut k); // TCGETS2
+        self.termios(&mut k, None);
         let mut t = State { flags: k.flags, line: k.line, cc: [0; 32], speed: k.speed };
         t.cc[..19].copy_from_slice(&k.cc);
         // libc expands an implicit input rate and encodes standard rates in c_cflag.
@@ -102,7 +101,7 @@ impl Device {
             }
         }
         if k.speed[0] == k.speed[1] { k.flags[CONTROL] &= !(BAUD << 16); }
-        self.request(0x402c542b + drain as usize, &mut k); // TCSETS2 or TCSETSW2
+        self.termios(&mut k, Some(drain));
         let actual = self.get();
         if t != actual {
             if debug {
@@ -331,7 +330,7 @@ struct Lines { text: String, width: usize, used: usize }
 impl Lines {
     fn new() -> Self {
         let mut w = [0u16; 4];
-        let width = if ioctl(1, 0x5413, &mut w) == 0 && w[1] != 0 { w[1] as usize }
+        let width = if sys::winsize(1, &mut w) == 0 && w[1] != 0 { w[1] as usize }
             else { rt::getenv(b"COLUMNS").and_then(|s| unsigned(s, false)).filter(|&n| n > 0 && n <= i32::MAX as u128).unwrap_or(80) as usize };
         Self { text: String::new(), width, used: 0 }
     }
@@ -446,7 +445,7 @@ fn settings(words: &[Option<Arg>], t: &mut State, mut device: Option<&mut Device
                     let n = bounded(s, i32::MAX as u64).unwrap_or_else(|m| dev.fail(&[&m]));
                     let mut w = dev.window();
                     w[(a != b"rows") as usize] = n as u16;
-                    dev.request(0x5414, &mut w);
+                    dev.result(sys::set_winsize(0, &w));
                 }
                 continue;
             }

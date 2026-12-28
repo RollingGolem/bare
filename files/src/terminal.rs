@@ -14,7 +14,7 @@ fn integer(s: &[u8]) -> Option<i32> {
 fn dimension(entry: &Entry, n: usize, explicit: bool) -> i32 {
     let mut win = [0u16; 4];
     for fd in [2, 1, 0] {
-        if unsafe { rt::call(16, fd, 0x5413, win.as_mut_ptr() as usize, 0, 0, 0) } == 0 {
+        if bare::sys::winsize(fd, &mut win) == 0 {
             if explicit { return win[usize::from(n == 0)] as i32; }
             break;
         }

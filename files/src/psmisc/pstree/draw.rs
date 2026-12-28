@@ -15,7 +15,7 @@ fn width() -> usize {
         }
     }
     let mut size = [0u16; 4];
-    if unsafe { rt::call(16, 1, 0x5413, size.as_mut_ptr() as usize, 0, 0, 0) } == 0 && size[1] != 0 {
+    if bare::sys::winsize(1, &mut size) == 0 && size[1] != 0 {
         size[1] as usize
     } else { 132 }
 }

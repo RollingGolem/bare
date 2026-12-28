@@ -49,7 +49,7 @@ fn signals(table: bool) -> String {
     let mut out = String::new();
     let width = if table && tty {
         let mut win = [0u16; 4];
-        unsafe { rt::call(16, 1, 0x5413, win.as_mut_ptr() as usize, 0, 0, 0); }
+        bare::sys::winsize(1, &mut win);
         if win[1] > 0 { win[1] as usize - 1 }
         else { rt::getenv(b"COLUMNS").and_then(signed).filter(|&n| n > 0).unwrap_or(73) as usize - 1 }
     } else { 72 };

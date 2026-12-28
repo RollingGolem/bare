@@ -128,7 +128,7 @@ impl Config {
     pub fn parse(args: &[Arg]) -> Option<Self> {
         let mut o = Options::new(args, b"nOCNlEHRTWripcosS", b"", LONG, usage);
         let mut win = [0u16; 4];
-        unsafe { rt::call(16, 1, 0x5413, win.as_mut_ptr() as usize, 0, 0, 0); }
+        bare::sys::winsize(1, &mut win);
         let env = |k: &[u8], n| rt::getenv(k).and_then(|s| integer(s).ok()).filter(|&v| v > 0).unwrap_or(n);
         let width = if win[1] > 0 { win[1] as usize } else { env(b"COLUMNS", 80) };
         let height = if win[0] > 0 { win[0] as usize } else { env(b"LINES", 24) };

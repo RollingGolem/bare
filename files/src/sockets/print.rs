@@ -9,7 +9,7 @@ const STATE: &[Arg] = &[b"UNKNOWN", b"ESTAB", b"SYN-SENT", b"SYN-RECV", b"FIN-WA
 
 fn screen() -> Option<usize> {
     let mut size = [0u16; 4];
-    if unsafe { rt::call(16, 1, 0x5413, size.as_mut_ptr() as usize, 0, 0, 0) } == 0 && size[1] != 0 {
+    if bare::sys::winsize(1, &mut size) == 0 && size[1] != 0 {
         return Some(size[1] as usize);
     }
     let n = rt::getenv(b"COLUMNS")?.trim_ascii_start();
