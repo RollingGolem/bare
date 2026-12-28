@@ -12,7 +12,8 @@ const TRIES: u32 = 8;
 
 /// A value as two registers return it.
 #[repr(C)] pub struct Two(u64, u64);
-type Native = extern "C" fn(*mut V) -> Two;
+/// Gets the registers, and where it's called from.
+type Native = extern "C" fn(*mut V, usize) -> Two;
 #[derive(Default)]
 pub struct State { native: Cell<usize>, calls: Cell<u32>, places: UnsafeCell<Vec<Box<Place>>>, met: UnsafeCell<Vec<(usize, usize)>> }
 /// A loop's start, or 0 for a whole function, what kinds of values it was entered with, and its code.
@@ -41,7 +42,7 @@ pub fn called(c: &'static Code, r: *mut V) {
 pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> usize {
     let p = c.jit.place(pc, false, c.regs);
     for round in 0..2 {
-        if let Some(u) = &p.unit { if !u.dead && u.needs.iter().all(|(s, m)| m >> unsafe { (*r.add(*s as usize)).tag() } & 1 != 0) { let f = unsafe { transmute::<usize, Native>(u.start) }; return f(r).0 as usize; } }
+        if let Some(u) = &p.unit { if !u.dead && u.needs.iter().all(|(s, m)| m >> unsafe { (*r.add(*s as usize)).tag() } & 1 != 0) { let f = unsafe { transmute::<usize, Native>(u.start) }; return f(r, 0).0 as usize; } }
         if round > 0 || p.tries >= TRIES { break; } p.tries += 1;
         for i in 0..c.regs { p.seen[i] |= 1 << unsafe { (*r.add(i)).tag() }; }
         p.unit = make(c, p);
@@ -62,15 +63,15 @@ extern "C" fn stop(u: *mut Unit, id: usize, r: *mut V, spilled: *const u64) -> T
         let v = vm::exec(u.c, r, pc); g().deep -= 1; transmute::<V, Two>(v)
     }
 }
-extern "C" fn do_step(c: &'static Code, p: *mut Op, r: *mut V) { unsafe { g().top = r.add(c.regs); vm::step(c, &mut *p, r); } }
-extern "C" fn do_next(c: &'static Code, p: *mut Op, r: *mut V) -> usize { unsafe { g().top = r.add(c.regs); if (*p).o == O::Next { vm::next(r, &mut *p) as usize } else { let y = vm::next_all(r, &mut *p); if !y { vm::clear(r.add((*p).b as usize)); } y as usize } } }
+extern "C" fn do_step(c: &'static Code, p: *mut Op, r: *mut V) { unsafe { g().top = r.add(c.regs); g().at = p as usize; vm::step(c, &mut *p, r); } }
+extern "C" fn do_next(c: &'static Code, p: *mut Op, r: *mut V) -> usize { unsafe { g().top = r.add(c.regs); g().at = p as usize; if (*p).o == O::Next { vm::next(r, &mut *p) as usize } else { let y = vm::next_all(r, &mut *p); if !y { vm::clear(r.add((*p).b as usize)); } y as usize } } }
 extern "C" fn do_truth(p: *mut V) -> usize { unsafe { vm::truth(&*p) as usize } }
 extern "C" fn do_drop(p: *mut V) { unsafe { vm::clear(p); *(p as *mut u8) = 0; } }
-extern "C" fn do_enter(c: &'static Code, r: *mut V) -> Two { unsafe { transmute::<V, Two>(vm::enter(c, r)) } }
-extern "C" fn do_letter(o: &V, i: i64) -> Two { unsafe { transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
+extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { unsafe { g().at = at; transmute::<V, Two>(vm::enter(c, r)) } }
+extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { unsafe { g().at = at; g().top = top; transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
 extern "C" fn do_new(k: usize) -> usize { unsafe { let k = core::mem::ManuallyDrop::new(transmute::<usize, Rc<Class>>(k)); let o = Obj::new((*k).clone()); core::mem::forget(o.clone()); let a = o.addr(); core::mem::forget(o); a } }
-extern "C" fn no_result() { over("a result of __init__") }
-extern "C" fn too_deep() { over("deep recursion") }
+extern "C" fn no_result(at: usize, top: *mut V) { g().at = at; g().top = top; over("a result of __init__") }
+extern "C" fn too_deep(r: *mut V) { let g = g(); g.top = r.wrapping_add(300); g.deep -= 1; g.at = g.calls[g.deep]; vm::too_deep() }
 
 // ---- memory for code ----
 static mut ROOM: (usize, usize) = (0, 0);
@@ -99,14 +100,14 @@ fn io(c: &Code, p: &Op) -> Option<(Vec<u16>, Vec<u16>)> {
         O::Call | O::CallNamed | O::Method | O::MethodNamed => (row(p.b, p.c + 1), vec![p.a]), O::CallAll => (row(p.b, 3), vec![p.a]),
         O::Format => { let f = &c.formats[p.c as usize]; let mut v = vec![]; for (i, x) in f[..f.len() - 1].iter().enumerate() { v.push((p.b + i as u16 * 2) | LAST); v.push(x.2); } (v, vec![p.a]) }
         O::Sum => (if p.c == 1 { vec![p.a, p.a + 1] } else { vec![p.a, p.a + 1, p.b] }, vec![p.a, p.a + 1]),
-        O::Done | O::Fail | O::Jump | O::Loop | O::Yield => (vec![], vec![]), _ => return None,
+        O::Done | O::Raise | O::Jump | O::Loop | O::Yield => (vec![], vec![]), _ => return None,
     })
 }
 /// Whether the interpreter took note of it but it never ran.
-fn cold(p: &Op) -> bool { p.t == 0 && matches!(p.o, O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::Grow | O::Neg | O::Unless | O::When | O::Next | O::Call | O::Item | O::SetItem | O::Get | O::Attr | O::SetAttr | O::Method | O::Append | O::Push | O::Iter | O::Builtin | O::CellGet | O::FreeGet) || matches!(p.o, O::Yield | O::Fail) }
+fn cold(p: &Op) -> bool { p.t == 0 && matches!(p.o, O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::Grow | O::Neg | O::Unless | O::When | O::Next | O::Call | O::Item | O::SetItem | O::Get | O::Attr | O::SetAttr | O::Method | O::Append | O::Push | O::Iter | O::Builtin | O::CellGet | O::FreeGet) || matches!(p.o, O::Yield | O::Raise) }
 
 // ---- values ----
-const TB: u32 = 1 << 2; const TI: u32 = 1 << 3; const TF: u32 = 1 << 4; const TFUN: u32 = 1 << 14; const TLIST: u32 = 1 << 9; const TTUPLE: u32 = 1 << 10; const TOBJ: u8 = 26; const TEXT: u32 = 1 << 5 | 1 << 8; const ALL: u32 = (1 << 27) - 1; const HEAPS: u32 = ALL & !255;
+const TB: u32 = 1 << 2; const TI: u32 = 1 << 3; const TF: u32 = 1 << 4; const TFUN: u32 = 1 << 14; const TLIST: u32 = 1 << 9; const TTUPLE: u32 = 1 << 10; const TOBJ: u8 = 26; const TEXT: u32 = 1 << 5 | 1 << 8; const ALL: u32 = (1 << 28) - 1; const HEAPS: u32 = ALL & !255;
 fn tag_of(m: u32) -> u8 { m.trailing_zeros() as u8 }
 /// Where a value lives: in one of the processor's registers, on its stack, or in our own registers, with its tag.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,7 +117,7 @@ enum Loc { G(u8), X(u8), S(u16), F }
 enum Way { Cold, None, Arith(bool, bool), Cmp(bool, bool), IsNone, Move, Get, Item(u8), SetItem(u8), Push(u8), Attr(usize, usize), SetAttr(usize, usize), Range, NextRange, NextList(u8), Call(usize), /** Of a class's method, and making an object. */ Invoke(usize, usize), New(usize, usize), /** Into several registers: from a tuple, and from the next one in a list. */ Unpack, NextTuple, /** len() of a list or tuple */ Len(bool), Best(bool, bool), Abs(bool), Float(bool), Int(bool), Root(bool), Letter, SameText, /** A variable of an outer function: which, or 65535 for one of our own. */ Outer(u16), SetOuter(u16), Jump, Cond, Return, Sum(bool), Step }
 struct J<'a> {
     c: &'static Code, lo: usize, hi: usize, func: bool, ops: &'a [Op], /** For each instruction the value in each register before it, 0 for none. */ st: Vec<Vec<u32>>, defs: Vec<Vec<u32>>, up: Vec<u32>, mask: Vec<u32>, force: Vec<bool>, borrowed: Vec<bool>,
-    way: Vec<Way>, loc: Vec<Loc>, /** The registers of the caller that it uses. */ kept: Vec<u8>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>,
+    way: Vec<Way>, loc: Vec<Loc>, /** The registers of the caller that it uses. */ kept: Vec<u8>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>, /** Which of our registers others look into meanwhile, such as functions and handlers of exceptions. */ seen: Vec<bool>,
 }
 type St = Vec<u32>;
 
@@ -126,8 +127,10 @@ fn make(c: &'static Code, p: &mut Place) -> Option<&'static Unit> {
     // Going in and out for each value of a generator would cost more than it saves.
     if (hi - lo) * c.regs > 1 << 20 || ops[lo..hi].iter().any(|p| p.o == O::Yield) { return None; }
     let n = hi - lo;
-    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], kept: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n] };
-    let first: St = (0..c.regs).map(|i| { if p.func && i >= c.params.len() && !c.unset.contains(&(i as u16)) { return 0; } let w = j.web(); let m = p.seen[i]; j.mask[w as usize] = if p.func && i >= c.params.len() { 1 } else if p.func && m.count_ones() > 1 { ALL } else if p.func && m & (TI | TF | TB) == 0 { ALL } else { m }; j.force[w as usize] = c.def == 0 && c.shared.get(i) == Some(&true); if j.force[w as usize] { j.mask[w as usize] = ALL; } w }).collect();
+    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], kept: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n], seen: vec![] };
+    j.seen = (0..c.regs).map(|i| c.def == 0 && c.shared.get(i) == Some(&true)).collect();
+    if c.tries.iter().any(|t| t.0 < lo && hi <= t.1) { for pc in (0..lo).chain(hi..ops.len()) { match io(c, &ops[pc]) { Some((r, d)) => for x in r.into_iter().chain(d) { if x & CONST == 0 { j.seen[(x & !LAST) as usize] = true; } }, None => { let x = ops[pc].c; if ops[pc].o == O::Fits && x & CONST == 0 { j.seen[(x & !LAST) as usize] = true; } } } } }
+    let first: St = (0..c.regs).map(|i| { if p.func && i >= c.params.len() && !c.unset.contains(&(i as u16)) { return 0; } let w = j.web(); let m = p.seen[i]; j.mask[w as usize] = if p.func && i >= c.params.len() { 1 } else if p.func && m.count_ones() > 1 { ALL } else if p.func && m & (TI | TF | TB) == 0 { ALL } else { m }; j.force[w as usize] = j.seen[i]; if j.force[w as usize] { j.mask[w as usize] = ALL; } w }).collect();
     j.flow(first.clone())?; j.kinds(); j.plan(); j.borrow(); j.give();
     let mut u = Box::new(Unit { c, place: p, start: 0, needs: vec![], exits: vec![], bails: 0, dead: false });
     j.unit = &*u as *const Unit as usize;
@@ -161,7 +164,7 @@ impl J<'_> {
         while let Some(pc) = todo.pop() {
             rounds += 1; if rounds > 200000 { return None; }
             let p = &self.ops[pc]; let (_, d) = io(self.c, p)?;
-            if self.defs[pc - lo].is_empty() && !d.is_empty() { let v: Vec<u32> = d.iter().map(|x| { let w = self.web(); if self.c.def == 0 && self.c.shared.get(*x as usize) == Some(&true) { self.force[w as usize] = true; self.mask[w as usize] = ALL; } w }).collect(); self.defs[pc - lo] = v; }
+            if self.defs[pc - lo].is_empty() && !d.is_empty() { let v: Vec<u32> = d.iter().map(|x| { let w = self.web(); if self.seen[*x as usize] { self.force[w as usize] = true; self.mask[w as usize] = ALL; } w }).collect(); self.defs[pc - lo] = v; }
             let st = self.st[pc - lo].clone();
             for (to, past) in self.next(pc) {
                 if !self.inside(to) { continue; }
@@ -189,11 +192,11 @@ impl J<'_> {
         let p = &self.ops[pc]; let plain = |t: u8| if (2..5).contains(&t) { (1 << t, false) } else { (ALL, true) };
         // Those that the interpreter does don't look at the kinds first.
         let known = |a: u16, b: u16| matches!(self.kind(pc, a), TI | TF) && matches!(self.kind(pc, b), TI | TF);
-        let nums = |a: u16, b: u16, o: O| match self.sides(pc, a, b) { None => (ALL, true), Some(s) => match o { O::Div => (TF, true), O::Add | O::Sub | O::Mul => (if s.0 && s.1 { TI } else { TF }, true), O::Floor | O::Mod => (if s.0 && s.1 { TI } else { TF }, s.0 && s.1 || known(a, b)), O::Pow => (if s.0 && s.1 { TI } else { TF }, self.konst(b) == Some(2) || known(a, b)), O::And | O::Or | O::Xor | O::Shl | O::Shr if s.0 && s.1 => (TI, true), _ => (ALL, true) } };
+        let nums = |a: u16, b: u16, o: O| match self.sides(pc, a, b) { None => (ALL, true), Some(s) => match o { O::Div => (TF, true), O::Add | O::Sub | O::Mul => (if s.0 && s.1 { TI } else { TF }, true), O::Floor | O::Mod => (if s.0 && s.1 { TI } else { TF }, s.0 && s.1 || known(a, b)), O::Pow => (if s.0 && s.1 { TI } else { TF }, self.konst(b) == Some(2) || !(s.0 && s.1) && known(a, b)), O::And | O::Or | O::Xor | O::Shl | O::Shr if s.0 && s.1 => (TI, true), _ => (ALL, true) } };
         match p.o {
             O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => vec![nums(p.b, p.c, p.o)],
             O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot => vec![(TB, true)],
-            O::Grow => vec![nums(p.a, p.b, unsafe { transmute::<u8, O>(p.w) })], O::Move => vec![(self.kind(pc, p.b), true)], O::Neg => vec![match self.kind(pc, p.b) { m @ (TI | TF) => (m, true), _ => plain(p.t) }],
+            O::Grow => vec![nums(p.a, p.b, unsafe { transmute::<u8, O>(p.w) })], O::Move => vec![(self.kind(pc, p.b), true)], O::Neg => vec![match self.kind(pc, p.b) { m @ (TI | TF) => (m, p.x == 0), _ => plain(p.t) }],
             O::Get | O::Attr | O::Call | O::Method | O::Builtin | O::CellGet | O::FreeGet => vec![plain(p.t)],
             O::Item => vec![match p.t { 2 => plain(3), 3 => plain(4), 4 => plain(2), _ => plain(p.u) }],
             O::List => vec![(TLIST, true)], O::Tuple | O::Freeze => vec![(TTUPLE, true)], O::Dict => vec![(1 << 11, true)], O::SetOf => vec![(1 << 12, true)], O::Fun => vec![(TFUN, true)], O::Format => vec![(TEXT, true)], O::Unset => vec![(1, true)],
@@ -233,7 +236,7 @@ impl J<'_> {
                 O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => arith(p.o, p.b, p.c), O::Grow => arith(unsafe { transmute::<u8, O>(p.w) }, p.a, p.b),
                 O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => self.sides(pc, p.b, p.c).map_or(Way::Step, |s| Way::Cmp(s.0, s.1)).or_text(p.t == 6 && matches!(p.o, O::Eq | O::Ne) && self.kind(pc, p.b) & 32 != 0 && self.kind(pc, p.c) & 32 != 0),
                 O::Is | O::IsNot if p.c & CONST != 0 && matches!(self.c.k[(p.c & !CONST) as usize], V::None) && p.b & CONST == 0 => Way::IsNone,
-                O::Neg => match self.kind(pc, p.b) { TI | TF => Way::Arith(self.kind(pc, p.b) == TI, true), _ => Way::Step },
+                O::Neg if p.x > 0 => Way::Step, O::Neg => match self.kind(pc, p.b) { TI | TF => Way::Arith(self.kind(pc, p.b) == TI, true), _ => Way::Step },
                 O::Move => Way::Move, O::Get => Way::Get, O::Check if p.a & CONST == 0 => Way::Move, O::Unset => Way::Move,
                 O::Item if p.t == 8 && int(p.c) && self.kind(pc, p.b) & TEXT != 0 => Way::Letter, O::Item if int(p.c) && list(p.b) && (1..5).contains(&p.t) => Way::Item(p.t - 1), O::Item if int(p.c) && p.b & CONST == 0 && p.t == 6 => Way::Item(9),
                 O::SetItem if int(p.b) && list(p.a) && (2..5).contains(&p.t) && self.kind(pc, p.c) & [0, TI, TF, TB][p.t as usize - 1] != 0 => Way::SetItem(p.t - 1),
@@ -245,7 +248,7 @@ impl J<'_> {
                 O::Call if p.w == 1 => self.method(pc, N::__init__ as u32, p.c).map_or(Way::Step, |x| Way::New(x.0, x.1)), O::Method if p.u == TOBJ => self.method(pc, p.x as u32, p.c).map_or(Way::Step, |x| Way::Invoke(x.0, x.1)),
                 O::FreeGet => Way::Outer(p.b), O::CellGet => Way::Outer(65535), O::FreeSet => Way::SetOuter(p.a), O::CellSet => Way::SetOuter(65535),
                 O::Method if p.u == 6 && p.x as u32 == N::sqrt as u32 && p.c == 1 && matches!(self.kind(pc, p.b + 1), TI | TF) => Way::Root(self.kind(pc, p.b + 1) == TI),
-                O::Builtin => { let k = |i: u16| match self.kind(pc, p.b + i) { TI => Some(true), TF => Some(false), _ => None }; match (unsafe { transmute::<u8, N>(p.x as u8) }, p.c) { (N::len, 1) if p.u == 9 || p.u == 10 => Way::Len(p.u == 9), (N::min | N::max, 2) => match (k(0), k(1)) { (Some(a), Some(b)) if a == b => Way::Best(a, p.x == N::min as u16), _ => Way::Step }, (N::abs, 1) => k(0).map_or(Way::Step, Way::Abs), (N::float, 1) => k(0).map_or(Way::Step, Way::Float), (N::int, 1) => k(0).map_or(Way::Step, Way::Int), _ => Way::Step } }
+                O::Builtin => { let k = |i: u16| match self.kind(pc, p.b + i) { TI => Some(true), TF => Some(false), _ => None }; match (unsafe { transmute::<u16, N>(p.x) }, p.c) { (N::len, 1) if p.u == 9 || p.u == 10 => Way::Len(p.u == 9), (N::min | N::max, 2) => match (k(0), k(1)) { (Some(a), Some(b)) if a == b => Way::Best(a, p.x == N::min as u16), _ => Way::Step }, (N::abs, 1) => k(0).map_or(Way::Step, Way::Abs), (N::float, 1) => k(0).map_or(Way::Step, Way::Float), (N::int, 1) => k(0).map_or(Way::Step, Way::Int), _ => Way::Step } }
                 O::Unpack if p.t == 1 && p.b & CONST == 0 => Way::Unpack, O::NextAll if p.t == 1 && self.kind(pc, p.b + 1) == TI => Way::NextTuple,
                 O::Call if p.t != 0 => self.c.jit.at(pc).filter(|k| unsafe { &*(*k as *const Code) }.simple(p.c as usize)).map_or(Way::Step, Way::Call),
                 O::Sum if p.c == 1 && self.kind(pc, p.a) == TI => Way::None, O::Sum if p.c == 0 && self.kind(pc, p.a) == TI && self.kind(pc, p.b) == TI => Way::Sum(true), O::Sum if p.c == 0 && self.kind(pc, p.b) == TF => Way::Sum(false),
@@ -385,7 +388,8 @@ impl J<'_> {
         }
         for (k, s) in d.iter().enumerate() { let w = self.made(pc, k); match (self.loc[w], self.mask[w]) { (Loc::F, _) => {} (l, TB) => { self.a.rm(ZERO8, RAX, RBP, Self::slot(*s) + 1); match l { Loc::G(r) => self.a.mov(r, RAX), Loc::S(n) => self.a.rm(STORE, RAX, RSP, n as i32 * 8), _ => {} } } (Loc::G(r), _) => self.a.rm(LOAD, r, RBP, Self::slot(*s) + 8), (Loc::X(r), _) => self.a.rm(FLOAD, r, RBP, Self::slot(*s) + 8), (Loc::S(n), _) => { self.a.rm(LOAD, RAX, RBP, Self::slot(*s) + 8); self.a.rm(STORE, RAX, RSP, n as i32 * 8); } } }
     }
-    fn args(&mut self, pc: usize) { self.a.imm(RDI, self.c as *const Code as i64); self.a.imm(RSI, unsafe { self.c.ops.as_ptr().add(pc) } as i64); self.a.mov(RDX, RBP); }
+    fn args(&mut self, pc: usize) { self.a.imm(RDI, self.c as *const Code as i64); let at = self.place(pc); self.a.imm(RSI, at); self.a.mov(RDX, RBP); }
+    fn place(&self, pc: usize) -> i64 { unsafe { self.c.ops.as_ptr().add(pc) as i64 } }
     /// To another instruction, inside or out.
     fn to(&mut self, pc: usize, j: usize, to: usize, past: bool) { if self.inside(to) { self.jumps.push((j, to)); } else { let st = self.after(pc, self.stat(pc), past); let id = self.exit(to, &st, &[], false); self.leave(j, id); } }
     fn branch(&mut self, pc: usize, c: u8, to: usize) { let j = self.a.jcc(c); self.to(pc, j, to, false); }
@@ -395,8 +399,8 @@ impl J<'_> {
         self.a.push(RBP); for r in self.kept.clone() { self.a.push(r); } self.a.ri(5, RSP, self.frame); self.a.mov(RBP, RDI);
         if self.func {
             for s in &self.c.unset { self.a.mov8(RBP, *s as i32 * 16, 0); }
-            self.a.imm(RAX, ptr::addr_of!(g().deep) as i64); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
-            self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.go(too_deep as *const ()); }));
+            self.a.imm(RAX, ptr::addr_of!(g().deep) as i64); self.a.rm(LOAD32, RCX, RAX, 0); self.a.rx(STORE, RSI, RAX, RCX, 3); let n = self.a.b.len(); self.a.b[n - 1] = calls_from_deep(); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
+            self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.mov(RDI, RBP); t.a.go(too_deep as *const ()); }));
             // Nothing is in the processor's registers yet.
             let empty = vec![0; first.len()]; let id = self.exit(0, &empty, &[], true);
             for (s, w) in first.iter().enumerate().take(self.c.params.len()) { if *w != 0 && self.mask[self.root(*w)] != ALL { let m = self.mask[self.root(*w)]; if m.count_ones() == 1 { self.a.cmp8(RBP, s as i32 * 16, tag_of(m)); let j = self.a.jcc(NE); self.leave(j, id); } } }
@@ -506,15 +510,16 @@ impl J<'_> {
             }
             Way::Call(k) => {
                 let f = Self::slot(p.b); self.guard(pc, p.b | LAST, TFUN); self.a.rm(LOAD, RAX, RBP, f + 8); self.a.rm(LOAD, RAX, RAX, (BODY + offset_of!(Fun, code)) as i32); self.a.imm(RCX, k as i64); self.a.rr(CMP, RAX, RCX); self.bail(pc, NE);
-                self.homes(pc); self.enter(k, p.b + 1); if self.borrowed[self.val(pc, p.b)] { self.a.mov8(RBP, f, 0); } else { self.drop(pc, p.b, TFUN); } self.result(pc);
+                self.homes(pc); if self.borrowed[self.val(pc, p.b)] { self.a.mov8(RBP, f, 0); } self.enter(pc, k, p.b + 1); if !self.borrowed[self.val(pc, p.b)] { self.drop(pc, p.b, TFUN); } self.result(pc);
             }
-            Way::Invoke(k, c) => { self.guard(pc, p.b | LAST, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, offset_of!(Body, class) as i32); self.bail(pc, NE); self.homes(pc); self.enter(c, p.b); self.result(pc); }
+            Way::Invoke(k, c) => { self.guard(pc, p.b | LAST, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, offset_of!(Body, class) as i32); self.bail(pc, NE); self.homes(pc); self.enter(pc, c, p.b); self.result(pc); }
             Way::New(k, c) => {
+                let (at, top) = (self.place(pc), self.c.regs as i32 * 16);
                 let f = Self::slot(p.b); self.guard(pc, p.b | LAST, 1 << 25); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RBP, f + 8); self.bail(pc, NE);
                 // The arguments make room for the object.
                 for i in (1..=p.c).rev() { let s = p.b + i; let w = self.val(pc, s); if self.bare(w as u32) { self.home(w, s + 1); } else { for d in [0, 8] { self.a.rm(LOAD, RAX, RBP, Self::slot(s) + d); self.a.rm(STORE, RAX, RBP, Self::slot(s) + 16 + d); } } }
                 self.drop(pc, p.b, 1 << 25); self.a.imm(RDI, k as i64); self.a.go(do_new as *const ()); for d in [0, 16] { self.a.mov64(RBP, f + d, TOBJ as i32); self.a.rm(STORE, RAX, RBP, f + d + 8); }
-                self.enter(c, p.b + 1); self.a.b.extend([0x3C, 1]); let j = self.a.jcc(NE); self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.go(no_result as *const ()); }));
+                self.enter(pc, c, p.b + 1); self.a.b.extend([0x3C, 1]); let j = self.a.jcc(NE); self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.imm(RDI, at); t.a.rm(LEA, RSI, RBP, top); t.a.go(no_result as *const ()); }));
                 self.a.rm(LOAD, RAX, RBP, f); self.a.rm(LOAD, RDX, RBP, f + 8); self.a.mov8(RBP, f, 0); self.put_two(pc, p.a);
             }
             Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { 12 } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
@@ -527,7 +532,7 @@ impl J<'_> {
             // Too big or not a number: the lowest there is, whose opposite is too much.
             Way::Int(false) => { let a = self.float(pc, p.b, false, 0); self.a.rr(TRUNC, RAX, a); self.a.mov(RDX, RAX); self.a.neg(RDX); self.bail(pc, OF); self.put_int(pc, 0, p.a, RAX); }
             Way::Root(i) => { self.a.cmp8(RBP, Self::slot(p.b), 6); self.bail(pc, NE); self.a.cmp8(RBP, Self::slot(p.b) + 1, Mo::Math as u8); self.bail(pc, NE); let a = self.float(pc, p.b + 1, i, 0); self.a.fmov(0, a); self.a.rr(FXOR, 1, 1); self.a.rr(FCMP, 0, 1); self.bail(pc, BELOW); self.a.rr(SQRT, 0, 0); self.put_float(pc, 0, p.a, 0); }
-            Way::Letter => { let i = self.int(pc, p.c, RSI, TI); self.a.mov(RSI, i); if p.b & CONST != 0 { self.a.imm(RDI, &self.c.k[(p.b & !CONST) as usize] as *const V as i64); } else { self.a.rm(LEA, RDI, RBP, Self::slot(p.b)); } self.a.go(do_letter as *const ()); self.finish(pc, p.b); self.put_two(pc, p.a); }
+            Way::Letter => { let i = self.int(pc, p.c, RSI, TI); self.a.mov(RSI, i); if p.b & CONST != 0 { self.a.imm(RDI, &self.c.k[(p.b & !CONST) as usize] as *const V as i64); } else { self.a.rm(LEA, RDI, RBP, Self::slot(p.b)); } let at = self.place(pc); self.a.imm(RDX, at); self.a.rm(LEA, RCX, RBP, self.c.regs as i32 * 16); self.a.go(do_letter as *const ()); self.finish(pc, p.b); self.put_two(pc, p.a); }
             Way::Outer(i) => { let (m, sure) = self.makes(pc)[0]; self.outer(i, p.b); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
             Way::SetOuter(i) => {
                 self.outer(i, p.a); self.a.cmp8(RCX, 0, HEAP); let j = self.a.jcc(AE); self.a.mov(R11, RCX);
@@ -570,9 +575,9 @@ impl J<'_> {
         for i in 0..n as usize { self.put_from(pc, k + i, a + i as u16, R11, 8 + i as i32 * 16, m[k + i].0); }
     }
     /// Runs a function whose arguments are in our registers from r on.
-    fn enter(&mut self, c: usize, r: u16) {
-        self.a.rm(LEA, RDI, RBP, Self::slot(r)); self.a.imm(RCX, unsafe { &*(c as *const Code) }.jit.native.as_ptr() as i64); self.a.rm(LOAD, RAX, RCX, 0); self.a.rr(TEST, RAX, RAX); let slow = self.a.jcc(E); self.a.call(RAX); let back = self.a.at();
-        self.stubs.push(Box::new(move |j| { j.a.here(slow); j.a.mov(RSI, RDI); j.a.imm(RDI, c as i64); j.a.go(do_enter as *const ()); let b = j.a.jmp(); j.a.aim(b, back); }));
+    fn enter(&mut self, pc: usize, c: usize, r: u16) {
+        let at = self.place(pc); self.a.rm(LEA, RDI, RBP, Self::slot(r)); self.a.imm(RSI, at); self.a.imm(RCX, unsafe { &*(c as *const Code) }.jit.native.as_ptr() as i64); self.a.rm(LOAD, RAX, RCX, 0); self.a.rr(TEST, RAX, RAX); let slow = self.a.jcc(E); self.a.call(RAX); let back = self.a.at();
+        self.stubs.push(Box::new(move |j| { j.a.here(slow); j.a.mov(RDX, RSI); j.a.mov(RSI, RDI); j.a.imm(RDI, c as i64); j.a.go(do_enter as *const ()); let b = j.a.jmp(); j.a.aim(b, back); }));
     }
     /// What a function answered, in rax and rdx.
     fn result(&mut self, pc: usize) {
@@ -666,6 +671,8 @@ impl J<'_> {
         self.put_bool(pc, 0, p.a, RAX); false
     }
 }
+/// Where the callers are noted, from where their number is.
+fn calls_from_deep() -> u8 { let d = ptr::addr_of!(g().calls) as i64 - ptr::addr_of!(g().deep) as i64; assert!((-128..128).contains(&d)); d as u8 }
 /// Where a Vec keeps its address, which the compiler decides.
 fn vec_place() -> i32 { let mut v: Vec<V> = Vec::with_capacity(7); v.push(V::None); let w = unsafe { *(&v as *const Vec<V> as *const [usize; 3]) }; w.iter().position(|x| *x == v.as_ptr() as usize).unwrap() as i32 * 8 }
 impl Way { fn or_text(self, y: bool) -> Way { if self == Way::Step && y { Way::SameText } else { self } } }

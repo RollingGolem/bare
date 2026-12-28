@@ -1,6 +1,6 @@
 // Values, and the names that ours knows.
 use crate::prelude::*;
-use crate::{code::Code, iter::It, over};
+use crate::{big::{self, Big}, code::Code, err::{fail, kind}, iter::It, over};
 use core::{cell::{Cell, UnsafeCell}, marker::PhantomData, ptr::{self, NonNull}};
 
 /// Shared and changeable, with its count first. There is one thread, and no reference outlives a call into a script.
@@ -82,7 +82,7 @@ pub fn chars(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.iter().ma
 pub enum V {
     Undef, None, Bool(bool), Int(i64), Float(f64), /** Up to 14 bytes, the rest of them 0. Text is long only if it has to be. */ Short(u8, [u8; 14]), Mod(Mo), Fn(Mo, N),
     Str(Str), List(Rc<List>), Tuple(Tup), Dict(Rc<Dict>), Set(Rc<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Rc<It>), View(Rc<(Rc<Dict>, N)>), Bytes(Str), Path(Str), File(Rc<File>),
-    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<V>), Class(Rc<Class>), Obj(Obj),
+    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<V>), Class(Rc<Class>), Obj(Obj), /** A whole number that needs more than 64 bits. */ Big(Rc<Big>),
 }
 pub const HEAP: u8 = 8;
 impl V {
@@ -95,9 +95,12 @@ impl Clone for V {
     fn clone(&self) -> V { unsafe { if self.tag() >= HEAP { let n = *(self as *const V as *const *mut u32).add(1); *n += 1; } ptr::read(self) } }
 }
 pub struct Fun { pub code: &'static Code, pub defaults: Vec<V>, pub free: Vec<V> }
-pub enum File { /** Text, where it's read next, and whether it's bytes. */ In(Str, usize, bool), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(Rc<Vec<u8>>, bool), Stdin, Stdout, Stderr }
+pub enum File { /** Text, where it's read next, and whether it's bytes (1) or else certainly text (2). */ In(Str, usize, u8), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(Writer, bool), Shut, Stdin, Stdout, Stderr }
+/// The new text of a file. When nobody writes to it any more, it's closed.
+pub struct Writer(pub Rc<Vec<u8>>);
+impl Drop for Writer { fn drop(&mut self) { crate::out::closed(); } }
 /// Objects keep their fields in the order of a list that all of a class share.
-pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: Vec<u32> }
+pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: Vec<u32>, /** Whether it's a kind of exception. */ pub exc: bool }
 /// In one block: count, how many fields are set, their class, where they are, room for as many as others of the class had. If
 /// there come more, they move out.
 #[repr(transparent)]
@@ -181,12 +184,13 @@ impl Dict {
     pub fn new() -> Dict { Dict { e: vec![], table: vec![], n: 0, w: 2, kind: 0, make: None } }
     pub fn set() -> Dict { Dict { w: 1, ..Dict::new() } }
     pub fn len(&self) -> usize { self.n as usize }
+    pub fn is_set(&self) -> bool { self.w == 1 }
     fn places(&self) -> usize { self.e.len() / self.w as usize }
     #[inline]
     fn at(&self, k: &V) -> Option<usize> {
         let w = self.w as usize;
-        if self.table.is_empty() { if self.n > 0 && !plain_key(k) { hash(k); } return (0..self.places()).find(|i| is_key(&self.e[i * w], k)); }
-        let h = hash(k); let m = self.table.len() - 1; let mut i = h as usize & m; let top = (h >> 32) as u32 & !(m as u32);
+        if self.table.is_empty() { if !plain_key(k) { hash(k, self.w, k); } return (0..self.places()).find(|i| is_key(&self.e[i * w], k)); }
+        let h = hash(k, self.w, k); let m = self.table.len() - 1; let mut i = h as usize & m; let top = (h >> 32) as u32 & !(m as u32);
         loop { let x = self.table[i]; if x == 0 { return None; } if (x ^ top) & !(m as u32) == 0 { let j = (x & m as u32) as usize; if j > 0 && is_key(&self.e[(j - 1) * w], k) { return Some(j - 1); } } i = (i + 1) & m; }
     }
     pub fn get(&self, k: &V) -> Option<&V> { self.at(k).map(|i| &self.e[i * 2 + 1]) }
@@ -195,21 +199,21 @@ impl Dict {
     /// Never full: places fill at most two thirds, so that one more than all of them still fits their bits.
     fn index(&mut self, n: usize) {
         let n = (n * 3 / 2 + 2).next_power_of_two(); let m = n - 1; self.table.clear(); self.table.resize(n, 0); let w = self.w as usize;
-        for j in 0..self.places() { let h = hash(&self.e[j * w]); let mut i = h as usize & m; while self.table[i] != 0 { i = (i + 1) & m; } self.table[i] = (h >> 32) as u32 & !(m as u32) | (j as u32 + 1); }
+        for j in 0..self.places() { let h = hash(&self.e[j * w], self.w, &self.e[j * w]); let mut i = h as usize & m; while self.table[i] != 0 { i = (i + 1) & m; } self.table[i] = (h >> 32) as u32 & !(m as u32) | (j as u32 + 1); }
     }
     fn add(&mut self, k: V) {
         let w = self.w as usize;
         if self.e.len() + w > self.e.capacity() { let n = self.places(); if self.n as usize * 4 < n * 3 { self.pack(); } else { self.e.reserve_exact(if n == 0 { 4 } else { (n / 2).max(4) } * w); } }
         let n = self.places() + 1;
         if n > FEW { if self.table.is_empty() || n * 3 > self.table.len() * 2 { self.e.push(k); if w == 2 { self.e.push(V::Undef); } self.index(n * 4 / 3); self.n += 1; return; }
-            let h = hash(&k); let m = self.table.len() - 1; let mut i = h as usize & m; while self.table[i] != 0 { i = (i + 1) & m; } self.table[i] = (h >> 32) as u32 & !(m as u32) | n as u32; }
+            let h = hash(&k, self.w, &k); let m = self.table.len() - 1; let mut i = h as usize & m; while self.table[i] != 0 { i = (i + 1) & m; } self.table[i] = (h >> 32) as u32 & !(m as u32) | n as u32; }
         self.e.push(k); if w == 2 { self.e.push(V::Undef); } self.n += 1;
     }
     /// Without the holes that removing left.
     fn pack(&mut self) { let w = self.w as usize; let mut j = 0; for i in 0..self.places() { if !matches!(self.e[i * w], V::Undef) { if i != j { for x in 0..w { self.e.swap(i * w + x, j * w + x); } } j += 1; } } self.e.truncate(j * w); if !self.table.is_empty() { self.index(j + 1); } }
-    pub fn put(&mut self, k: V, v: V) { match self.at(&k) { Some(i) => self.e[i * 2 + 1] = v, None => { if !plain_key(&k) { hash(&k); } self.add(k); *self.e.last_mut().unwrap() = v; } } }
+    pub fn put(&mut self, k: V, v: V) { match self.at(&k) { Some(i) => self.e[i * 2 + 1] = v, None => { if !plain_key(&k) { hash(&k, self.w, &k); } self.add(k); *self.e.last_mut().unwrap() = v; } } }
     /// Into a set.
-    pub fn join(&mut self, k: V) { if !self.has(&k) { if !plain_key(&k) { hash(&k); } self.add(k); } }
+    pub fn join(&mut self, k: V) { if !self.has(&k) { if !plain_key(&k) { hash(&k, self.w, &k); } self.add(k); } }
     pub fn take(&mut self, k: &V) -> Option<V> { let i = self.at(k)? * self.w as usize; self.n -= 1; self.e[i] = V::Undef; Some(if self.w == 2 { core::mem::replace(&mut self.e[i + 1], V::None) } else { V::None }) }
     /// The key and value at a place or after it, and the next place.
     pub fn next(&self, mut i: usize) -> Option<(usize, &V, &V)> { let w = self.w as usize; while i * w < self.e.len() { let k = &self.e[i * w]; i += 1; if !matches!(k, V::Undef) { return Some((i, k, &self.e[i * w - 1])); } } None }
@@ -225,14 +229,14 @@ fn is_key(a: &V, b: &V) -> bool { match (a, b) { (V::Short(..), V::Short(..)) =>
 #[inline(always)]
 fn mix(h: u64, x: u64) -> u64 { let m = (h ^ x) as u128 * 0x9E37_79B9_7F4A_7C15_F39C_u128; (m >> 64) as u64 ^ m as u64 }
 fn long(b: &[u8]) -> u64 { let mut h = b.len() as u64; let mut c = b.chunks_exact(8); for x in &mut c { h = mix(h, u64::from_le_bytes(x.try_into().unwrap())); } let mut l = [0; 8]; l[..c.remainder().len()].copy_from_slice(c.remainder()); mix(mix(h, u64::from_le_bytes(l)), 77) }
-#[inline]
-pub fn hash(v: &V) -> u64 {
+/// For a set (w is 1) or a dict, as a part of `all`.
+pub fn hash(v: &V, w: u8, all: &V) -> u64 {
     match v {
         V::Short(..) => { let [a, b] = words(v); mix(mix(a, 0x5bd1e995), b) } V::Int(i) => mix(1, *i as u64), V::Str(s) => long(s.b()),
         V::None => 5, V::Bool(b) => mix(1, *b as u64),
-        V::Float(f) => if *f as i64 as f64 == *f { mix(1, *f as i64 as u64) } else { mix(2, f.to_bits()) },
-        V::Path(s) => mix(3, long(s.b())), V::Bytes(s) => mix(4, long(s.b())), V::Tuple(t) => t.iter().fold(9, |h, v| mix(h, hash(v))),
-        V::Fn(a, b) => mix(*a as u64 + 10, *b as u64), V::Obj(o) => o.0.as_ptr() as u64 >> 4, V::Fun(f) => f.0.as_ptr() as u64 >> 4, _ => over("such a key"),
+        V::Float(f) => if f.abs() < 9e18 && *f as i64 as f64 == *f { mix(1, *f as i64 as u64) } else if f.abs() >= 9e18 && f.is_finite() { let i = Big::from_f(*f).v(); hash(&i, w, all) } else { mix(2, f.to_bits()) }, V::Big(b) => b.hash(), V::Class(k) => k.addr() as u64 >> 4,
+        V::Path(s) => mix(3, long(s.b())), V::Bytes(s) => mix(4, long(s.b())), V::Tuple(t) => t.iter().fold(9, |h, v| mix(h, hash(v, w, all))),
+        V::Fn(a, b) => mix(*a as u64 + 10, *b as u64), V::Obj(o) => o.0.as_ptr() as u64 >> 4, V::Fun(f) => f.0.as_ptr() as u64 >> 4, V::List(_) | V::Dict(_) | V::Set(_) => fail!(TypeError, "cannot use '{}' as a {} (unhashable type: '{}')", kind(all), if w == 1 { "set element" } else { "dict key" }, kind(v)), _ => over("such a key"),
     }
 }
 pub fn same(a: &V, b: &V) -> bool {
@@ -241,26 +245,35 @@ pub fn same(a: &V, b: &V) -> bool {
         (V::None, V::None) => true, (V::List(a), V::List(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(&a, &b)), (V::Tuple(a), V::Tuple(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(a, b)),
         (V::Dict(a), V::Dict(b)) => a.n == b.n && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))),
         (V::Set(a), V::Set(b)) => a.n == b.n && a.iter().all(|(k, _)| b.has(k)),
-        (V::Fn(a, x), V::Fn(b, y)) => a == b && x == y, (V::Range(_) | V::View(_), V::Range(_) | V::View(_)) => over("comparing such things"),
+        (V::Fn(a, x), V::Fn(b, y)) => a == b && x == y, (V::Range(x), V::Range(y)) => { let n = crate::vm::len(a); n == crate::vm::len(b) && (n == 0 || x.0 == y.0 && (n == 1 || x.2 == y.2)) } (V::View(_), V::View(_) | V::Set(_)) | (V::Set(_), V::View(_)) => over("comparing such things"),
         (V::Fun(a), V::Fun(b)) => a.is(b), (V::Class(a), V::Class(b)) => a.is(b), (V::Obj(a), V::Obj(b)) => a.is(b),
         (V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_), V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_)) => over("comparing such things"),
-        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => a == b, (Some(a), Some(b)) => a.exact() == b.exact(), _ => false },
+        _ => numbers(a, b) == Some(Some(core::cmp::Ordering::Equal)),
     }
 }
 #[derive(Clone, Copy)]
 pub enum Num { I(i64), F(f64) }
 impl Num { pub fn f(self) -> f64 { match self { Num::I(i) => i as f64, Num::F(f) => f } }
-    /// The same, where rounding would matter.
-    pub fn exact(self) -> f64 { if let Num::I(i) = self { if i.unsigned_abs() > 1 << 53 { over("a big whole number as a fraction") } } self.f() } }
+}
 #[inline(always)]
 pub fn num(v: &V) -> Option<Num> { Some(match v { V::Int(i) => Num::I(*i), V::Bool(b) => Num::I(*b as i64), V::Float(f) => Num::F(*f), _ => return None }) }
-pub fn cmp(a: &V, b: &V) -> Option<core::cmp::Ordering> {
+/// How two numbers compare, exactly; None inside for nan.
+fn numbers(a: &V, b: &V) -> Option<Option<core::cmp::Ordering>> {
+    Some(match (num(a), num(b)) {
+        (Some(Num::I(a)), Some(Num::I(b))) => Some(a.cmp(&b)), (Some(Num::F(a)), Some(Num::F(b))) => a.partial_cmp(&b),
+        (Some(Num::I(i)), Some(Num::F(f))) => if i.unsigned_abs() >> 53 > 0 { big::against(a, f) } else { (i as f64).partial_cmp(&f) }, (Some(Num::F(_)), Some(Num::I(_))) => return numbers(b, a).map(|o| o.map(|o| o.reverse())),
+        (_, Some(Num::F(f))) if matches!(a, V::Big(_)) => big::against(a, f), (Some(Num::F(f)), _) if matches!(b, V::Big(_)) => big::against(b, f).map(|o| o.reverse()),
+        _ => Some(Big::of(a)?.cmp(&Big::of(b)?)),
+    })
+}
+/// Op: what to call it if they can't be compared.
+pub fn cmp(a: &V, b: &V, op: &str) -> Option<core::cmp::Ordering> {
     if let (Some(a), Some(b)) = (a.bytes(), b.bytes()) { return Some(a.cmp(b)); }
     match (a, b) {
         (V::Bytes(a), V::Bytes(b)) => Some(a.b().cmp(b.b())), (V::Path(a), V::Path(b)) => Some(a.b().split(|c| *c == b'/').cmp(b.b().split(|c| *c == b'/'))),
-        (V::List(a), V::List(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(&x, &y) { return cmp(&x, &y); } } Some(a.len().cmp(&b.len())) }
-        (V::Tuple(a), V::Tuple(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(x, y) { return cmp(x, y); } } Some(a.len().cmp(&b.len())) }
-        _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => Some(a.cmp(&b)), (Some(a), Some(b)) => a.exact().partial_cmp(&b.exact()), _ => over("ordering such things") },
+        (V::List(a), V::List(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(&x, &y) { return cmp(&x, &y, op); } } Some(a.len().cmp(&b.len())) }
+        (V::Tuple(a), V::Tuple(b)) => { for (x, y) in a.iter().zip(b.iter()) { if !same(x, y) { return cmp(x, y, op); } } Some(a.len().cmp(&b.len())) }
+        _ => numbers(a, b).unwrap_or_else(|| { if let (V::Set(_) | V::View(_), V::Set(_) | V::View(_)) = (a, b) { over("ordering such things") } fail!(TypeError, "'{op}' not supported between instances of '{}' and '{}'", kind(a), kind(b)) }),
     }
 }
 /// Up to 14 bytes, then 0.
@@ -281,7 +294,7 @@ pub fn raw(b: &[u8]) -> V { V::Bytes(Str::new(b)) }
 
 macro_rules! names { ($($n:ident)*) => {
     /// Names with a meaning. An interned name below KNOWN.len() is one of these.
-    #[allow(non_camel_case_types)] #[derive(Clone, Copy, PartialEq, Eq, Debug)] #[repr(u8)] pub enum N { $($n),* }
+    #[allow(non_camel_case_types)] #[derive(Clone, Copy, PartialEq, Eq, Debug)] #[repr(u16)] pub enum N { $($n),* }
     pub static KNOWN: &[&str] = &[$(stringify!($n)),*];
     static ALL: &[N] = &[$(N::$n),*];
 } }
@@ -291,7 +304,9 @@ names! { print len open str int float bool list dict set tuple sorted range enum
     read write readlines readline close writelines read_text write_text read_bytes write_bytes exists is_file is_dir name stem suffix parent with_name with_suffix expanduser stat st_size st_mtime iterdir glob parts as_posix joinpath
     group groups groupdict start end span search match_ fullmatch findall finditer sub subn compile escape S DOTALL M MULTILINE I IGNORECASE pattern string
     load loads dump dumps argv stdin stdout stderr environ path getenv listdir getcwd basename dirname isfile isdir getsize getmtime splitext sep Path PurePath Counter defaultdict OrderedDict pi e inf nan sqrt floor ceil radians degrees time perf_counter monotonic median flush gcd
-    key encoding errors newline indent ensure_ascii separators sort_keys default flags file maxsplit keepends sys os re json math collections pathlib statistics itertools random mode parents exist_ok tau fabs isnan __slots__
+    key encoding errors newline indent ensure_ascii separators sort_keys default flags file maxsplit keepends sys os re json math collections pathlib statistics itertools random mode parents exist_ok tau fabs isnan __slots__ sleep log log2 log10 exp
+    BaseException Exception SystemExit KeyboardInterrupt GeneratorExit ArithmeticError ZeroDivisionError OverflowError LookupError IndexError KeyError ValueError UnicodeError TypeError AttributeError NameError UnboundLocalError RuntimeError RecursionError NotImplementedError StopIteration AssertionError OSError IOError EnvironmentError FileNotFoundError FileExistsError PermissionError IsADirectoryError NotADirectoryError EOFError MemoryError JSONDecodeError BrokenPipeError TimeoutError ConnectionError ImportError ModuleNotFoundError SyntaxError UnicodeDecodeError UnicodeEncodeError
+    args __class__ __traceback__ __context__ __cause__ errno strerror filename code value msg doc pos lineno colno
 }
 pub fn known(sym: u32) -> Option<N> { ALL.get(sym as usize).copied() }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

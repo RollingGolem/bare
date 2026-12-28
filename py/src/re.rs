@@ -1,6 +1,6 @@
 // Regular expressions, by the library's engine with Perl's rules, which are nearly the same.
 use crate::prelude::*;
-use crate::{g, over, text::{arg, only}, val::*, vm::*};
+use crate::{err::{fail, kind}, g, over, text::{arg, only}, val::*, vm::*};
 use bare::locale::Coll;
 use bare::regex::{Caps, Mode, Regex, Syn, Whole};
 
@@ -61,7 +61,7 @@ impl Re {
 }
 fn piece(t: Text, c: &Caps, i: usize) -> V { match c[i] { Some((a, e)) => s(&t.b[a..e]), None => V::None } }
 impl Match {
-    fn which(&self, k: &V) -> usize { match k { V::Int(i) if (0..self.c.len() as i64).contains(i) => *i as usize, n => self.re.names.iter().find(|x| Some(&x.0[..]) == n.bytes()).map_or_else(|| over("no such group"), |x| x.1) } }
+    fn which(&self, k: &V) -> usize { match k { V::Int(i) if (0..self.c.len() as i64).contains(i) => *i as usize, n => self.re.names.iter().find(|x| Some(&x.0[..]) == n.bytes()).map_or_else(|| fail!(IndexError, "no such group"), |x| x.1) } }
     pub fn group(&self, k: &V) -> V { piece(self.t.text().unwrap(), &self.c, self.which(k)) }
     pub fn method(&self, n: N, a: &[V], kw: &[(u32, V)]) -> V {
         if !kw.is_empty() { over("an argument") }
@@ -94,7 +94,7 @@ fn template(r: &Re, b: &[u8]) -> Vec<Bit> {
     v
 }
 pub fn method(r: &Rc<Re>, n: N, a: &[V], kw: &[(u32, V)]) -> V {
-    let whole = |i: usize| -> &V { arg(a, kw, i, N::string).unwrap_or_else(|| over("such an argument")) }; let text = |i: usize| -> Text { whole(i).text().unwrap_or_else(|| over("such an argument")) };
+    let whole = |i: usize| -> &V { arg(a, kw, i, N::string).unwrap_or_else(|| over("such an argument")) }; let text = |i: usize| -> Text { whole(i).text().unwrap_or_else(|| { if let V::Bytes(_) = whole(i) { over("such an argument") } fail!(TypeError, "expected string or bytes-like object, got '{}'", kind(whole(i))) }) };
     let hit = |t: &V, c: Option<Caps>| c.map_or(V::None, |c| V::Match(Rc::new(Match { t: t.clone(), c, re: r.clone() })));
     let most = |i: usize, n: N| match arg(a, kw, i, n) { None | Some(V::Int(0)) => usize::MAX, Some(V::Int(k)) if *k > 0 => *k as usize, _ => over("such an argument") };
     match n {
@@ -134,5 +134,8 @@ pub fn of(n: N, mut a: Vec<V>, mut kw: Kw) -> V {
     if n != N::compile && a.len() > i - (matches!(n, N::sub | N::subn | N::split)) as usize { over("arguments by position") }
     let r = compile(&a.remove(0), f);
     if n == N::compile { only(&a, 0, &kw, &[]); return V::Re(r); }
+    // The original's own functions are on the way there.
+    let at = matches!(n, N::sub | N::subn) as usize; if kw.is_empty() && f == 0 { if let Some(V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_)) = a.get(at) { g().soon = Some((s(format!("import re; re.{}(*a)", String::from_utf8_lossy(g().syms[n as usize]))), [vec![s(&r.src)], a.clone()].concat())); } }
+    if let (N::sub | N::subn, Some(V::Fun(_))) = (n, a.first()) { return crate::err::via(3 + (n == N::subn) as usize, || method(&r, n, &a, &kw)); }
     method(&r, n, &a, &kw)
 }

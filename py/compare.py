@@ -55,7 +55,7 @@ def one(j):
     y = run(OURS, src, files, stdin, BARE_PY_ONLY='1')
     if y[0] == 125:
         # Whether the original gets through is worth knowing: a script that fails there had to be left to it.
-        x = run('/usr/bin/python3', src, files, stdin); return ('over' if x[0] == 0 else 'failing'), y[2].decode(errors='replace').strip().removeprefix('not done here: '), src, None, None
+        x = run('/usr/bin/python3', src, files, stdin); return ('over' if x[0] == 0 else 'failing'), y[2].decode(errors='replace').strip().removeprefix('not done here').lstrip(': '), src, None, None
     x = run('/usr/bin/python3', src, files, stdin)
     return ('same' if x == y else 'slow' if 'slow' in (x[0], y[0]) else 'differ'), '', src, x, y
 DOC = {'items': [{'id': i, 'name': f'n{i}', 'size': i * 1.5, 'tags': ['a', 'b'], 'ok': i % 2 == 0} for i in range(5)], 'total': 5, 'name': 'x', 'data': {'k': None}}

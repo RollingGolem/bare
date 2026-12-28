@@ -1,6 +1,6 @@
 // Going through things one item at a time.
 use crate::prelude::*;
-use crate::{files, over, text, val::*, vm};
+use crate::{err::{fail, kind}, files, over, text, val::*, vm};
 use bare::sys::find;
 
 pub enum It {
@@ -15,7 +15,7 @@ impl It {
         match v {
             V::List(l) => It::List(l.clone(), 0), V::Tuple(l) => It::Tuple(l.clone(), 0), V::Range(r) => It::Range(r.0, vm::len(v), r.2), V::Short(..) | V::Str(_) => It::Chars(v.clone(), 0), V::Bytes(b) => It::Bytes(b.clone(), 0),
             V::Dict(d) => It::Dict(d.clone(), N::keys, 0, d.n), V::Set(d) => { any_order(d); It::Dict(d.clone(), N::keys, 0, d.n) } V::View(w) => It::Dict(w.0.clone(), w.1, 0, w.0.n),
-            V::Iter(i) => It::Shared(i.clone()), V::File(f) => It::File(f.clone()), _ => over("going through such a thing"),
+            V::Iter(i) => It::Shared(i.clone()), V::File(f) => It::File(f.clone()), V::Fn(..) | V::Mod(_) | V::Class(_) => over("going through such a thing"), _ => fail!(TypeError, "'{}' object is not iterable", kind(v)),
         }
     }
     pub fn next(&mut self) -> Option<V> {
@@ -25,7 +25,7 @@ impl It {
             It::List(l, i) => { if *i >= l.len() { *i = usize::MAX; return None; } *i += 1; l.at(*i - 1) }
             It::Back(l, i) => { if *i == 0 || *i > l.len() { return None; } *i -= 1; l.at(*i) }
             It::Tuple(l, i) => { *i += 1; return l.get(*i - 1).cloned(); }
-            It::Dict(d, n, i, had) => { if d.n != *had { over("a dict that changes meanwhile") } let (j, k, v) = d.next(*i)?; *i = j; match n { N::keys => k.clone(), N::values => v.clone(), _ => tuple(vec![k.clone(), v.clone()]) } }
+            It::Dict(d, n, i, had) => { if d.n != *had { vm::changed(d) } let (j, k, v) = d.next(*i)?; *i = j; match n { N::keys => k.clone(), N::values => v.clone(), _ => tuple(vec![k.clone(), v.clone()]) } }
             It::Chars(t, i) => { let b = t.bytes().unwrap(); let c = *b.get(*i)?; if c < 128 { *i += 1; return Some(vm::letter(c)); } let n = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }; *i += n; s(&b[*i - n..*i]) }
             It::Bytes(b, i) => { *i += 1; V::Int(*b.b().get(*i - 1)? as i64) }
             It::Words(t, i) => { let (w, j) = text::word(t.text().unwrap().str(), *i)?; *i = j; s(w) }
@@ -40,6 +40,8 @@ impl It {
         })
     }
 }
+/// Whether It::new has something for it.
+pub fn iterable(v: &V) -> bool { matches!(v, V::List(_) | V::Tuple(_) | V::Range(_) | V::Short(..) | V::Str(_) | V::Bytes(_) | V::Dict(_) | V::Set(_) | V::View(_) | V::Iter(_) | V::File(_)) }
 /// Calls f with each item, until it says no.
 pub fn each(v: &V, f: &mut dyn FnMut(V) -> bool) { let mut i = It::new(v); while let Some(x) = i.next() { if !f(x) { return; } } }
 pub fn all(v: &V) -> Vec<V> { match v { V::List(l) => l.all(), V::Tuple(l) => l.to_vec(), _ => { let mut o = vec![]; each(v, &mut |x| { o.push(x); true }); o } } }

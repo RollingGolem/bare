@@ -1,6 +1,6 @@
 // Text: how values look, formats, and what strings can do.
 use crate::prelude::*;
-use crate::{iter::*, over, val::*, vm::*};
+use crate::{err::{self, fail, kind}, iter::*, over, val::*, vm::*};
 use bare::sys::find;
 
 pub fn floor(f: f64) -> f64 { if f.is_nan() || f.abs() >= 4503599627370496.0 { return f; } let i = f as i64 as f64; if i > f { i - 1.0 } else if i == 0.0 { f64::from_bits(f.to_bits() & 1 << 63) } else { i } }
@@ -26,9 +26,9 @@ fn general(f: f64, p: usize) -> String {
 }
 pub fn repr(v: &V) -> Vec<u8> { let mut o = vec![]; show(v, &mut o); o }
 /// As str() shows it.
-pub fn write(v: &V, o: &mut Vec<u8>) { match v { V::Int(i) => number(*i, o), V::Path(s) => o.extend_from_slice(s.b()), _ => match v.bytes() { Some(b) => o.extend_from_slice(b), None => show(v, o) } } }
+pub fn write(v: &V, o: &mut Vec<u8>) { match v { V::Int(i) => number(*i, o), V::Path(s) => o.extend_from_slice(s.b()), V::Obj(e) if e.class.exc => o.extend(err::show(e)), _ => match v.bytes() { Some(b) => o.extend_from_slice(b), None => show(v, o) } } }
 fn number(i: i64, o: &mut Vec<u8>) { let mut b = [0; 20]; let mut k = 20; let mut n = i.unsigned_abs(); loop { k -= 1; b[k] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } } if i < 0 { o.push(b'-'); } o.extend_from_slice(&b[k..]); }
-pub fn string(v: &V) -> Vec<u8> { match v { V::Path(s) => s.b().to_vec(), _ => match v.bytes() { Some(b) => b.to_vec(), None => repr(v) } } }
+pub fn string(v: &V) -> Vec<u8> { let mut o = vec![]; write(v, &mut o); o }
 fn quoted(s: Text, o: &mut Vec<u8>) {
     let q = if s.b.contains(&b'\'') && !s.b.contains(&b'"') { '"' } else { '\'' };
     o.push(q as u8);
@@ -41,18 +41,21 @@ fn quoted(s: Text, o: &mut Vec<u8>) {
     }
     o.push(q as u8);
 }
+fn name(n: u32) -> String { String::from_utf8_lossy(crate::g().syms[n as usize]).into_owned() }
 fn show(v: &V, o: &mut Vec<u8>) {
     if let Some(t) = v.text() { return quoted(t, o); }
     let mut row = |a: &[u8], z: &[u8], v: &[V]| { o.extend(a); for (i, x) in v.iter().enumerate() { if i > 0 { o.extend(b", "); } show(x, o); } o.extend(z); };
     match v {
-        V::None => o.extend(b"None"), V::Bool(b) => o.extend(if *b { &b"True"[..] } else { b"False" }), V::Int(i) => number(*i, o), V::Float(f) => o.extend(float(*f).bytes()),
+        V::None => o.extend(b"None"), V::Bool(b) => o.extend(if *b { &b"True"[..] } else { b"False" }), V::Int(i) => number(*i, o), V::Float(f) => o.extend(float(*f).bytes()), V::Big(b) => o.extend(b.show()),
+        V::Obj(e) if e.class.exc => o.extend(err::repr(e)), V::Obj(x) => o.extend(format!("<__main__.{} object at {:#x}>", name(x.class.name), x.addr()).bytes()), V::Fun(f) => o.extend(format!("<function {} at {:#x}>", f.code.full, f.addr()).bytes()),
+        V::Class(k) => o.extend(format!("<class '{}{}'>", if k.name == N::JSONDecodeError as u32 { "json.decoder." } else if err::own(k) { "" } else { "__main__." }, name(k.name)).bytes()), V::Fn(Mo::Builtin, n) if err::is_type(*n) => o.extend(format!("<class '{}'>", name(*n as u32)).bytes()),
         V::Path(s) => { o.extend(b"PosixPath("); quoted(s.t(), o); o.push(b')'); }
         V::List(l) => row(b"[", b"]", &l.all()), V::Tuple(l) => row(b"(", if l.len() == 1 { b",)" } else { b")" }, l),
         V::Set(d) => if d.n == 0 { o.extend(b"set()") } else { let l = all(v); row(b"{", b"}", &l) },
         V::Dict(d) => {
             if d.kind == 2 { over("showing a defaultdict") }
             let mut e: Vec<(&V, &V)> = d.iter().collect();
-            if d.kind == 1 { if d.n == 0 { return o.extend(b"Counter()"); } o.extend(b"Counter("); e.sort_by(|a, b| cmp(b.1, a.1).unwrap()); }
+            if d.kind == 1 { if d.n == 0 { return o.extend(b"Counter()"); } o.extend(b"Counter("); e.sort_by(|a, b| cmp(b.1, a.1, "<").unwrap()); }
             o.push(b'{'); for (i, (k, v)) in e.into_iter().enumerate() { if i > 0 { o.extend(b", "); } show(k, o); o.extend(b": "); show(v, o); } o.push(b'}');
             if d.kind == 1 { o.push(b')'); }
         }
@@ -86,18 +89,23 @@ pub fn format(v: &V, spec: &[u8], o: &mut Vec<u8>) {
     if at(i) == b'.' { i += 1; let mut n = 0; while at(i).is_ascii_digit() { n = n * 10 + (at(i) - b'0') as usize; i += 1; } p.prec = Some(n); }
     if i < spec.len() { p.kind = at(i); i += 1; }
     if i != spec.len() || p.width > 1 << 20 || p.comma != 0 && p.fill == b'0' { over("such a format") }
-    if let Some(t) = v.text() { if !matches!(p.kind, 0 | b's') || p.comma != 0 || p.alt || p.sign != b'-' || p.align == b'=' { over("such a format") } let t = match p.prec { Some(n) => &t.b[..t.byte(n)], None => &t.b[..] }; return pad(t, &p, b'<', o); }
-    let Some(n) = num(v) else { over("such a format") };
+    let bad = || -> ! { fail!(ValueError, "Unknown format code '{}' for object of type '{}'", p.kind as char, kind(v)) };
+    if let Some(t) = v.text() { if !matches!(p.kind, 0 | b's') { bad() } if false || p.comma != 0 || p.alt || p.sign != b'-' || p.align == b'=' { over("such a format") } let t = match p.prec { Some(n) => &t.b[..t.byte(n)], None => &t.b[..] }; return pad(t, &p, b'<', o); }
+    if let V::Big(b) = v { if p.prec.is_none() && matches!(p.kind, 0 | b'd' | b'x' | b'X' | b'b' | b'o') { if p.sign != b'-' && !b.negative() || p.alt || p.comma != 0 && !matches!(p.kind, 0 | b'd') { over("such a format") } let t = match p.kind { 0 | b'd' => commas(String::from_utf8(b.show()).unwrap(), p.comma).into_bytes(), k => [if b.negative() { &b"-"[..] } else { b"" }, &b.radix(match k { b'b' => 1, b'o' => 3, _ => 4 }, k == b'X')].concat() }; return pad(&t, &p, b'>', o); } }
+    let n = match (num(v), v) { (Some(n), _) => n, (_, V::Big(b)) => Num::F(b.f()), (_, V::None | V::List(_) | V::Tuple(_) | V::Dict(_) | V::Set(_) | V::Bytes(_) | V::Obj(_)) => fail!(TypeError, "unsupported format string passed to {}.__format__", kind(v)), _ => over("such a format") };
     let t = match (p.kind, n) {
         (0 | b'd', Num::I(i)) if p.prec.is_none() => commas(format!("{i}"), p.comma),
         (b'x' | b'X' | b'b' | b'o', Num::I(i)) if p.prec.is_none() && p.comma == 0 => { let a = i.unsigned_abs(); let t = match p.kind { b'x' => format!("{a:x}"), b'X' => format!("{a:X}"), b'b' => format!("{a:b}"), _ => format!("{a:o}") }; if p.alt && p.fill == b'0' { over("such a format") } format!("{}{}{t}", if i < 0 { "-" } else { "" }, if p.alt { match p.kind { b'x' => "0x", b'X' => "0X", b'b' => "0b", _ => "0o" } } else { "" }) }
         (0, Num::F(f)) if p.prec.is_none() => commas(float(f), p.comma),
         (b'f' | b'F' | b'e' | b'g' | b'%', n) => { if p.alt { over("such a format") } let f = n.f(); let f = if p.kind == b'%' { f * 100.0 } else { f }; let k = p.prec.unwrap_or(6); let t = if let Some(o) = odd(f) { o.to_string() } else { match p.kind { b'e' => power(&format!("{f:.k$e}")), b'g' => general(f, k), _ => format!("{f:.k$}") } }; commas(t, p.comma) + if p.kind == b'%' { "%" } else { "" } }
-        _ => over("such a format"),
+        (b'd', Num::I(_)) => fail!(ValueError, "Precision not allowed in integer format specifier"), _ if matches!(p.kind, b'n' | b'c' | b'E' | b'G' | 0 | b'x' | b'X' | b'b' | b'o') => over("such a format"), (0, _) => over("such a format"),
+        _ => bad(),
     };
     let t = if p.sign != b'-' && !t.starts_with('-') { format!("{}{t}", p.sign as char) } else { t };
     pad(t.as_bytes(), &p, b'>', o);
 }
+/// Which of the arguments, if there are several.
+fn which(v: &V, k: usize, key: &Option<V>) -> String { match (v, key) { (_, Some(q)) => format!(" {}", String::from_utf8_lossy(&repr(q))), (V::Tuple(_), _) => format!(" {k}"), _ => String::new() } }
 /// "..." % v
 pub fn percent(t: &[u8], v: &V) -> Vec<u8> {
     let vals: Vec<V> = match v { V::Tuple(t) => t.to_vec(), v => vec![v.clone()] };
@@ -112,20 +120,20 @@ pub fn percent(t: &[u8], v: &V) -> Vec<u8> {
         loop { match at(i) { b'-' => p.align = b'<', b'0' => p.fill = b'0', b'+' => p.sign = b'+', b' ' => p.sign = b' ', b'#' => over("such a format"), _ => break } i += 1; }
         while at(i).is_ascii_digit() { p.width = p.width * 10 + (at(i) - b'0') as usize; i += 1; }
         if at(i) == b'.' { i += 1; let mut n = 0; while at(i).is_ascii_digit() { n = n * 10 + (at(i) - b'0') as usize; i += 1; } p.prec = Some(n); }
-        let x = match &key { Some(q) => item(v, q), None => { k += 1; vals.get(k - 1).cloned().unwrap_or_else(|| over("too few for a format")) } };
+        let x = match &key { Some(q) => { if !matches!(v, V::Dict(_)) { over("such a format") } item(v, q) } None => { k += 1; vals.get(k - 1).cloned().unwrap_or_else(|| fail!(TypeError, "not enough arguments for format string (got {})", vals.len())) } };
         let c = at(i); i += 1;
         let r = match c {
             b's' | b'r' => { p.fill = b' '; let r = if c == b's' { string(&x) } else { repr(&x) }; match p.prec { Some(n) => { let k = Text::from(&r[..]).byte(n); r[..k].to_vec() } None => r } }
-            b'd' | b'i' => { if p.prec.is_some() { over("such a format") } match num(&x) { Some(Num::I(i)) => format!("{i}"), Some(Num::F(f)) if f.abs() < 9e15 => format!("{}", f as i64), _ => over("such a format") }.into_bytes() }
-            b'x' | b'X' => match num(&x) { Some(Num::I(i)) if i >= 0 && p.prec.is_none() => if c == b'x' { format!("{i:x}") } else { format!("{i:X}") }, _ => over("such a format") }.into_bytes(),
-            b'f' | b'e' | b'g' => { let f = num(&x).unwrap_or_else(|| over("such a format")).f(); let n = p.prec.unwrap_or(6); if odd(f).is_some() { over("such a format") } match c { b'f' => format!("{f:.n$}"), b'e' => power(&format!("{f:.n$e}")), _ => general(f, n) }.into_bytes() }
+            b'd' | b'i' => { if p.prec.is_some() { over("such a format") } match num(&x) { Some(Num::I(i)) => format!("{i}"), Some(Num::F(f)) if f.abs() < 9e15 => format!("{}", f as i64), Some(_) => over("such a format"), _ => if let V::Big(b) = &x { String::from_utf8(b.show()).unwrap() } else { fail!(TypeError, "format argument{}: %{} requires a real number, not {}", which(v, k, &key), c as char, kind(&x)) } }.into_bytes() }
+            b'x' | b'X' => match num(&x) { Some(Num::I(i)) if i >= 0 && p.prec.is_none() => if c == b'x' { format!("{i:x}") } else { format!("{i:X}") }, Some(Num::I(_)) => over("such a format"), _ => if let V::Big(_) = x { over("such a format") } else { fail!(TypeError, "format argument{}: %{} requires an integer, not {}", which(v, k, &key), c as char, kind(&x)) } }.into_bytes(),
+            b'f' | b'e' | b'g' => { let f = match &x { V::Big(b) => b.f(), _ => num(&x).unwrap_or_else(|| fail!(TypeError, "format argument{}: %{} requires a real number, not {}", which(v, k, &key), c as char, kind(&x))).f() }; let n = p.prec.unwrap_or(6); if odd(f).is_some() { over("such a format") } match c { b'f' => format!("{f:.n$}"), b'e' => power(&format!("{f:.n$e}")), _ => general(f, n) }.into_bytes() }
             _ => over("such a format"),
         };
         let r = if !matches!(c, b's' | b'r') && p.sign != b'-' && r[0] != b'-' { [&[p.sign], &r[..]].concat() } else { r };
         if p.fill == b'0' { if p.align == b'<' { p.fill = b' '; } else { p.align = b'='; } }
         pad(&r, &p, b'>', &mut o);
     }
-    if !named && k != vals.len() && !matches!(v, V::Dict(_)) { over("too many for a format") }
+    if !named && k != vals.len() && !matches!(v, V::Dict(_)) { fail!(TypeError, "not all arguments converted during string formatting (required {k}, got {})", vals.len()) }
     o
 }
 
@@ -171,7 +179,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
     match n {
         N::replace => { let k = arg(a, kw, 2, N::count).map_or(-1, |v| if let V::Int(i) = v { *i } else { over("such an argument") }); only(a, 3, kw, &[N::count]); let (x, y) = (text(0), text(1)); if x.b.is_empty() { over("replacing nothing") } if find(b, x.b).is_none() { return o.clone(); } s(replace(b, x.b, y.b, if k < 0 { usize::MAX } else { k as usize })) }
         N::count => { let (x, y) = part(); let n = text(0); if n.b.is_empty() { over("counting nothing") } V::Int(count(&b[x..y], n.b) as i64) }
-        N::find | N::index | N::rfind | N::rindex => { let (x, y) = part(); let w = text(0).b; let r = if matches!(n, N::find | N::index) { if w.is_empty() { Some(0) } else { find(&b[x..y], w) } } else { rfind(&b[x..y], w) }; match r { Some(i) => V::Int(t.char(x + i) as i64), None if matches!(n, N::find | N::rfind) => V::Int(-1), _ => over("a missing text") } }
+        N::find | N::index | N::rfind | N::rindex => { let (x, y) = part(); let w = text(0).b; let r = if matches!(n, N::find | N::index) { if w.is_empty() { Some(0) } else { find(&b[x..y], w) } } else { rfind(&b[x..y], w) }; match r { Some(i) => V::Int(t.char(x + i) as i64), None if matches!(n, N::find | N::rfind) => V::Int(-1), _ => fail!(ValueError, "substring not found") } }
         N::startswith | N::endswith => { let (x, y) = part(); let f = |v: &V| { let Some(w) = v.bytes() else { over("such an argument") }; if n == N::startswith { b[x..y].starts_with(w) } else { b[x..y].ends_with(w) } }; V::Bool(match a.first() { Some(V::Tuple(v)) => v.iter().any(f), Some(v) => f(v), None => over("a missing argument") }) }
         N::split | N::rsplit => {
             only(a, 2, kw, &[N::sep, N::maxsplit]);
@@ -184,7 +192,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
                     let mut r = trim(t.str(), None, true, false); while v.len() < max as usize { match r.find(space) { Some(i) => { v.push(s(&r[..i])); r = trim(&r[i..], None, true, false); if r.is_empty() { break; } } None => break } } if !r.is_empty() { v.push(s(r)); }
                 }
                 Some(sep) => {
-                    let w = sep.bytes().unwrap_or_else(|| over("such an argument")); if w.is_empty() { over("an empty separator") }
+                    let w = sep.bytes().unwrap_or_else(|| over("such an argument")); if w.is_empty() { fail!(ValueError, "empty separator") }
                     if n == N::split && max < 0 { let i = It::Parts(o.clone(), sep.clone(), 0); return if lazy { V::Iter(Rc::new(i)) } else { gather(i) }; }
                     let max = if max < 0 { usize::MAX } else { max as usize };
                     if n == N::rsplit { let mut e = b.len(); while v.len() < max { match rfind(&b[..e], w) { Some(i) => { v.push(s(&b[i + w.len()..e])); e = i; } None => break } } v.push(s(&b[..e])); v.reverse(); }
@@ -195,7 +203,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
         }
         N::splitlines => { only(a, 1, kw, &[N::keepends]); let i = It::Lines(o.clone(), 0, arg(a, kw, 0, N::keepends).is_some_and(truth)); if lazy { V::Iter(Rc::new(i)) } else { gather(i) } }
         N::strip | N::lstrip | N::rstrip => { let r = trim(t.str(), match a.first() { None | Some(V::None) => None, _ => Some(text(0).str()) }, n != N::rstrip, n != N::lstrip); if r.len() == b.len() { o.clone() } else { s(r) } }
-        N::join => { let mut o = vec![]; let mut first = true; if a.is_empty() { over("a missing argument") } each(&a[0], &mut |x| { let Some(x) = x.bytes() else { over("joining other things than text") }; if !first { o.extend(b); } first = false; o.extend(x); true }); s(o) }
+        N::join => { let mut o = vec![]; let mut first = true; if a.is_empty() { over("a missing argument") } if !iterable(&a[0]) { fail!(TypeError, "can only join an iterable") } let mut i = 0; each(&a[0], &mut |x| { let Some(x) = x.bytes() else { fail!(TypeError, "sequence item {i}: expected str instance, {} found", kind(&x)) }; if !first { o.extend(b); } first = false; i += 1; o.extend(x); true }); s(o) }
         N::lower if b.is_ascii() => s(b.to_ascii_lowercase()), N::upper if b.is_ascii() => s(b.to_ascii_uppercase()),
         N::lower | N::upper => { if !t.str().is_ascii() && t.str().contains(['Σ', 'ß', 'İ', 'ŉ']) { over("odd letters") } s(if n == N::lower { t.str().to_lowercase() } else { t.str().to_uppercase() }) }
         N::isdigit | N::isalpha | N::isalnum | N::isspace | N::isupper | N::islower => {
@@ -203,9 +211,14 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
             if !t.str().is_ascii() { over("kinds of letters") }
             V::Bool(!b.is_empty() && match n { N::isdigit => b.iter().all(|c| c.is_ascii_digit()), N::isalpha => b.iter().all(|c| c.is_ascii_alphabetic()), N::isalnum => b.iter().all(|c| c.is_ascii_alphanumeric()), N::isupper => b.iter().any(|c| c.is_ascii_uppercase()) && !b.iter().any(|c| c.is_ascii_lowercase()), _ => b.iter().any(|c| c.is_ascii_lowercase()) && !b.iter().any(|c| c.is_ascii_uppercase()) })
         }
-        N::partition | N::rpartition => { let w = text(0).b; if w.is_empty() { over("an empty separator") } tuple(match if n == N::partition { find(b, w) } else { rfind(b, w) } { Some(i) => vec![s(&b[..i]), s(w), s(&b[i + w.len()..])], None if n == N::partition => vec![o.clone(), s(""), s("")], None => vec![s(""), s(""), o.clone()] }) }
-        N::encode => { crate::files::plain(arg(a, kw, 0, N::encoding)); only(a, 1, kw, &[N::encoding]); raw(b) }
-        N::ljust | N::rjust | N::zfill => { let k = (int(0, 0).max(0) as usize).saturating_sub(t.len()); let f = if n == N::zfill { if b.first().is_some_and(|c| b"+-".contains(c)) { over("a sign") } b"0".to_vec() } else if a.len() > 1 { text(1).b.to_vec() } else { b" ".to_vec() }; let f = f.repeat(k); s(if n == N::ljust { [b, &f].concat() } else { [&f, b].concat() }) }
+        N::partition | N::rpartition => { let w = text(0).b; if w.is_empty() { fail!(ValueError, "empty separator") } tuple(match if n == N::partition { find(b, w) } else { rfind(b, w) } { Some(i) => vec![s(&b[..i]), s(w), s(&b[i + w.len()..])], None if n == N::partition => vec![o.clone(), s(""), s("")], None => vec![s(""), s(""), o.clone()] }) }
+        N::encode if arg(a, kw, 0, N::encoding).and_then(|v| v.bytes()) == Some(b"ascii") && a.len() + kw.len() == 1 => {
+            let Some(i) = b.iter().position(|c| *c > 127) else { return raw(b) }; let i = chars(&b[..i]); let c: Vec<char> = t.str().chars().skip(i).take_while(|c| !c.is_ascii()).collect();
+            let what = if let [c] = c[..] { let c = c as u32; format!("character '{}' in position {i}", if c < 256 { format!("\\x{c:02x}") } else if c < 65536 { format!("\\u{c:04x}") } else { format!("\\U{c:08x}") }) } else { format!("characters in position {i}-{}", i + c.len() - 1) };
+            fail!(UnicodeEncodeError, "'ascii' codec can't encode {what}: ordinal not in range(128)")
+        }
+        N::encode => { crate::files::plain(arg(a, kw, 0, N::encoding)); only(a, 2, kw, &[N::encoding, N::errors]); raw(b) }
+        N::ljust | N::rjust | N::zfill => { let k = (int(0, 0).max(0) as usize).saturating_sub(t.len()); let f = if n == N::zfill { if b.first().is_some_and(|c| b"+-".contains(c)) { return s([&b[..1], &b"0".repeat(k), &b[1..]].concat()); } b"0".to_vec() } else if a.len() > 1 { text(1).b.to_vec() } else { b" ".to_vec() }; let f = f.repeat(k); s(if n == N::ljust { [b, &f].concat() } else { [&f, b].concat() }) }
         N::removeprefix => s(b.strip_prefix(text(0).b).unwrap_or(b)), N::removesuffix => s(b.strip_suffix(text(0).b).unwrap_or(b)),
         N::format => {
             let (mut out, mut i, mut k) = (vec![], 0, 0);
@@ -217,10 +230,10 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
                 if c == b'}' || f.iter().any(|c| b"{![.".contains(c) && find(f, b":").is_none_or(|k| k > f.iter().position(|x| x == c).unwrap())) { over("such a format") }
                 let (name, spec) = match find(f, b":") { Some(k) => (&f[..k], &f[k + 1..]), None => (f, &b""[..]) };
                 let v = if name.is_empty() { k += 1; a.get(k - 1) } else if name.iter().all(|c| c.is_ascii_digit()) { if k > 0 { over("such a format") } a.get(core::str::from_utf8(name).unwrap().parse::<usize>().unwrap_or(99)) } else { kw.iter().find(|x| crate::g().syms[x.0 as usize] == name).map(|x| &x.1) };
-                format(v.unwrap_or_else(|| over("too few for a format")), spec, &mut out);
+                format(v.unwrap_or_else(|| if name.is_empty() || name[0].is_ascii_digit() { fail!(IndexError, "Replacement index {} out of range for positional args tuple", if name.is_empty() { (k - 1).to_string() } else { String::from_utf8_lossy(name).into_owned() }) } else { err::fail_with(N::KeyError, vec![s(name)]) }), spec, &mut out);
             }
             s(out)
         }
-        _ => over("a method of text"),
+        _ => err::no_attr(o, n as u32),
     }
 }
