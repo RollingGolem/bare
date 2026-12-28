@@ -1,4 +1,5 @@
 // Where a repository keeps its objects: loose files and packs, which are read in place.
+use crate::graph::{multi_index, Graph};
 use bare::{prelude::*, rt, sys, thread::Lock};
 use alloc::{collections::BTreeMap, sync::Arc};
 use core::arch::x86_64::*;
@@ -152,12 +153,13 @@ pub type Data = Arc<Vec<u8>>;
 const SLOTS: usize = 256;
 fn slot(at: usize) -> usize { (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) % SLOTS }
 pub struct Store {
+    pub graph: Graph,
     dirs: Vec<Vec<u8>>, packs: Vec<Pack>, /** Objects of all packs, about. */ count: usize,
     /** Loose objects by their first byte, listed when asked for. */ loose: Lock<Vec<Option<Vec<Oid>>>>, /** Loose commits and trees, which are often needed again. */ opened: Lock<BTreeMap<Oid, (Kind, Data)>>,
     /** Unpacked objects that others may be made of. */ cache: Lock<(Vec<Option<(usize, usize, Kind, Data)>>, usize)>,
 }
 impl Store {
-    pub fn open(dir: Vec<u8>) -> Option<Store> {
+    pub fn open(dir: Vec<u8>, graph: bool) -> Option<Store> {
         let mut dirs = vec![dir];
         let mut k = 0;
         while k < dirs.len() {
@@ -166,6 +168,7 @@ impl Store {
             }
             k += 1;
         }
+        let graph = if graph { Graph::open(&dirs)? } else { Graph::default() };
         let (mut packs, mut count) = (vec![], 0);
         for d in &dirs {
             let p = [&d[..], b"/pack"].concat();
@@ -173,18 +176,13 @@ impl Store {
             if fd < 0 { continue; }
             let list = sys::list(fd).ok()?;
             unsafe { sys::close(fd) };
-            let mut names: &[u8] = &[];
+            let (mut names, mut matched) = (vec![], 0);
             for (_, _, n) in sys::entries(&list) {
                 if n == b"multi-pack-index.d\0" { return None; }
                 if n == b"multi-pack-index\0" {
-                    let m = map(&[&p[..], b"/multi-pack-index"].concat())?;
-                    if m.len() < 12 || &m[..4] != b"MIDX" || m[5] != 1 { return None; }
-                    for c in 0..m[6] as usize {
-                        let e = &m[12 + c * 12..];
-                        let (at, end) = (be32(&e[8..]) as usize, be32(&e[20..]) as usize);
-                        if &e[..4] == b"OIDF" { count += be32(&m[at + 1020..]) as usize; }
-                        if &e[..4] == b"PNAM" { names = &m[at..end]; }
-                    }
+                    let (objects, files) = multi_index(map(&[&p[..], b"/multi-pack-index"].concat())?)?;
+                    count += objects;
+                    names = files;
                 }
             }
             for (_, _, n) in sys::entries(&list) {
@@ -192,14 +190,14 @@ impl Store {
                 let idx = map(&[&p[..], b"/", &n[..n.len() - 1]].concat())?;
                 if idx.len() < 1072 || idx[..8] != [255, b't', b'O', b'c', 0, 0, 0, 2] { return None; }
                 let k = be32(&idx[1028..]) as usize;
-                if idx.len() < 1072 + k * 28 { return None; }
-                let joint = names.split(|c| *c == 0).any(|x| x == &n[..n.len() - 1]);
-                if !joint { count += k; }
+                if idx.len() < 1072 + k * 28 || !idx[8..1032].as_chunks::<4>().0.is_sorted() { return None; }
+                if names.binary_search(&&n[..n.len() - 1]).is_ok() { matched += 1; } else { count += k; }
                 packs.push(Pack { idx, n: k, path: [&p[..], b"/", s, b".pack"].concat(), data: Lock::new(None) });
             }
+            if matched != names.len() { return None; }
         }
         packs.sort_by_key(|p| core::cmp::Reverse(p.n));
-        Some(Store { dirs, packs, count, loose: Lock::new((0..256).map(|_| None).collect()), opened: Lock::new(BTreeMap::new()), cache: Lock::new(((0..SLOTS).map(|_| None).collect(), 0)) })
+        Some(Store { graph, dirs, packs, count, loose: Lock::new((0..256).map(|_| None).collect()), opened: Lock::new(BTreeMap::new()), cache: Lock::new(((0..SLOTS).map(|_| None).collect(), 0)) })
     }
     fn find(&self, o: &[u8]) -> Option<(usize, usize)> { self.packs.iter().enumerate().find_map(|(k, p)| p.place(o).ok().map(|i| (k, p.offset(i)))) }
     fn loose_file(&self, o: &[u8]) -> Option<Vec<u8>> { let h = hex(o); self.dirs.iter().find_map(|d| sys::read_file(&[&d[..], b"/", &h[..2], b"/", &h[2..]].concat()).ok()) }

@@ -1,6 +1,7 @@
 // The repository: where it is, its settings, names of commits, and the index.
 use crate::{other, store::*};
 use bare::{prelude::*, proc, rt, sys::{self, Stat}};
+pub type Parents = alloc::collections::BTreeMap<Oid, Vec<Oid>>;
 
 pub struct Repo { pub root: Vec<u8>, /** Of this worktree. */ pub dir: Vec<u8>, /** Of all worktrees. */ pub common: Vec<u8>, /** From the root to where we are, with a slash at the end. */ pub prefix: Vec<u8>, pub config: Vec<(Vec<u8>, Vec<u8>)>, pub store: Store, /** Line ends may have to be converted. */ pub text: core::sync::atomic::AtomicBool, packed: &'static [u8] }
 
@@ -59,7 +60,7 @@ fn settings(t: &[u8], out: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Option<()> {
 }
 pub fn yes(v: &[u8]) -> bool { !matches!(&v.to_ascii_lowercase()[..], b"false" | b"no" | b"off" | b"0" | b"") }
 /// Settings that change what we do, with the values that we know. Any others are for the original.
-const KNOWN: &[(&str, &[&str])] = &[("core.repositoryformatversion", &["0", "1"]), ("core.bare", &["false"]), ("core.logallrefupdates", &[]), ("core.symlinks", &["true", "false"]), ("core.ignorecase", &["true", "false"]), ("core.filemode", &["true", "false"]), ("core.pager", &[]), ("core.editor", &[]), ("core.hookspath", &[]), ("core.excludesfile", &[]), ("core.untrackedcache", &[]), ("core.autocrlf", &["false"]), ("core.sshcommand", &[]), ("core.quotepath", &["true", "false"]), ("core.compression", &[]), ("core.preloadindex", &[]), ("core.fsync", &[]), ("core.fsyncmethod", &[]), ("core.commitgraph", &[]), ("core.multipackindex", &["true"]), ("core.longpaths", &[]), ("core.precomposeunicode", &[]), ("core.splitindex", &["false"]), ("core.fsmonitor", &["false"]), ("core.sparsecheckout", &["false"]), ("core.sparsecheckoutcone", &[]), ("core.packedgitlimit", &[]), ("core.packedgitwindowsize", &[]), ("core.deltabasecachelimit", &[]), ("core.bigfilethreshold", &[]), ("core.askpass", &[]), ("core.commentchar", &[]),
+const KNOWN: &[(&str, &[&str])] = &[("core.repositoryformatversion", &["0", "1"]), ("core.bare", &["false"]), ("core.logallrefupdates", &[]), ("core.symlinks", &["true", "false"]), ("core.ignorecase", &["true", "false"]), ("core.filemode", &["true", "false"]), ("core.pager", &[]), ("core.editor", &[]), ("core.hookspath", &[]), ("core.excludesfile", &[]), ("core.untrackedcache", &[]), ("core.autocrlf", &["false"]), ("core.sshcommand", &[]), ("core.quotepath", &["true", "false"]), ("core.compression", &[]), ("core.preloadindex", &[]), ("core.fsync", &[]), ("core.fsyncmethod", &[]), ("core.commitgraph", &["true", "false", "yes", "no", "on", "off", "1", "0", ""]), ("core.multipackindex", &["true"]), ("core.longpaths", &[]), ("core.precomposeunicode", &[]), ("core.splitindex", &["false"]), ("core.fsmonitor", &["false"]), ("core.sparsecheckout", &["false"]), ("core.sparsecheckoutcone", &[]), ("core.packedgitlimit", &[]), ("core.packedgitwindowsize", &[]), ("core.deltabasecachelimit", &[]), ("core.bigfilethreshold", &[]), ("core.askpass", &[]), ("core.commentchar", &[]),
     ("diff.algorithm", &["histogram", "myers", "default"]), ("diff.renames", &["true"]), ("diff.colormoved", &[]), ("diff.colormovedws", &[]), ("diff.tool", &[]), ("diff.guitool", &[]), ("status.branch", &["false"]), ("status.short", &["false"]), ("extensions.worktreeconfig", &["true", "false"]), ("extensions.objectformat", &["sha1"]), ("extensions.relativeworktrees", &["true", "false"]), ("log.decorate", &["auto", "false", "no"]), ("log.date", &["default"]), ("color.ui", &["auto", "true", "false", "never"]), ("color.diff", &["auto", "false"]), ("color.status", &["auto", "false"]), ("color.branch", &["auto", "false"]),
     ("feature.manyfiles", &["false"]), ("index.version", &[]), ("index.threads", &[]), ("advice.detachedhead", &[])];
 fn allowed(k: &[u8], v: &[u8]) -> bool {
@@ -101,7 +102,8 @@ impl Repo {
         // Replaced objects and cut histories are rare.
         if sys::find(packed, b" refs/replace/").is_some() || exists(&join(&common, b"refs/replace")).is_some() || exists(&join(&common, b"shallow")).is_some() || exists(&join(&common, b"info/grafts")).is_some() { return None; }
         if !exists(&join(&common, b"refs")).is_some() { return None; }
-        let store = Store::open(join(&common, b"objects"))?;
+        let graph = config.iter().rev().find(|c| c.0 == b"core.commitgraph").is_none_or(|c| yes(&c.1));
+        let store = Store::open(join(&common, b"objects"), graph)?;
         Some(Repo { root, dir, common, prefix, config, store, text: core::sync::atomic::AtomicBool::new(false), packed })
     }
     pub fn get(&self, k: &str) -> Option<&[u8]> { self.config.iter().rev().find(|c| c.0 == k.as_bytes()).map(|c| &c.1[..]) }
@@ -137,7 +139,9 @@ impl Repo {
         None
     }
     /// The object that a name stands for. None if there is none, or for the original to say what's wrong.
-    pub fn rev(&self, s: &[u8]) -> Option<Oid> {
+    pub fn rev(&self, s: &[u8]) -> Option<Oid> { self.resolve(s, None) }
+    /// Exclusions follow parents already visited while resolving names such as HEAD~3.
+    pub fn resolve(&self, s: &[u8], mut known: Option<&mut Parents>) -> Option<Oid> {
         if s.is_empty() || s.contains(&b' ') { return None; }
         if let Some(k) = s.iter().position(|c| *c == b':') { if k == 0 { other() } return self.rev(&s[..k]).and_then(|o| self.at_path(self.tree(&o)?, &s[k + 1..])).map(|x| x.1); }
         let n = s.iter().position(|c| *c == b'^' || *c == b'~').unwrap_or(s.len());
@@ -157,7 +161,16 @@ impl Repo {
             while i < s.len() && s[i].is_ascii_digit() { i += 1; }
             let k: usize = if from == i { 1 } else { core::str::from_utf8(&s[from..i]).ok()?.parse().ok()? };
             o = self.commit_id(&o)?;
-            if c == b'~' { for _ in 0..k { o = *self.commit(&o).parents.first()?; } } else if k > 0 { o = *self.commit(&o).parents.get(k - 1)?; }
+            if k == 0 { continue; }
+            let jump = c == b'~' && k >= self.store.graph.threshold() && (known.is_none() || self.store.graph.ordered(&[(o, false)]));
+            let (steps, parent) = if c == b'~' { (k, 0) } else { (1, k - 1) };
+            for left in (1..=steps).rev() {
+                if jump { if let Some(a) = self.store.graph.ancestor(&o, left) { o = a; break; } }
+                o = match &mut known {
+                    Some(m) => *m.entry(o).or_insert_with(|| self.commit(&o).parents).get(parent)?,
+                    None => *self.commit(&o).parents.get(parent)?,
+                };
+            }
         }
         Some(o)
     }

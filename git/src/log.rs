@@ -15,7 +15,7 @@ impl Eq for Next {}
 impl PartialOrd for Next { fn partial_cmp(&self, o: &Next) -> Option<core::cmp::Ordering> { Some(self.cmp(o)) } }
 impl Ord for Next { fn cmp(&self, o: &Next) -> core::cmp::Ordering { (self.0, self.1).cmp(&(o.0, o.1)) } }
 #[derive(Default)]
-struct Walk { limited: bool, line: BinaryHeap<Next>, count: usize, marks: BTreeMap<Oid, u8>, parents: BTreeMap<Oid, Vec<Oid>> }
+struct Walk { limited: bool, line: BinaryHeap<Next>, count: usize, marks: BTreeMap<Oid, u8>, parents: Parents }
 impl Walk {
     fn add(&mut self, r: &Repo, o: Oid, m: u8) { let e = self.marks.entry(o).or_default(); let new = *e & SEEN == 0; *e |= m | SEEN; if new { let c = r.commit(&o); if self.limited { self.parents.entry(o).or_insert_with(|| c.parents.clone()); } self.count += 1; self.line.push(Next(c.time, Reverse(self.count), Box::new(c))); } }
     fn mark(&self, o: &Oid) -> u8 { self.marks.get(o).copied().unwrap_or(0) }
@@ -24,10 +24,10 @@ impl Walk {
     fn drop(&mut self, o: Oid) { let mut v = vec![o]; while let Some(o) = v.pop() { let e = self.marks.entry(o).or_default(); if *e & OUT != 0 { continue; } *e |= OUT; if let Some(p) = self.parents.get(&o) { v.extend(p); } } }
 }
 pub struct Which { /** And whether it's left out. */ pub tips: Vec<(Oid, bool)>, pub paths: Paths, pub first: bool, pub merges: Option<bool>, pub skip: usize, pub most: usize, pub reverse: bool }
-/// Calls f for each commit. If f says that it wasn't shown, it doesn't count.
-pub fn walk(r: &Repo, q: &Which, mut f: impl FnMut(Box<Commit>) -> bool) {
+/// Calls f for each commit. A count can switch to the graph if it gets far enough.
+fn walk(r: &Repo, q: &Which, parents: Parents, mut limit: usize, f: &mut dyn FnMut(Box<Commit>) -> bool) -> bool {
     let limited = q.tips.iter().any(|t| t.1);
-    let mut w = Walk { limited, ..Walk::default() };
+    let mut w = Walk { limited, parents, ..Walk::default() };
     for (o, out) in &q.tips { w.add(r, *o, if *out { OUT | EDGE } else { 0 }); }
     for (o, _) in q.tips.iter().filter(|t| t.1) { w.drop_before(o); }
     let (mut skip, mut left, mut kept) = (q.skip, q.most, vec![]);
@@ -39,10 +39,14 @@ pub fn walk(r: &Repo, q: &Which, mut f: impl FnMut(Box<Commit>) -> bool) {
         if q.reverse { kept.push(c); left -= 1; } else { left -= f(c) as usize; }
         left > 0
     };
-    if q.most == 0 { return; }
+    if q.most == 0 { return true; }
     let (mut slop, mut date) = (5, i64::MAX);
     while let Some(Next(_, _, mut c)) = w.line.pop() {
-        if w.mark(&c.oid) & OUT != 0 {
+        if w.count > limit {
+            if r.store.graph.ordered(&q.tips) { return false; }
+            limit = usize::MAX;
+        }
+        if limited && w.mark(&c.oid) & OUT != 0 {
             for p in &c.parents { w.add(r, *p, OUT); w.drop_before(p); }
             // Nothing left that we want, give or take some clocks that were wrong.
             let Some(top) = w.line.peek() else { break };
@@ -58,7 +62,7 @@ pub fn walk(r: &Repo, q: &Which, mut f: impl FnMut(Box<Commit>) -> bool) {
             let (mut near, mut near_new, mut far_new) = (0, false, false);
             for (i, p) in c.parents.clone().into_iter().enumerate() {
                 if i == 1 && q.first { break; }
-                let counts = w.mark(&p) & (OUT | EDGE) != OUT;
+                let counts = !limited || w.mark(&p) & (OUT | EDGE) != OUT;
                 near += counts as usize;
                 let before = r.commit(&p);
                 if limited { w.parents.entry(p).or_insert_with(|| before.parents.clone()); }
@@ -72,12 +76,20 @@ pub fn walk(r: &Repo, q: &Which, mut f: impl FnMut(Box<Commit>) -> bool) {
     }
     for (c, same) in found { if w.mark(&c.oid) & OUT == 0 && !give(c, same) { break; } }
     for c in kept.into_iter().rev() { f(c); }
+    true
+}
+pub fn count(r: &Repo, (tips, parents): (Vec<(Oid, bool)>, Parents)) -> usize {
+    let limit = r.store.graph.threshold();
+    if limit != usize::MAX && !tips.iter().any(|t| t.1) { return r.store.graph.count(r, &tips); }
+    let q = Which { tips, paths: vec![], first: false, merges: None, skip: 0, most: usize::MAX, reverse: false };
+    let mut n = 0;
+    if walk(r, &q, parents, limit, &mut |_| { n += 1; true }) { n } else { r.store.graph.count(r, &q.tips) }
 }
 /// How many commits each side has that the other hasn't.
 pub fn apart(r: &Repo, a: Oid, b: Oid) -> (usize, usize) {
     if a == b { return (0, 0); }
-    let count = |a, b| { let mut n = 0; walk(r, &Which { tips: vec![(a, false), (b, true)], paths: vec![], first: false, merges: None, skip: 0, most: usize::MAX, reverse: false }, |_| { n += 1; true }); n };
-    (count(a, b), count(b, a))
+    let side = |x, y| count(r, (vec![(x, false), (y, true)], Parents::new()));
+    (side(a, b), side(b, a))
 }
 /// The latest commit that both come from.
 pub fn base(r: &Repo, a: Oid, b: Oid) -> Option<Oid> {
@@ -302,9 +314,10 @@ pub fn main(r: &Repo, args: &[&'static [u8]], one: bool, o: &mut crate::Paper) -
         for id in ids { match r.store.stat(&id).unwrap_or_else(|| other()).0 { Kind::Commit => { s.commit(r, &r.commit(&id).plain(), true, &mut o.0); } Kind::Blob => o.0.extend_from_slice(&r.store.read(&id).unwrap().1), _ => other() } o.flow(); }
         return (s.bad as i32) << 1;
     }
-    q.tips = crate::tips(r, &revs);
+    let (tips, parents) = crate::tips(r, &revs);
+    q.tips = tips;
     if q.first && s.want.any() { other() }
     s.want.paths = q.paths.clone();
-    walk(r, &q, |c| { let c = c.plain(); let shown = s.commit(r, &c, false, &mut o.0); o.flow(); shown });
+    walk(r, &q, parents, usize::MAX, &mut |c| { let c = c.plain(); let shown = s.commit(r, &c, false, &mut o.0); o.flow(); shown });
     (s.bad as i32) << 1
 }

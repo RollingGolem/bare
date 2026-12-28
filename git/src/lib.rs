@@ -2,6 +2,7 @@
 #![no_std]
 #[macro_use]
 extern crate alloc;
+mod graph;
 pub mod lines;
 pub mod log;
 pub mod pairs;
@@ -97,15 +98,18 @@ pub fn split<'a>(r: &Repo, v: &[&'a [u8]]) -> (Vec<&'a [u8]>, Vec<&'a [u8]>) {
     (v[..n].to_vec(), v[n..].to_vec())
 }
 /// Where to start from, and what to leave out: A, ^A, A..B.
-pub fn tips(r: &Repo, v: &[&[u8]]) -> Vec<(Oid, bool)> {
-    let id = |a: &[u8]| r.rev(if a.is_empty() { b"HEAD" } else { a }).and_then(|o| r.commit_id(&o)).unwrap_or_else(|| other());
+fn tips(r: &Repo, v: &[&[u8]]) -> (Vec<(Oid, bool)>, repo::Parents) {
+    let limited = v.iter().any(|a| a.starts_with(b"^") || sys::find(a, b"..").is_some());
+    let mut known = repo::Parents::new();
+    let mut id = |a: &[u8]| r.resolve(if a.is_empty() { b"HEAD" } else { a }, limited.then_some(&mut known)).and_then(|o| r.commit_id(&o)).unwrap_or_else(|| other());
     let mut t = vec![];
     for a in v {
+        if a.is_empty() || *a == b"^" { other() }
         if let Some(k) = sys::find(a, b"..") { if a.get(k + 2) == Some(&b'.') { other() } t.push((id(&a[..k]), true)); t.push((id(&a[k + 2..]), false)); }
         else if a[0] == b'^' { t.push((id(&a[1..]), true)); } else { t.push((id(a), false)); }
     }
     if t.is_empty() { t.push((id(b"HEAD"), false)); }
-    t
+    (t, known)
 }
 fn diff(r: &Repo, args: &[&'static [u8]], o: &mut Vec<u8>) -> i32 {
     let mut w = show::Want::new(r);
@@ -258,9 +262,8 @@ fn run(r: &Repo, cmd: &[u8], args: &[&'static [u8]], out: &mut Paper) -> i32 {
             _ => other(),
         },
         b"rev-list" => match args {
-            [b"--count", rest @ ..] if !rest.is_empty() && rest.iter().all(|a| a[0] != b'-') => {
-                let mut n = 0;
-                log::walk(r, &log::Which { tips: tips(r, rest), paths: vec![], first: false, merges: None, skip: 0, most: usize::MAX, reverse: false }, |_| { n += 1; true });
+            [b"--count", rest @ ..] if !rest.is_empty() && rest.iter().all(|a| !a.is_empty() && a[0] != b'-') => {
+                let n = log::count(r, tips(r, rest));
                 o.extend(format!("{}\n", n).bytes());
                 0
             }
