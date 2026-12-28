@@ -18,3 +18,7 @@ path = "tests/peak.rs"
 [[example]]
 name = "speed"
 path = "tests/speed.rs"
+
+[[example]]
+name = "bench"
+path = "tests/bench.rs"

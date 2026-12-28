@@ -1,0 +1,216 @@
+// From the repository root, run target/release/examples/bench [TOOL ...].
+// N pairs, alternating the order after a correctness check. Never time a handoff.
+#![no_std]
+#![no_main]
+#[macro_use]
+extern crate alloc;
+use bare::{cli, prelude::*, rt, sys};
+use core::{ptr, str};
+mod measure;
+bare::program!(main, false);
+
+fn env(key: &[u8]) -> Option<&'static str> { str::from_utf8(rt::getenv(key)?).ok() }
+fn open(path: &str, flags: i32) -> i32 {
+    let fd = unsafe { sys::open(sys::cstr(path.as_bytes()).as_ptr(), flags | sys::O_CLOEXEC, 0o600) };
+    assert!(fd >= 0, "{path}");
+    fd
+}
+fn close(fd: i32) { unsafe { sys::close(fd); } }
+fn mkdir(name: &str) {
+    assert_eq!(unsafe { rt::call(83, sys::cstr(name.as_bytes()).as_ptr() as usize, 0o700, 0, 0, 0, 0) }, 0);
+}
+fn create(name: &str) -> i32 { open(name, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC) }
+fn write(path: &str, data: &[u8]) {
+    let fd = create(path);
+    sys::write_all(fd, data).unwrap();
+    close(fd);
+}
+fn cleanup(path: &str) {
+    unsafe {
+        let d = sys::opendir(sys::cstr(path.as_bytes()).as_ptr());
+        assert!(!d.is_null());
+        loop {
+            let e = sys::readdir(d);
+            if e.is_null() { break; }
+            let name = sys::from_c(ptr::addr_of!((*e).name).cast());
+            if matches!(&name[..], b"." | b"..") { continue; }
+            let p = [path.as_bytes(), b"/", &name, b"\0"].concat();
+            assert_eq!(rt::call(if (*e).typ == 4 { 84 } else { 87 }, p.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
+        }
+        sys::closedir(d);
+    }
+}
+// Generate in a child so its pages never set a lower bound for measured RSS.
+fn fixtures() {
+    let pid = unsafe { sys::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let mut text = String::new();
+        let mut keys = String::new();
+        let mut numbers = String::new();
+        let mut pairs = String::new();
+        for i in 0..32768 {
+            let k = (i * 7919) % 32768;
+            let level = if i % 8 == 0 { "warn" } else { "info" };
+            text.push_str(&format!("{level}:src/file-{k:05}.rs: line {} returned a result from the buffer\n", i % 317));
+            keys.push_str(&format!("{i:05} value-{k}\n"));
+            numbers.push_str(&format!("{k}\n"));
+            pairs.push_str(&format!("{i} {}\n", i + 1));
+        }
+        write("text", text.as_bytes());
+        write("small", &text.as_bytes()[..8192]);
+        write("keys", keys.as_bytes());
+        write("numbers", numbers.as_bytes());
+        write("pairs", pairs.as_bytes());
+        write("duplicates", b"1234\n1234\n1234\nxyz\n".repeat(65536).as_slice());
+        write("utf8", "café\t世界 🏃\n".repeat(131072).as_bytes());
+        write("tabs", &b"\tword\t\tcontent\n".repeat(65536));
+        write("spaces", &b"        word            content\n".repeat(65536));
+        let fd = create("big");
+        for _ in 0..8 { sys::write_all(fd, &text.as_bytes()[..2<<20]).unwrap(); }
+        close(fd);
+        let mut other = text.into_bytes();
+        for line in other.split_mut(|c| *c == b'\n').step_by(997) { if !line.is_empty() { line[0] = b'X'; } }
+        write("other", &other);
+        assert_eq!(unsafe { rt::call(88, c"small".as_ptr() as usize, c"link".as_ptr() as usize, 0, 0, 0, 0) }, 0);
+        cli::exit(0);
+    }
+    assert_eq!(bare::proc::wait(pid), (pid, 0));
+}
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (open(a, 0), open(b, 0));
+    let (mut x, mut y) = ([0; 8192], [0; 8192]);
+    let ok = loop {
+        let n = unsafe { sys::read(a, x.as_mut_ptr(), x.len()) };
+        if n < 0 || n != unsafe { sys::read(b, y.as_mut_ptr(), y.len()) } || x[..n as usize] != y[..n as usize] { break false; }
+        if n == 0 { break true; }
+    };
+    close(a);
+    close(b);
+    ok
+}
+fn absolute(dir: &str) -> String {
+    let mut b = [0; 4097];
+    assert!(!unsafe { sys::realpath(sys::cstr(dir.as_bytes()).as_ptr(), b.as_mut_ptr()) }.is_null(), "{dir}");
+    String::from_utf8(unsafe { sys::from_c(b.as_ptr()) }).unwrap()
+}
+
+unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i32, [i64; 3]) {
+    let tool = words[0];
+    let changes = words.iter().any(|s| s.starts_with("work/") || s.starts_with("of=work/"));
+    if changes {
+        match tool {
+            "chgrp" | "chmod" | "chown" | "mv" | "rm" | "sync" | "unlink" => write("work/f", b"data"),
+            "rmdir" => mkdir("work/dir"),
+            _ => (),
+        }
+    }
+    let input = match tool {
+        "tty" | "stty" => open("/dev/ptmx", sys::O_RDWR | 0o400),
+        _ => open(words.last().unwrap().strip_prefix('<').unwrap_or("/dev/null"), 0),
+    };
+    let out = ["out0", "out1"][side];
+    let mut pipe = [-1; 2];
+    let output = if tool == "yes" {
+        assert_eq!(sys::pipe2(pipe.as_mut_ptr(), sys::O_CLOEXEC), 0);
+        pipe[1]
+    } else { create(out) };
+    let error = create(["err0", "err1"][side]);
+    let args: Vec<_> = words.iter().take_while(|w| !w.starts_with('<')).map(|w| sys::cstr(w.as_bytes())).collect();
+    let argv: Vec<_> = args.iter().map(|s| s.as_ptr()).chain([ptr::null()]).collect();
+    let start = measure::now();
+    let pid = sys::fork();
+    assert!(pid >= 0);
+    if pid == 0 {
+        for (i, fd) in [input, output, error].into_iter().enumerate() {
+            if sys::dup2(fd, i as i32) < 0 { sys::_exit(126); }
+        }
+        sys::execve(exe.as_ptr(), argv.as_ptr(), envp.as_ptr());
+        sys::_exit(127);
+    }
+    close(input);
+    close(output);
+    close(error);
+    if pipe[0] >= 0 {
+        let mut left = 8 << 20;
+        let mut buf = [0; 32768];
+        while left > 0 {
+            let n = sys::read(pipe[0], buf.as_mut_ptr(), buf.len());
+            if n <= 0 { break; }
+            left -= n;
+        }
+        close(pipe[0]);
+        assert!(left <= 0);
+    }
+    let result = measure::finish(pid, start);
+    if changes { cleanup("work"); }
+    result
+}
+fn stats(samples: &[[i64; 3]]) -> String {
+    let collect = |i: usize| {
+        let mut v: Vec<i64> = samples.iter().map(|s| s[i]).collect();
+        v.sort_unstable();
+        (v[0], v[v.len() / 2])
+    };
+    let ((w, wm), (c, cm), (_, mem)) = (collect(0), collect(1), collect(2));
+    format!("{w}\t{wm}\t{c}\t{cm}\t{mem}")
+}
+unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
+    let args = cli::args(argc, argv);
+    let n: usize = env(b"N").unwrap_or("15").parse().unwrap();
+    assert!(n > 0);
+    cli::set_name(b"bench");
+    let mut failed = false;
+    let ours = absolute(env(b"OURS").unwrap_or("bin"));
+    let reference = absolute(env(b"ORIG").unwrap_or(&format!("{}/.local/share/bare/gnu/usr/bin", env(b"HOME").unwrap())));
+    let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
+        c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), ptr::null()];
+    let mut nonce = [0u8; 8];
+    assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
+    let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
+    mkdir(&dir);
+    let dir = sys::cstr(dir.as_bytes());
+    assert_eq!(sys::chdir(dir.as_ptr()), 0);
+    sys::set_signal(sys::SIGPIPE, 0);
+    assert_eq!(sys::setrlimit(1, &[128 << 20; 2]), 0);
+    assert_eq!(sys::setrlimit(4, &[0; 2]), 0);
+    fixtures();
+    mkdir("work");
+    cli::write(b"command\tbare_ns\tbare_median_ns\tbare_cpu_us\tbare_median_cpu_us\tbare_KiB\tref_ns\tref_median_ns\tref_cpu_us\tref_median_cpu_us\tref_KiB\n");
+    let mut total = 0;
+    for case in include_str!("commands.txt").lines() {
+        let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string());
+        let words: Vec<_> = expanded.split_ascii_whitespace().collect();
+        let tool = words[0];
+        if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
+        let paths = [&ours, &reference].map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
+        if paths.iter().any(|p| sys::access(p.as_ptr(), 1) != 0) {
+            cli::say(&[b"missing ", tool.as_bytes()]);
+            failed = true;
+            continue;
+        }
+        let test = |side: usize| run(&paths[side], &words, &envp, side);
+        let status = [test(0).0, test(1).0];
+        let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "ps" | "pgrep" | "free" | "df" | "pinky");
+        if status[0] != status[1] || status[0] > 1 && !(tool == "yes" && status[0] == 141) ||
+            !varying && !same("out0", "out1") || !same("err0", "err1") {
+            cli::say(&[format!("mismatch {case} {status:?} ").as_bytes(), &sys::read_file(b"err0").unwrap()]);
+            failed = true;
+            continue;
+        }
+        let mut samples = [Vec::with_capacity(n), Vec::with_capacity(n)];
+        for i in 0..n {
+            for side in [i & 1, 1 - (i & 1)] {
+                let (st, sample) = test(side);
+                assert_eq!(st, status[side], "{case}");
+                samples[side].push(sample);
+            }
+        }
+        cli::write(format!("{case}\t{}\t{}\n", stats(&samples[0]), stats(&samples[1])).as_bytes());
+        total += 1;
+    }
+    cleanup(".");
+    assert_eq!(sys::chdir(c"/".as_ptr().cast()), 0);
+    assert_eq!(rt::call(84, dir.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
+    (failed || total == 0) as i32
+}

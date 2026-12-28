@@ -1,0 +1,126 @@
+[ -r small ]
+arch
+awk {print($1)} text
+awk {n+=$1}END{print(n)} numbers
+awk -F: /warn/{print($2)} text
+b2sum big
+base32 text
+base64 big
+basename -s .rs src/lib.rs
+basenc --base64 text
+cat text
+chgrp +GID work/f
+chmod 640 work/f
+chown +UID work/f
+cksum big
+cksum -a crc32b big
+cksum -a sha3 -l 256 text
+cksum -a sm3 text
+cmp text other
+comm -12 keys keys
+cp text work/copy
+csplit -s -f work/p text 8192 16384
+cut -d: -f2 text
+cut -c1-12 text
+date -u -d @1700000000 +%FT%TZ
+dd if=big of=work/copy bs=256K status=none
+df -h .
+diff -u text other
+diff3 text other text
+dir text
+dircolors -b
+dirname src/lib.rs
+du -s text
+echo word
+env -i A=1 B=2 /bin/sh -c :
+expand tabs
+expr 123 + 456
+false
+fmt -w72 text
+fold -w40 text
+free -m
+gawk {print(NR,$2)} text
+groups
+head -n 5000 text
+hostid
+id -u
+id
+install -m644 text work/copy
+join keys keys
+link small work/link
+ln -s small work/link
+logname
+ls -la text
+md5sum big
+mkdir work/dir
+mkfifo work/f
+mknod work/f p
+mktemp work/t.XXXXXXXX
+mv work/f work/g
+nice -n 1 /bin/sh -c :
+nl -ba text
+nohup /bin/sh -c :
+nproc
+numfmt --to=iec <numbers
+od -Ax -tx1 small
+paste text other
+pathchk -p src/lib.rs
+pgrep -x bash
+pinky
+pr text
+printenv PATH
+printf %08x\n 65537
+ps -p 1 -o pid,comm
+ps -eo pid,ppid,comm
+ptx small
+pwd
+readlink link
+realpath link
+rm work/f
+rmdir work/dir
+sdiff -s text other
+seq 1000000
+sha1sum big
+sha224sum big
+sha256sum small
+sha256sum big
+sha384sum big
+sha512sum big
+shuf -n 100 text
+sleep 0
+sort text
+sort -n numbers
+sort -u text
+split -l 8192 text work/part
+stat -c %s text
+stdbuf -oL /bin/sh -c :
+stty -a
+sum big
+sum -s big
+sync -d work/f
+tac text
+tail -n 5000 text
+tee work/copy <text
+test -f small
+timeout 5 /bin/sh -c :
+touch -d @1700000000 work/f
+tr a-z A-Z <big
+tr -s a-z <text
+truncate -s 1048576 work/f
+tsort pairs
+true
+tty
+uname -a
+unexpand -a spaces
+uniq -c duplicates
+unlink work/f
+uptime
+users
+vdir text
+wc -l small
+wc -l big
+wc big
+wc -mL utf8
+who
+whoami
+yes
