@@ -57,6 +57,11 @@ impl Ids {
 struct Part { sum: Option<Sum>, text: Vec<u8>, /** Stretches of the text that aren't sure to be printed. */ marks: Vec<(usize, usize, Mark)> }
 enum Mark { /** A file that may have been counted before, with its line if it has one. */ Link(Id, Sum), /** For standard error. */ Note }
 impl Part {
+    fn access(&mut self, path: &[u8], fd: i32, name: &[u8], follow: bool, error: i32) {
+        let broken = follow && error == sys::ENOENT && sys::stat_at(fd, name, false).is_ok_and(|s| s.mode & sys::S_IFMT == 0o120000);
+        if broken { self.note(&[b"cannot access ", &named(path)]); }
+        else { self.note(&[b"cannot access ", &named(path), b": ", &sys::strerr(error)]); }
+    }
     fn note(&mut self, m: &[&[u8]]) { let n = self.text.len(); for m in m { self.text.extend_from_slice(m); } self.marks.push((n, self.text.len(), Mark::Note)); }
     fn is_empty(&self) -> bool { self.text.is_empty() && self.marks.is_empty() }
     fn size(&self) -> usize { self.text.len() + self.marks.len() * 72 }
@@ -210,7 +215,7 @@ impl Du {
         for (f, s) in &self.args[from..] {
             if self.excluded(b"", f) { continue; }
             match s {
-                Err(e) => p.note(&[b"cannot access ", &named(f), b": ", &sys::strerr(*e)]),
+                Err(e) => p.access(f, -100, &sys::cstr(f), self.follow_args, *e),
                 Ok(s) if folder(s) => tasks.push(Task::Open(top.clone(), sys::cstr(f), core::mem::take(&mut p))),
                 Ok(s) => self.file(s, b"", f, 0, self.args.len() > 1, &mut p),
             }
@@ -227,7 +232,7 @@ impl Du {
         let follow = self.follow || depth == 0 && self.follow_args;
         let fd = unsafe { rt::call(257, up.fd as usize, name0.as_ptr() as usize, (0o204000 | sys::O_CLOEXEC | if follow { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
         let s = if fd < 0 { sys::stat_at(up.fd, name0, follow) } else { sys::do_fstat(fd).ok_or(5) };
-        let s = match s { Ok(s) => s, Err(e) => { p.before.note(&[b"cannot access ", &named(&path), b": ", &sys::strerr(e)]); return p; } };
+        let s = match s { Ok(s) => s, Err(e) => { p.before.access(&path, up.fd, name0, follow, e); return p; } };
         let id = (s.dev, s.ino);
         if self.follow {
             let mut a = if depth > 0 { Some(&up) } else { None };
@@ -276,7 +281,7 @@ fn unread(&self, path: &[u8], e: i32, p: &mut Part) { p.note(&[b"cannot read dir
             let mut dir = kind == 4;
             if kind == 0 || !dir || self.xdev {
                 match sys::stat_at(d.fd, name0, self.follow) {
-                    Err(e) => { q.note(&[b"cannot access ", &named(&[&d.path[..], name].concat()), b": ", &sys::strerr(e)]); continue; }
+                    Err(e) => { q.access(&[&d.path[..], name].concat(), d.fd, name0, self.follow, e); continue; }
                     Ok(s) => {
                         if self.xdev && s.dev != d.id.0 { continue; }
                         dir = folder(&s);
