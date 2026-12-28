@@ -1,0 +1,9 @@
+[package]
+name = "ffmpeg"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+bare = { path = "../lib" }
+image = { path = "../image" }
+zip = { path = "../zip" }
