@@ -1,6 +1,6 @@
 use super::{File, Report};
 use crate::named;
-use bare::{ids::Names, prelude::*, rt, sys::{self, Stat}};
+use bare::{ids::{self, Names}, prelude::*, rt, sys::{self, Stat}};
 
 const KEEP: u32 = u32::MAX;
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -8,6 +8,10 @@ pub(super) struct Pair { uid: u32, gid: u32 }
 pub(super) const ANY: Pair = Pair { uid: KEEP, gid: KEEP };
 impl From<&Stat> for Pair { fn from(s: &Stat) -> Self { Pair { uid: s.uid, gid: s.gid } } }
 impl Pair {
+    pub fn set(self, file: File) -> isize {
+        // Even when the IDs match, the kernel can clear set-ID bits and file capabilities.
+        unsafe { rt::call(260, file.fd as usize, file.name.as_ptr() as usize, self.uid as usize, self.gid as usize, file.flags, 0) } // fchownat
+    }
     pub fn matches(self, s: &Stat) -> bool {
         (self.uid == KEEP || self.uid == s.uid) && (self.gid == KEEP || self.gid == s.gid)
     }
@@ -21,23 +25,6 @@ impl Pair {
 pub(super) struct Accounts { users: Option<Vec<u8>>, groups: Option<Vec<u8>> }
 struct Id<'a> { id: u32, login: u32, name: Option<&'a [u8]> }
 
-// Only a files-first lookup is authoritative here. systemd rejects all-digit names.
-fn database(group: bool) -> Option<Vec<u8>> {
-    if sys::do_stat(b"/var/run/nscd/socket", false).is_some() || sys::errno() != sys::ENOENT { return None; }
-    let conf = sys::read_file(b"/etc/nsswitch.conf").ok()?;
-    if conf.contains(&0) || !conf.ends_with(b"\n") { return None; }
-    let key: &[u8] = if group { b"group" } else { b"passwd" };
-    let mut found = false;
-    for line in conf.split(|c| *c == b'\n') {
-        let Some(rest) = line.trim_ascii_start().strip_prefix(key) else { continue };
-        if rest.first().is_some_and(|&c| c != b':' && !c.is_ascii_whitespace()) { continue; }
-        let services = rest.trim_ascii_start().strip_prefix(b":")?.trim_ascii();
-        if found || !matches!(services, b"files" | b"files systemd") { return None; }
-        found = true;
-    }
-    if !found { return None; }
-    sys::read_file(if group { b"/etc/group" } else { b"/etc/passwd" }).ok().filter(|b| !b.contains(&0))
-}
 fn number(s: &[u8]) -> Option<u32> {
     if !s.iter().all(u8::is_ascii_digit) { return None; }
     core::str::from_utf8(s).ok()?.parse().ok().filter(|n| *n != KEEP)
@@ -46,8 +33,11 @@ impl Accounts {
     fn id<'a>(&mut self, name: &'a [u8], group: bool) -> Option<Id<'a>> {
         if name.is_empty() { return Some(Id { id: KEEP, login: KEEP, name: None }); }
         let digits = if let Some(n) = name.strip_prefix(b"+") { n } else {
+            if self.groups.is_none() && self.users.is_none() && !ids::local(false) { return None; }
             let cache = if group { &mut self.groups } else { &mut self.users };
-            if cache.is_none() { *cache = Some(database(group)?); }
+            if cache.is_none() {
+                *cache = sys::read_file(if group { b"/etc/group" } else { b"/etc/passwd" }).ok().filter(|b| !b.contains(&0));
+            }
             for line in cache.as_ref()?.split(|c| *c == b'\n') {
                 let mut fields = line.trim_ascii_start().split(|c| *c == b':');
                 if fields.next()? != name { continue; }
@@ -121,15 +111,16 @@ impl Owner {
         }
     }
     pub fn change(&mut self, file: File, old: Option<&Stat>, report: &mut Report) {
-        // Even when the IDs match, the kernel can clear set-ID bits and file capabilities.
-        let r = unsafe { rt::call(260, file.fd as usize, file.name.as_ptr() as usize, self.ids.uid as usize, self.ids.gid as usize, file.flags, 0) }; // fchownat
-        let outcome = if r == -95 && file.flags & super::NOFOLLOW != 0 { return report.skip_link(file.path); }
+        self.finish(file.path, file.flags, old, self.ids.set(file), report);
+    }
+    pub fn finish(&mut self, path: &[u8], flags: usize, old: Option<&Stat>, r: isize, report: &mut Report) {
+        let outcome = if r == -95 && flags & super::NOFOLLOW != 0 { return report.skip_link(path); }
         else if r < 0 {
             let what: &[u8] = if self.ids.uid == KEEP { b"changing group of " } else { b"changing ownership of " };
-            report.error(what, file.path, -r as i32);
+            report.error(what, path, -r as i32);
             Failed
         } else if old.is_some_and(|s| !self.ids.matches(s)) { Changed } else { Retained };
-        self.describe(report, file.path, old.map(Pair::from), outcome);
+        self.describe(report, path, old.map(Pair::from), outcome);
     }
     pub fn describe(&mut self, report: &mut Report, path: &[u8], old: Option<Pair>, outcome: Outcome) {
         if report.verbose == 0 || !report.all() && outcome != Changed { return; }

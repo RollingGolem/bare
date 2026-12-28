@@ -8,6 +8,7 @@ pub mod du;
 pub mod head;
 pub mod identity;
 pub mod ls;
+pub mod mode;
 pub mod names;
 pub mod sessions;
 pub mod tail;

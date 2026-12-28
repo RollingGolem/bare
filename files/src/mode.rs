@@ -30,6 +30,7 @@ const PATH: i32 = 0o10000000;
 const DIRECTORY: i32 = 0o200000;
 const LINK: u32 = 0o120000;
 const STALE: i32 = 116;
+const DONE: u8 = 255;
 
 fn help(tool: &[u8]) {
     let operand: &[u8] = match tool { b"chmod" => b"MODE", b"chgrp" => b"GROUP", _ => b"[USER][:[GROUP]]" };
@@ -183,12 +184,15 @@ impl File<'_> {
 struct Dir { fd: Option<Fd>, link: Option<Id>, info: Stat, len: usize, list: Vec<u8>, at: usize, error: i32 }
 fn dots(name: &[u8]) -> bool { matches!(name, b".\0" | b"..\0") }
 impl Dir {
-    fn next(&mut self) -> Option<(u8, &[u8])> {
+    fn next(&mut self) -> Option<(u8, &[u8], isize)> {
         while self.at < self.list.len() {
             let e = &self.list[self.at..];
             self.at += u16::from_le_bytes([e[16], e[17]]) as usize;
             let (_, kind, name) = sys::entries(e).next()?;
-            if !dots(name) { return Some((kind, name)); }
+            if kind == DONE {
+                let r = isize::from_ne_bytes(e[8..16].try_into().unwrap());
+                if r != 0 { return Some((kind, name, r)); }
+            } else if !dots(name) { return Some((kind, name, 0)); }
         }
         None
     }
@@ -252,6 +256,40 @@ impl Run {
             }
             Change::Owner(o) => o.change(file, Some(s), &mut self.report),
         }
+    }
+    /// Pin each filtered leaf before testing its owner. Leave unusual entries in the serial walk.
+    fn batch(&mut self, fd: i32, list: &mut [u8]) {
+        if self.from == ANY || self.links != b'P' || self.report.verbose != 0 || list.len() < 24 * 768 { return; }
+        let Change::Owner(owner) = &self.change else { return; };
+        let (from, dest) = (self.from, owner.ids);
+        let mut jobs = Vec::with_capacity(list.len() / 32);
+        let mut rest = list;
+        while !rest.is_empty() {
+            let len = u16::from_ne_bytes([rest[16], rest[17]]) as usize;
+            let (entry, tail) = rest.split_at_mut(len);
+            if entry[18] == 8 { jobs.push(entry); }
+            rest = tail;
+        }
+        if jobs.len() < 768 { return; }
+        let mut limit = [0; 2];
+        if unsafe { sys::getrlimit(7, &mut limit) } != 0 || limit[0] < 64 { return; }
+        let precheck = sys::stat_at(fd, &jobs[0][19..], false).is_ok_and(|s| !from.matches(&s));
+        let min = (jobs.len() / 4).max(384);
+        bare::thread::each(&mut jobs, min, &|e| {
+            let file = File { fd, name: &e[19..], path: b"", flags: NOFOLLOW };
+            if precheck && sys::stat_at(fd, file.name, false).is_ok_and(|s| s.mode & sys::S_IFMT == sys::S_IFREG && !from.matches(&s)) {
+                e[8..16].fill(0);
+                e[18] = DONE;
+                return;
+            }
+            let Ok(pin) = file.open(PATH) else { return; };
+            let mut s: Stat = unsafe { core::mem::zeroed() };
+            if unsafe { rt::call(5, pin.0 as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) } != 0 || s.mode & sys::S_IFMT != sys::S_IFREG || s.nlink != 1 { return; }
+            // A kernel directory entry has a spare seek cookie. Preserve failures in directory order.
+            let r = if from.matches(&s) { dest.set(file.pinned(&pin)) } else { 0 };
+            e[8..16].copy_from_slice(&r.to_ne_bytes());
+            e[18] = DONE;
+        });
     }
     fn visit(&mut self, fd: i32, name: &[u8], path: &[u8], kind: u8) -> Option<Dir> {
         let inspect = self.links == b'L' || self.links == b'H' && fd == CWD;
@@ -322,6 +360,7 @@ impl Run {
         };
         if list.len() > 24 * 10002 { sys::by_inode(fd.0, &mut list); }
         list.shrink_to_fit();
+        self.batch(fd.0, &mut list);
         self.ancestors.insert(id(&s));
         Some(Dir { fd: Some(fd), link, info: s, len: path.len(), list, at: 0, error })
     }
@@ -336,9 +375,13 @@ impl Run {
         while let Some(dir) = stack.last_mut() {
             path.truncate(dir.len);
             let fd = dir.fd.as_ref().unwrap().0;
-            if let Some((kind, name)) = dir.next() {
+            if let Some((kind, name, result)) = dir.next() {
                 if !path.ends_with(b"/") { path.push(b'/'); }
                 path.extend_from_slice(&name[..name.len()-1]);
+                if kind == DONE {
+                    if let Change::Owner(o) = &mut self.change { o.finish(&path, NOFOLLOW, None, result, &mut self.report); }
+                    continue;
+                }
                 // -L resolves the complete path, including the kernel's limit on symlink hops.
                 let child = if self.links == b'L' { self.visit(CWD, &sys::cstr(&path), &path, kind) }
                     else { self.visit(fd, name, &path, kind) };

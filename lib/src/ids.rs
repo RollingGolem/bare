@@ -86,17 +86,22 @@ pub fn group(name: &[u8]) -> Option<u32> { id(by_name(&sys::read_file(GROUP).ok(
 
 /// Only resolve files-first configurations with no external account or group merging.
 pub fn local(memberships: bool) -> bool {
+    if sys::do_stat(b"/var/run/nscd/socket", false).is_some() || sys::errno() != sys::ENOENT { return false; }
     let Ok(conf) = sys::read_file(b"/etc/nsswitch.conf") else { return false };
+    if conf.contains(&0) || !conf.ends_with(b"\n") { return false; }
     let mut seen = 0;
     for line in lines(&conf) {
-        let mut words = line.split(|&c| c == b'#').next().unwrap().split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
-        match words.next() {
-            Some(b"passwd:") => seen |= 1,
-            Some(b"group:") => seen |= 2,
-            Some(b"initgroups:") if memberships => (),
+        let mut fields = line.split(|&c| c == b'#').next().unwrap().splitn(2, |&c| c == b':');
+        let bit = match fields.next().unwrap().trim_ascii() {
+            b"passwd" => 1,
+            b"group" => 2,
+            b"initgroups" if memberships => 4,
             _ => continue,
-        }
-        if words.next() != Some(b"files") || words.any(|x| x != b"systemd") { return false; }
+        };
+        if seen & bit != 0 { return false; }
+        seen |= bit;
+        let mut services = fields.next().unwrap_or_default().split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
+        if services.next() != Some(b"files") || !matches!(services.next(), None | Some(b"systemd")) || services.next().is_some() { return false; }
     }
-    seen == 3
+    seen & 3 == 3
 }
