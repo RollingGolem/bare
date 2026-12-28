@@ -232,7 +232,7 @@ impl<'a> Parser<'a> {
         }
         if let Some((e, neg)) = escape(c) { return Ok(self.set(neg, e)); }
         Ok(match c {
-            b'b' => Node::At(A::Wb), b'B' => Node::At(A::Nwb), b'A' | b'G' => Node::At(A::Bol), b'z' | b'Z' => Node::At(A::Eol), b'K' => Node::Keep,
+            b'b' => Node::At(A::Wb), b'B' => Node::At(A::Nwb), b'A' | b'G' => Node::At(A::Start), b'z' | b'Z' => Node::At(A::End), b'K' => Node::Keep,
             b'N' => self.set(true, vec![one(10)]),
             b'X' => self.mat(Mat::Any),
             b'R' => { let (e, _) = escape(b'v').unwrap(); let (r, n, v) = (self.mat(Mat::Ch(13)), self.mat(Mat::Ch(10)), self.set(false, e)); Node::Alt(vec![Node::Cat(vec![r, n]), v]) }

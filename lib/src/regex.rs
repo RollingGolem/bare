@@ -331,7 +331,7 @@ struct State { pcs: Box<[u32]>, acc: bool, end: bool }
 struct Dfa { states: Vec<State>, trans: Vec<u32>, width: usize, index: alloc::collections::BTreeMap<(Box<[u32]>, bool, bool), u32>, start: [u32; 2], held: usize, flushes: u32 }
 #[derive(Clone)]
 pub struct Regex {
-    pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool, /** ^ and $ also match at the text's inner line ends. */ multi: bool,
+    pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool, /** ^ and $ also match at the text's inner line ends, or $ before its last one. */ multi: bool, last: bool, /** The last search gave up. */ pub spent: bool,
     pub warn: Vec<String>, /** Names of groups. */ pub names: Vec<(Vec<u8>, u32)>, pub(crate) need: Option<crate::scan::Need>,
     pub(crate) ascii: [u16; 128], sigs: Vec<Box<[u64]>>, cache: Vec<(u32, u16)>, d: Dfa, pub(crate) mark: Vec<u32>, pub(crate) gen: u32, seen: Vec<u64>, stack: Vec<J>, sig: Vec<u64>,
     /** All it matches, if that's one text. */ lit: Option<Vec<u8>>, first: Option<Box<[bool; 256]>>, /** A path looked past the text's end. */ touched: bool,
@@ -385,7 +385,7 @@ impl Regex {
         let word = g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let back = g.p.iter().any(|i| matches!(i, I::Back(_)));
         let mark = vec![0; g.p.len()];
-        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: matches!(x.syn, Syn::Perl | Syn::Rust), multi: false, warn: x.warn, names: x.names.iter().map(|n| (n.0.to_vec(), n.1)).collect(), need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![], lit: None, first: None, touched: false,
+        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: matches!(x.syn, Syn::Perl | Syn::Rust), multi: false, last: false, spent: false, warn: x.warn, names: x.names.iter().map(|n| (n.0.to_vec(), n.1)).collect(), need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![], lit: None, first: None, touched: false,
             d: Dfa { states: vec![], trans: vec![], width: 0, index: Default::default(), start: [NONE; 2], held: 0, flushes: 0 } };
         r.classify_ascii();
         r.d.width = (r.sigs.len() + 8).next_power_of_two();
@@ -545,7 +545,7 @@ impl Regex {
         let word = |c: u32| self.is_word(c);
         let prev = || { if i == 0 { return false; } let mut k = i - 1; if self.o.utf8 { while k > 0 && i - k < 4 && s[k] & 0xC0 == 0x80 { k -= 1; } if k + decode(s, k, true).1 != i { k = i - 1; } } word(decode(s, k, self.o.utf8).0) };
         let next = || i < s.len() && word(decode(s, i, self.o.utf8).0);
-        match a { A::Start => i == 0, A::End => i == s.len(), A::Bol => i == 0 || self.multi && s[i - 1] == b'\n', A::Eol => i == s.len() || self.multi && s[i] == b'\n', A::Wl => !prev(), A::Wr => !next(), A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
+        match a { A::Start => i == 0, A::End => i == s.len(), A::Bol => i == 0 || self.multi && s[i - 1] == b'\n', A::Eol => i == s.len() || self.multi && s[i] == b'\n' || self.last && i + 1 == s.len() && s[i] == b'\n', A::Wl => !prev(), A::Wr => !next(), A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
     }
     /// Thread simulation: linear in the text however the pattern behaves. Threads stay ordered by start.
     fn sim(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
@@ -600,7 +600,7 @@ impl Regex {
                 J::Slot(k, v) => { slots[k as usize] = v; continue; }
             };
             loop {
-                if i >= s.len() && !matches!(self.p[pc as usize], I::Match) { self.touched = true; }
+                if i + self.last as usize >= s.len() && !matches!(self.p[pc as usize], I::Match) { self.touched = true; }
                 if memo.is_none() { if *budget == 0 { break 'all; } *budget -= 1; }
                 match self.p[pc as usize] {
                     I::Mat(m) => { if i >= end { break; } let (c, n) = self.class_at(s, i); if self.sigs[c][m as usize / 64] >> (m % 64) & 1 == 0 { break; } i += n; pc += 1; }
@@ -706,7 +706,7 @@ impl Regex {
                 let r = self.walk(&s[..e], 0, from, if self.perl { Goal::First } else { Goal::Longest }, none.clone(), memo, &mut budget);
                 if self.touched && e < s.len() { if from == base { w *= 8; } continue 'window; }
                 if let Some((e, c)) = r { return Some((if c[0] == NIL { from } else { c[0] }, e, c)); }
-                if from >= s.len() || budget == 0 { return None; }
+                if from >= s.len() || budget == 0 { self.spent = budget == 0; return None; }
                 from += decode(s, from, self.o.utf8).1;
                 if e < s.len() && from - base > w / 2 { continue 'window; }
             }
@@ -714,6 +714,8 @@ impl Regex {
     }
     /// Lets ^ and $ match at the lines within a text.
     pub fn lines(&mut self) { self.multi = true; self.word = true; self.need = None; }
+    /// Lets $ match before a line end that is the text's last character, too.
+    pub fn last(&mut self) { self.last = true; self.word = true; self.need = None; }
     /// The text it matches, if that's all it matches.
     pub fn plain(&self) -> Option<Vec<u8>> { self.need.as_ref().and_then(|n| n.plain()) }
     /// Start and end of the first match at or after `from`.

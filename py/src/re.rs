@@ -4,7 +4,7 @@ use crate::{err::{fail, kind}, g, over, text::{arg, only}, val::*, vm::*};
 use bare::locale::Coll;
 use bare::regex::{Caps, Mode, Regex, Syn, Whole};
 
-pub struct Re { pub src: Vec<u8>, re: Rc<Regex>, names: Vec<(Vec<u8>, usize)>, /** Its empty matches may hide longer ones. */ wary: bool, /** It asks about kinds of characters. */ kinds: bool, groups: usize }
+pub struct Re { pub src: Vec<u8>, re: Rc<Regex>, /** For texts that end with a line end, if the pattern has a $. */ tail: Option<Rc<Regex>>, names: Vec<(Vec<u8>, usize)>, /** Its empty matches may hide longer ones. */ wary: bool, /** It asks about kinds of characters. */ kinds: bool, groups: usize }
 pub struct Match { t: V, c: Caps, re: Rc<Re> }
 
 fn compile(p: &V, flags: i64) -> Rc<Re> {
@@ -15,7 +15,7 @@ fn compile(p: &V, flags: i64) -> Rc<Re> {
     if flags & !26 != 0 { over("such flags") }
     let (b, mut i, mut o, mut names, mut groups, mut kinds) = (p.b, 0, vec![], vec![], 0, flags & 2 != 0);
     if flags != 0 { o.extend(b"(?"); for (f, c) in [(16, b's'), (8, b'm'), (2, b'i')] { if flags & f != 0 { o.push(c); } } o.push(b')'); }
-    let mut set = 0; // Where a [set] began.
+    let mut set = 0; /* Where a [set] began. */ let (mut dollar, mut multi) = (false, flags & 8 != 0);
     while i < b.len() {
         let c = b[i]; i += 1;
         match c {
@@ -33,22 +33,23 @@ fn compile(p: &V, flags: i64) -> Rc<Re> {
                 let r = &b[i..];
                 if r.starts_with(b"?P<") { let e = bare::sys::find(r, b">").unwrap_or_else(|| over("such a pattern")); groups += 1; names.push((r[3..e].to_vec(), groups)); o.extend(b""); i += e + 1; }
                 else if let Some(k) = ["?:", "?=", "?!", "?<=", "?<!"].iter().find(|k| r.starts_with(k.as_bytes())) { o.extend(k.bytes()); i += k.len(); }
-                else if i == 1 { let e = bare::sys::find(r, b")").unwrap_or_else(|| over("such a pattern")); if !r[1..e].iter().all(|c| b"ism".contains(c)) { over("such a pattern") } kinds |= r[1..e].contains(&b'i'); o.extend(&r[..e]); i += e; } else { over("such a pattern") }
+                else if i == 1 { let e = bare::sys::find(r, b")").unwrap_or_else(|| over("such a pattern")); if !r[1..e].iter().all(|c| b"ism".contains(c)) { over("such a pattern") } kinds |= r[1..e].contains(&b'i'); multi |= r[1..e].contains(&b'm'); o.extend(&r[..e]); i += e; } else { over("such a pattern") }
             }
             b'{' => { if b.get(i) == Some(&b',') { over("such a pattern") } o.push(c) }
-            _ => o.push(c),
+            _ => { dollar |= c == b'$'; o.push(c) }
         }
     }
     let m = Mode { utf8: true, coll: Coll::Code, icase: false };
-    let re = Regex::any(&[&o], m, Syn::Perl, Whole::No).unwrap_or_else(|_| over("such a pattern"));
+    let make = || Regex::any(&[&o], m, Syn::Perl, Whole::No).unwrap_or_else(|_| over("such a pattern"));
+    let mut re = make(); if multi { re.lines(); } let tail = if dollar && !multi { let mut r = make(); r.last(); Some(Rc::new(r)) } else { None };
     if re.ngroup != groups { over("such a pattern") }
     let has = |s: &[u8]| bare::sys::find(b, s).is_some();
-    let r = Rc::new(Re { src: b.to_vec(), re: Rc::new(re), names, wary: has(b"|") || has(b"*?") || has(b"??"), kinds, groups });
+    let r = Rc::new(Re { src: b.to_vec(), re: Rc::new(re), tail, names, wary: has(b"|") || has(b"*?") || has(b"??"), kinds, groups });
     g().cache.push((key, r.clone())); r
 }
 impl Re {
     fn look(&self, t: Text) { if self.kinds && (!t.str().is_ascii() && t.str().chars().any(|c| c as u32 > 127 && !matches!(c, '\u{b7}' | '\u{d7}' | '\u{2010}'..='\u{205e}' | '\u{2190}'..='\u{23ff}' | '\u{2500}'..='\u{27bf}') && !c.is_alphabetic()) || t.b.iter().any(|c| (0x1c..0x20).contains(c))) { over("kinds of letters") } }
-    fn at(&self, t: Text, from: usize) -> Option<Caps> { self.re.m().exec_at(t.b, from) }
+    fn at(&self, t: Text, from: usize) -> Option<Caps> { let r = match &self.tail { Some(r) if t.b.ends_with(b"\n") => r, _ => &self.re }.m(); let c = r.exec_at(t.b, from); if r.spent { over("a search that takes too long") } c }
     /// Every match, one after the other.
     fn every(&self, t: Text, f: &mut dyn FnMut(Caps) -> bool) {
         self.look(t); let mut i = 0;

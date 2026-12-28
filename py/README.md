@@ -46,7 +46,7 @@ Leaving out every check of a value's kind, size or place changes times by 0 to 2
 
 ## The same results
 
-Of 9,500 of the basic scripts that agents wrote, each run with both, all gave the same output, errors, status and files, but for those that print the time. About 97% of those that work run entirely in ours. 230 mistakes are reported word for word, and of 19,000 broken scripts it accepted none.
+The 10,440 basic scripts that agents wrote, each run with both, gave the same output, errors, status and files, but for 4 that print the time. 98% of those that work run entirely in ours. About 430 mistakes are reported word for word, 3,400 random patterns of `re` match alike, and of 13,000 broken scripts it accepted none.
 
 ## What differs
 
