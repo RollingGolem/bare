@@ -1,10 +1,9 @@
 use super::*;
+use crate::choice;
 use bare::cli::{Long, Options};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool { Cp, Mv, Install }
-#[derive(Clone, Copy, PartialEq, Default)]
-pub enum Backup { #[default] Off, Simple, Existing, Numbered }
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Update { #[default] All, Skip, Fail, Older }
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -51,33 +50,9 @@ const PARENTS: u32 = 265;
 const REFLINK: u32 = 266;
 const REMOVE: u32 = 267;
 const SPARSE: u32 = 268;
-const BACKUPS: &[&[u8]] = &[b"none,off", b"simple,never", b"existing,nil", b"numbered,t"];
-const ATTRIBUTES: &[&[u8]] = &[b"mode", b"timestamps", b"ownership", b"links", b"context", b"xattr", b"all"];
+const ATTRIBUTES: &[&[&[u8]]] = &[&[b"mode"], &[b"timestamps"], &[b"ownership"], &[b"links"], &[b"context"], &[b"xattr"], &[b"all"]];
 
 fn bad(m: &[&[u8]]) -> ! { say(m); usage1() }
-fn choice(name: &[u8], arg: &[u8], list: &[&[u8]]) -> usize {
-    let mut found = None;
-    let mut ambiguous = false;
-    for (i, item) in list.iter().enumerate() {
-        for s in item.split(|c| *c == b',') {
-            if s == arg { return i; }
-            if s.starts_with(arg) { ambiguous |= found.is_some_and(|j| j != i); found = Some(i); }
-        }
-    }
-    if let Some(i) = found.filter(|_| !ambiguous) { return i; }
-    say(&[if ambiguous { b"ambiguous" } else { b"invalid" }, b" argument ", &cli::quote(arg), b" for ", &cli::quote(name)]);
-    let mut m = b"Valid arguments are:\n".to_vec();
-    for item in list {
-        for (k, s) in item.split(|c| *c == b',').enumerate() {
-            m.extend_from_slice(if k == 0 { b"  - " } else { b", " });
-            m.extend(cli::quote(s));
-        }
-        m.push(b'\n');
-    }
-    let _ = sys::write_all(2, &m);
-    usage1()
-}
-
 pub fn parse(args: &[Arg], tool: Tool) -> (Flags, Vec<Arg>, Option<Arg>) {
     let mut f = Flags { mv: tool == Tool::Mv, install: tool == Tool::Install, remove: tool == Tool::Install, mode: 0o755, mode_bits: 0o7777, ..Default::default() };
     let mut long = Vec::with_capacity(32);
@@ -119,8 +94,8 @@ pub fn parse(args: &[Arg], tool: Tool) -> (Flags, Vec<Arg>, Option<Arg>) {
             ATTRS => f.attrs_only = true,
             PARENTS => f.parents = true,
             REMOVE => f.remove = true,
-            REFLINK => f.reflink = [When::Auto, When::Always, When::Never][choice(b"--reflink", a.unwrap_or(b"always"), &[b"auto", b"always", b"never"])],
-            SPARSE => f.sparse = [When::Never, When::Auto, When::Always][choice(b"--sparse", arg, &[b"never", b"auto", b"always"])],
+            REFLINK => f.reflink = [When::Auto, When::Always, When::Never][choice(b"--reflink", a.unwrap_or(b"always"), &[&[b"auto"], &[b"always"], &[b"never"]])],
+            SPARSE => f.sparse = [When::Never, When::Auto, When::Always][choice(b"--sparse", arg, &[&[b"never"], &[b"auto"], &[b"always"]])],
             _ if code == NO_PRESERVE || code == l(b'p') && a.is_some() => {
                 let on = code != NO_PRESERVE;
                 for s in arg.split(|c| *c == b',') {
@@ -142,7 +117,7 @@ pub fn parse(args: &[Arg], tool: Tool) -> (Flags, Vec<Arg>, Option<Arg>) {
                 b'f' => { f.force = true; if f.mv { no_clobber = false; f.ask = false; } }
                 b'i' => { f.ask = true; no_clobber = false; if f.mv { f.force = false; } }
                 b'n' => { no_clobber = true; f.ask = false; }
-                b'u' => f.update = [Update::All, Update::Skip, Update::Fail, Update::Older][choice(b"--update", a.unwrap_or(b"older"), &[b"all", b"none", b"none-fail", b"older"])],
+                b'u' => f.update = [Update::All, Update::Skip, Update::Fail, Update::Older][choice(b"--update", a.unwrap_or(b"older"), &[&[b"all"], &[b"none"], &[b"none-fail"], &[b"older"]])],
                 b'a' => { f.recurse = true; f.archive = true; f.keep = ALL; follow = Some(Follow::Never); }
                 b'd' if f.install => f.dirs = true,
                 b'd' => { follow = Some(Follow::Never); f.keep |= LINKS; }
@@ -177,9 +152,7 @@ pub fn parse(args: &[Arg], tool: Tool) -> (Flags, Vec<Arg>, Option<Arg>) {
     if backup {
         f.invalid_backup = f.exchange || matches!(f.update, Update::Skip | Update::Fail);
         if f.invalid_backup && !f.mv { bad(&[b"--backup is mutually exclusive with -n or --update=none-fail"]); }
-        let explicit = control.filter(|v| !v.is_empty());
-        let v = explicit.or_else(|| rt::getenv(b"VERSION_CONTROL")).filter(|v| !v.is_empty()).unwrap_or(b"existing");
-        f.backup = [Backup::Off, Backup::Simple, Backup::Existing, Backup::Numbered][choice(if explicit.is_some() { b"backup type" } else { b"$VERSION_CONTROL" }, v, BACKUPS)];
+        f.backup = Backup::parse(control);
         f.suffix = suffix.or_else(|| rt::getenv(b"SIMPLE_BACKUP_SUFFIX")).filter(|v| !v.is_empty()).unwrap_or(b"~");
         if f.suffix.contains(&b'/') { cli::original(args); }
     }

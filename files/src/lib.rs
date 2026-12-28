@@ -29,6 +29,7 @@ pub mod streams;
 pub mod tail;
 pub mod touch;
 pub mod tr;
+pub mod transfer;
 pub mod unexpand;
 pub mod uniq;
 pub mod values;
@@ -58,6 +59,26 @@ fn choice(opt: &[u8], value: &[u8], groups: &[&[&[u8]]]) -> usize {
     }
     let _ = sys::write_all(2, &m);
     usage1()
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Backup { #[default] Off, Simple, Existing, Numbered }
+impl Backup {
+    fn parse(arg: Option<&[u8]>) -> Self {
+        let explicit = arg.filter(|v| !v.is_empty());
+        let Some(v) = explicit.or_else(|| rt::getenv(b"VERSION_CONTROL").filter(|s| !s.is_empty())) else { return Self::Existing };
+        let key = if explicit.is_some() { &b"backup type"[..] } else { b"$VERSION_CONTROL" };
+        [Self::Off, Self::Simple, Self::Existing, Self::Numbered][choice(key, v,
+            &[&[b"none", b"off"], &[b"simple", b"never"], &[b"existing", b"nil"], &[b"numbered", b"t"]])]
+    }
+}
+/// GNU ignores leading zeros. Increment digits in place, even past u64::MAX.
+fn next_backup(digits: &mut Vec<u8>) {
+    for d in digits.iter_mut().rev() {
+        if *d != b'9' { *d += 1; return; }
+        *d = b'0';
+    }
+    digits.insert(0, b'1');
 }
 
 /// Messages name the program without its folder, but not those about options.

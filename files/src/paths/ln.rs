@@ -20,22 +20,13 @@ Create hard links, using the current directory for a single operand.
   -T, --no-target-directory         always use LINK_NAME as given
   -v, --verbose           print each link made
 ";
-const SIMPLE: usize = 1;
-const EXISTING: usize = 2;
-const NUMBERED: usize = 3;
 const PATH_MAX: usize = 4096;
 fn valid_target(src: &[u8]) -> bool { !src.is_empty() && src.len() < PATH_MAX }
 
 struct Links {
     symbolic: bool, relative: Option<Relative>, follow: bool, allow_dir: bool, force: bool, interactive: bool,
-    backup: usize, suffix: &'static [u8], versions: BTreeMap<&'static [u8], Vec<u8>>, indexed: bool,
+    backup: Backup, suffix: &'static [u8], versions: BTreeMap<&'static [u8], Vec<u8>>, indexed: bool,
     verbose: Option<Verbose>, input: Questions,
-}
-fn backup_type(arg: Option<&[u8]>) -> usize {
-    let explicit = arg.filter(|s| !s.is_empty());
-    let Some(s) = explicit.or_else(|| rt::getenv(b"VERSION_CONTROL").filter(|s| !s.is_empty())) else { return EXISTING; };
-    choice(if explicit.is_some() { b"backup type" } else { b"$VERSION_CONTROL" }, s,
-        &[&[b"none", b"off"], &[b"simple", b"never"], &[b"existing", b"nil"], &[b"numbered", b"t"]])
 }
 fn access_error(p: &[u8], e: i32) -> bool { say(&[b"failed to access ", &named(p), b": ", &sys::strerr(e)]); false }
 
@@ -44,7 +35,7 @@ pub(super) fn main(args: Args) -> i32 {
         "no-target-directory" b'T' 0, "force" b'f' 0, "interactive" b'i' 0, "suffix" b'S' 1, "target-directory" b't' 1,
         "logical" b'L' 0, "physical" b'P' 0, "relative" b'r' 0, "symbolic" b's' 0, "verbose" b'v' 0);
     let mut l = Links { symbolic: false, relative: None, follow: false, allow_dir: false, force: false, interactive: false,
-        backup: 0, suffix: b"~", versions: BTreeMap::new(), indexed: false, verbose: None, input: Questions(0) };
+        backup: Backup::Off, suffix: b"~", versions: BTreeMap::new(), indexed: false, verbose: None, input: Questions(0) };
     let mut relative = false;
     let (mut no_follow, mut literal, mut dir, mut backup, mut control, mut suffix) = (false, false, None, false, None, None);
     while let Some((c, a)) = option(&mut o, HELP) {
@@ -85,20 +76,20 @@ pub(super) fn main(args: Args) -> i32 {
         }
     };
     if backup {
-        l.backup = backup_type(control);
+        l.backup = Backup::parse(control);
         l.suffix = suffix.or_else(|| rt::getenv(b"SIMPLE_BACKUP_SUFFIX")).filter(|s| !s.is_empty() && !s.contains(&b'/')).unwrap_or(b"~");
     }
     let (dir, leaf) = if let Some(fd) = target { (fd, None) }
-        else if relative || l.force || l.interactive || l.backup != 0 {
+        else if relative || l.force || l.interactive || l.backup != Backup::Off {
             let (fd, name) = parent(dest).unwrap_or((Fd(CWD), dest));
             (fd, Some(name))
         } else { (Fd(CWD), Some(dest)) };
     if relative { l.relative = Some(Relative::new(dir.0, leaf.unwrap_or_default()).unwrap_or_else(|| cli::original(args))); }
     let basename = |s: &'static [u8]| leaf.unwrap_or_else(|| cli::base(trim(s)));
-    if matches!(l.backup, EXISTING | NUMBERED) {
+    if matches!(l.backup, Backup::Existing | Backup::Numbered) {
         for &src in &sources { l.versions.entry(basename(src)).or_default(); }
     }
-    let protect = sources.len() > 1 && l.force && !l.symbolic && l.backup != NUMBERED;
+    let protect = sources.len() > 1 && l.force && !l.symbolic && l.backup != Backup::Numbered;
     let mut made = BTreeSet::new();
     let mut failed = false;
     for src in sources {
@@ -157,7 +148,7 @@ impl Links {
         };
         let (symbolic, follow) = (self.symbolic, self.follow);
         let make = |p: &[u8]| linkat(&from, d, p, symbolic, follow);
-        let replaceable = self.force || self.interactive || self.backup != 0;
+        let replaceable = self.force || self.interactive || self.backup != Backup::Off;
         let existing = if symbolic && replaceable && (self.relative.is_some() || valid_target(src)) && !leaf.contains(&b'/') {
             sys::stat_at(d, &to, false).ok()
         } else { None };
@@ -172,7 +163,7 @@ impl Links {
             };
             if old.mode & sys::S_IFMT == sys::S_IFDIR { say(&[&prefix(path), b": cannot overwrite directory"]); return false; }
             if e != EEXIST || leaf.contains(&b'/') { return self.error(src, path, e); }
-            if (self.force && self.backup == 0 || self.backup != 0 && !self.symbolic)
+            if (self.force && self.backup == Backup::Off || self.backup != Backup::Off && !self.symbolic)
                 && (!self.symbolic || old.mode & sys::S_IFMT != S_IFLNK) {
                 let is_same = |p: &[u8]| source.or_else(|| sys::do_stat(p, true)).is_some_and(|s| same_entry(p, d, leaf, &old, &s));
                 if is_same(src) || src != original && is_same(original) {
@@ -183,7 +174,7 @@ impl Links {
                 match pin(d, &to, id(&old)) { Ok(fd) => Some(fd), Err(e) => return access_error(path, e) }
             } else { None };
             if self.interactive && !self.input.ask(&[b"replace ", &named(path)]) { return false; }
-            if self.backup != 0 && self.follow && !self.symbolic && through(src, d, leaf, &old) {
+            if self.backup != Backup::Off && self.follow && !self.symbolic && through(src, d, leaf, &old) {
                 return self.error(src, path, sys::ENOENT);
             }
             let backup = self.backup_name(d, leaf);
@@ -225,7 +216,7 @@ impl Links {
     }
 }
 
-type Backup = (Vec<u8>, bool); // NUL-terminated name, numbered
+type BackupName = (Vec<u8>, bool); // NUL-terminated name, numbered
 fn remember(found: &mut BTreeMap<&[u8], Vec<u8>>, p: &[u8]) {
     let Some(name) = p.strip_suffix(b"~\0") else { return; };
     let Some(i) = rt::memrchr(name, b'.') else { return; };
@@ -243,20 +234,19 @@ fn versions(d: i32, found: &mut BTreeMap<&[u8], Vec<u8>>) {
     }
 }
 impl Links {
-    fn backup_name(&mut self, d: i32, leaf: &[u8]) -> Option<Backup> {
-        if self.backup == 0 { return None; }
+    fn backup_name(&mut self, d: i32, leaf: &[u8]) -> Option<BackupName> {
+        if self.backup == Backup::Off { return None; }
         let mut simple = vec![];
-        let max = if self.backup == SIMPLE { &mut simple } else {
+        let max = if self.backup == Backup::Simple { &mut simple } else {
             if !self.indexed { versions(d, &mut self.versions); self.indexed = true; }
             self.versions.get_mut(leaf).unwrap()
         };
-        let numbered = self.backup == NUMBERED || !max.is_empty();
+        let numbered = self.backup == Backup::Numbered || !max.is_empty();
         let mut name = if numbered {
-            if let Some(i) = max.iter().rposition(|&c| c != b'9') { max[i] += 1; max[i+1..].fill(b'0'); }
-            else { max.fill(b'0'); max.insert(0, b'1'); }
+            next_backup(max);
             [leaf, b".~", max.as_slice(), b"~"].concat()
         } else { [leaf, self.suffix].concat() };
-        if self.backup != SIMPLE && name.len() >= 255 { name = [&leaf[..leaf.len().min(253)], b"~"].concat(); }
+        if self.backup != Backup::Simple && name.len() >= 255 { name = [&leaf[..leaf.len().min(253)], b"~"].concat(); }
         name.push(0);
         Some((name, numbered))
     }
@@ -269,7 +259,7 @@ fn rename(d: i32, a: &[u8], b: &[u8], flags: usize) -> Result<i32, i32> {
 struct Destination<'a> { d: i32, dest: &'a [u8], old: &'a sys::Stat, display: &'a [u8] }
 // Publish a finished link atomically. An exchange keeps the old name available
 // for rollback after a prompt or if the requested backup fails.
-fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive: bool, backup: Option<&Backup>,
+fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive: bool, backup: Option<&BackupName>,
            make: impl Fn(&[u8]) -> Result<i32, i32>) -> Result<(), (i32, bool)> {
     let Destination { d, dest, old, display } = dst;
     let matches = |p, s| sys::stat_at(d, p, false).is_ok_and(|cur| same(&cur, s));

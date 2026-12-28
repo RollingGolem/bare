@@ -1,5 +1,5 @@
 // cp, mv and install. Only option parsing and inspection can hand a call to GNU.
-use crate::{die, named, say, usage1};
+use crate::{Backup, die, named, say, usage1};
 use alloc::collections::{BTreeMap, BTreeSet};
 use bare::{cli, prelude::*, rt, sys::{self, Stat, S_IFDIR as DIR, S_IFREG as REG}};
 

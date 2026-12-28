@@ -22,15 +22,6 @@ pub fn safe(f: &Flags, src: &Path, s: &Stat, dst: &Path) -> bool {
     true
 }
 
-/// GNU ignores leading zeros. Increment digits in place, even past u64::MAX.
-fn next(digits: &mut Vec<u8>) {
-    for d in digits.iter_mut().rev() {
-        if *d != b'9' { *d += 1; return; }
-        *d = b'0';
-    }
-    digits.insert(0, b'1');
-}
-
 impl Run {
     pub fn backup_name(&self, dst: &Path) -> (Path, bool) {
         let simple = || (dst.suffix(self.f.suffix), false);
@@ -46,7 +37,7 @@ impl Run {
             }
         }
         if best.is_empty() && self.f.backup == Backup::Existing { return simple(); }
-        next(&mut best);
+        crate::next_backup(&mut best);
         (dst.suffix(&[b".~", &best[..], b"~"].concat()), true)
     }
 
