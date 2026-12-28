@@ -4,101 +4,129 @@ use args::Boot;
 use core::cmp::Ordering;
 use file::{Chain, Journal};
 
-enum Index { Rows(Chain), Any(Vec<Index>), All(Vec<Index>) }
+#[derive(Default)]
+struct Index { nodes: Vec<Node>, root: usize }
+struct Node { op: Op, len: usize }
+enum Op { Rows(Chain), Any(usize, usize), All(usize, usize) }
+struct Builder<'a> { f: &'a mut File, q: &'a Query, nodes: Vec<Node> }
+
+impl Builder<'_> {
+    // Node zero represents an empty index.
+    fn push(&mut self, op: Op, len: usize) -> usize {
+        self.nodes.push(Node { op, len });
+        self.nodes.len()-1
+    }
+    fn part(&mut self, key: &[u8], value: &[u8]) -> Option<usize> {
+        let rows = self.f.lookup(&[key, b"=", value].concat())?;
+        self.rows(rows)
+    }
+    fn rows(&mut self, mut rows: Chain) -> Option<usize> {
+        rows.range(self.f, self.q.since, self.q.until)?;
+        let n = rows.len();
+        Some(if n == 0 { 0 } else { self.push(Op::Rows(rows), n) })
+    }
+    fn or_field(&mut self, a: usize, key: &[u8], value: &[u8]) -> Option<usize> {
+        let b = self.part(key, value)?;
+        Some(self.any(a, b))
+    }
+    fn and_field(&mut self, a: usize, key: &[u8], value: &[u8]) -> Option<usize> {
+        let b = self.part(key, value)?;
+        Some(self.all(a, b))
+    }
+    fn any(&mut self, a: usize, b: usize) -> usize {
+        if a == 0 { return b; }
+        if b == 0 { return a; }
+        self.push(Op::Any(a, b), self.nodes[a].len+self.nodes[b].len)
+    }
+    fn all(&mut self, a: usize, b: usize) -> usize {
+        if a == 0 || b == 0 { return 0; }
+        let (a, b) = if self.nodes[a].len <= self.nodes[b].len { (a, b) } else { (b, a) };
+        self.push(Op::All(a, b), self.nodes[a].len)
+    }
+}
+
 impl Index {
-    fn len(&self) -> usize {
-        match self {
-            Self::Rows(a) => a.len(),
-            Self::Any(v) => v.iter().map(Index::len).sum(),
-            Self::All(v) => v[0].len(),
-        }
-    }
-    fn all(mut v: Vec<Self>) -> Self {
-        // At most five filters, and usually just one.
-        if v.len() == 1 { return v.pop().unwrap(); }
-        for i in 1..v.len() {
-            let len = v[i].len();
-            let mut j = i;
-            while j > 0 && len < v[j-1].len() { v.swap(j, j-1); j -= 1; }
-        }
-        Self::All(v)
-    }
-    fn pair(a: Self, b: Self, both: bool) -> Self {
-        let v = vec![a,b];
-        if both { Self::all(v) } else { Self::Any(v) }
-    }
     fn select(f: &mut File, q: &Query, boot: Option<u128>) -> Option<Self> {
-        let mut part = |key: &[u8], value: &[u8]| {
-            let mut a = f.lookup(&[key, b"=", value].concat())?;
-            a.range(f, q.since, q.until)?;
-            Some(Self::Rows(a))
-        };
+        let mut b = Builder { f, q, nodes: vec![Node { op: Op::Rows(Chain::default()), len: 0 }] };
         let mut groups = vec![];
-        if let Some(b) = boot {
-            let a = part(b"_BOOT_ID", &hex(b))?;
-            if a.len() == 0 { return Some(a); }
-            groups.push(a);
+        if let Some(id) = boot {
+            let t = b.part(b"_BOOT_ID", &hex(id))?;
+            if t == 0 { return Some(Self::default()); }
+            groups.push(t);
         }
-        if q.kernel { groups.push(part(b"_TRANSPORT", b"kernel")?); }
+        if q.kernel { groups.push(b.part(b"_TRANSPORT", b"kernel")?); }
         if !q.tags.is_empty() {
-            let mut tags = vec![];
-            for tag in &q.tags { tags.push(part(b"SYSLOG_IDENTIFIER", tag)?); }
-            groups.push(Self::Any(tags));
+            let mut tags = 0;
+            for tag in &q.tags { tags = b.or_field(tags, b"SYSLOG_IDENTIFIER", tag)?; }
+            groups.push(tags);
         }
         if let Some(p) = q.priority {
-            let mut levels = vec![];
-            for i in 0..=p { levels.push(part(b"PRIORITY", &[b'0'+i])?); }
-            groups.push(Self::Any(levels));
+            let mut levels = 0;
+            for i in 0..=p { levels = b.or_field(levels, b"PRIORITY", &[b'0'+i])?; }
+            groups.push(levels);
         }
-        let mut units = vec![];
+        let mut units = 0;
         for u in &q.units {
-            units.push(part(b"_SYSTEMD_UNIT", u)?);
-            units.push(Self::pair(part(b"UNIT", u)?, part(b"_SYSTEMD_CGROUP", b"/init.scope")?, true));
-            units.push(Self::pair(part(b"OBJECT_SYSTEMD_UNIT", u)?, part(b"_UID", b"0")?, true));
-            if u.ends_with(b".slice") { units.push(part(b"_SYSTEMD_SLICE", u)?); }
+            let mut unit = b.part(b"_SYSTEMD_UNIT", u)?;
+            let named = b.part(b"UNIT", u)?;
+            let init = b.and_field(named, b"_SYSTEMD_CGROUP", b"/init.scope")?;
+            let object = b.part(b"OBJECT_SYSTEMD_UNIT", u)?;
+            let root = b.and_field(object, b"_UID", b"0")?;
+            unit = b.any(unit, init);
+            unit = b.any(unit, root);
+            if u.ends_with(b".slice") { unit = b.or_field(unit, b"_SYSTEMD_SLICE", u)?; }
+            units = b.any(units, unit);
             // Matching these depends on resolving systemd-coredump through NSS.
-            if part(b"COREDUMP_UNIT", u)?.len() > 0 { return None; }
+            if b.part(b"COREDUMP_UNIT", u)? != 0 { return None; }
         }
         let mut buf = [0; 20];
         let uid = digits(q.uid as u64, &mut buf);
         for u in &q.user_units {
-            let mut own = vec![part(b"_SYSTEMD_USER_UNIT", u)?, part(b"USER_UNIT", u)?];
-            if u.ends_with(b".slice") { own.push(part(b"_SYSTEMD_USER_SLICE", u)?); }
-            units.push(Self::pair(Self::Any(own), part(b"_UID", uid)?, true));
-            let other = Self::pair(part(b"OBJECT_SYSTEMD_USER_UNIT", u)?, part(b"COREDUMP_USER_UNIT", u)?, false);
-            let owners = Self::pair(part(b"_UID", uid)?, part(b"_UID", b"0")?, false);
-            units.push(Self::pair(other, owners, true));
+            let mut named = b.part(b"_SYSTEMD_USER_UNIT", u)?;
+            named = b.or_field(named, b"USER_UNIT", u)?;
+            if u.ends_with(b".slice") { named = b.or_field(named, b"_SYSTEMD_USER_SLICE", u)?; }
+            let own = b.and_field(named, b"_UID", uid)?;
+            let object = b.part(b"OBJECT_SYSTEMD_USER_UNIT", u)?;
+            let other = b.or_field(object, b"COREDUMP_USER_UNIT", u)?;
+            let user = b.part(b"_UID", uid)?;
+            let owners = b.or_field(user, b"_UID", b"0")?;
+            let extra = b.all(other, owners);
+            let unit = b.any(own, extra);
+            units = b.any(units, unit);
         }
-        if !units.is_empty() { groups.push(Self::Any(units)); }
-        if groups.is_empty() {
-            let mut a = f.entries()?;
-            a.range(f, q.since, q.until)?;
-            return Some(Self::Rows(a));
-        }
-        Some(Self::all(groups))
-    }
-    // Intersect by advancing to the furthest candidate, starting with the sparsest index.
-    fn seek(&mut self, f: &mut File, mut at: usize, back: bool) -> Option<usize> {
-        match self {
-            Self::Rows(a) => a.seek(f, at, back),
-            Self::Any(v) => {
-                let mut best = 0;
-                for term in v {
-                    let x = term.seek(f, at, back)?;
-                    if x > 0 && (best == 0 || if back { x > best } else { x < best }) { best = x; }
-                }
-                Some(best)
+        if !q.units.is_empty() || !q.user_units.is_empty() { groups.push(units); }
+        let root = if groups.is_empty() {
+            let rows = b.f.entries()?;
+            b.rows(rows)?
+        } else {
+            // At most five filters. Start with the sparsest intersection.
+            for i in 1..groups.len() {
+                let mut j = i;
+                while j > 0 && b.nodes[groups[j]].len < b.nodes[groups[j-1]].len { groups.swap(j, j-1); j -= 1; }
             }
-            Self::All(v) => loop {
-                let mut first = 0;
-                for term in &mut *v {
-                    let x = term.seek(f, at, back)?;
-                    if x == 0 { return Some(0); }
-                    if if back { x > at } else { x < at } { return None; }
-                    if first == 0 { first = x; }
-                    at = x;
-                }
-                if first == at { return Some(first); }
+            let mut root = groups[0];
+            for &g in &groups[1..] { root = b.all(root, g); }
+            root
+        };
+        Some(Self { nodes: b.nodes, root })
+    }
+
+    fn seek(&mut self, f: &mut File, term: usize, mut at: usize, back: bool) -> Option<usize> {
+        match self.nodes[term].op {
+            Op::Rows(ref mut rows) => rows.seek(f, at, back),
+            Op::Any(a, b) => {
+                let x = self.seek(f, a, at, back)?;
+                let y = self.seek(f, b, at, back)?;
+                Some(if back || x == 0 || y == 0 { x.max(y) } else { x.min(y) })
+            }
+            Op::All(a, b) => loop {
+                let x = self.seek(f, a, at, back)?;
+                if x == 0 { return Some(0); }
+                if if back { x > at } else { x < at } { return None; }
+                let y = self.seek(f, b, x, back)?;
+                if y == 0 || y == x { return Some(y); }
+                if if back { y > x } else { y < x } { return None; }
+                at = y;
             },
         }
     }
@@ -147,15 +175,16 @@ impl Selection {
         for (file, f) in j.files.iter_mut().enumerate() {
             if f.last() == 0 || q.since > f.last() || q.until < f.first() { continue; }
             let idx = Index::select(f, q, boot)?;
-            if idx.len() == 0 { continue; }
-            pick.index.resize_with(file, || Index::Any(vec![]));
+            if idx.root == 0 { continue; }
+            pick.index.resize_with(file, Index::default);
             pick.index.push(idx);
             pick.advance(f, file, if pick.back { usize::MAX } else { 0 })?;
         }
         Some(pick)
     }
     fn advance(&mut self, f: &mut File, file: usize, at: usize) -> Option<()> {
-        let pos = self.index[file].seek(f, at, self.back)?;
+        let idx = &mut self.index[file];
+        let pos = idx.seek(f, idx.root, at, self.back)?;
         if pos != 0 {
             if if self.back { pos > at } else { pos < at } { return None; }
             let entry = f.entry(pos)?;
