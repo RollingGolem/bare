@@ -134,6 +134,6 @@ pub fn each<T: Send>(v: &mut [T], min: usize, f: &(dyn Fn(&mut T) + Sync)) {
 /// Processors this process may use.
 pub fn cpus() -> usize {
     let mut m = [0u64; 128];
-    let n = unsafe { rt::call(204, 0, 1024, m.as_mut_ptr() as usize, 0, 0, 0) };
+    let n = crate::sys::get_affinity(0, &mut m);
     if n <= 0 { 1 } else { m[..n as usize / 8].iter().map(|w| w.count_ones() as usize).sum() }
 }
