@@ -1,0 +1,269 @@
+// SHA-1, SHA-2 (FIPS 180-4) and SM3.
+use core::arch::x86_64::*;
+
+pub(super) const IV384: [u64; 8] = [
+    0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+    0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+];
+pub(super) const IV512: [u64; 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+];
+const K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+const K256: [u32; 64] = {
+    let mut t = [0; 64];
+    let mut i = 0;
+    while i < 64 { t[i] = (K[i] >> 32) as u32; i += 1; }
+    t
+};
+
+/// Keeping all four message vectors in registers lets the processor prepare words ahead of the rounds.
+#[target_feature(enable = "sha,ssse3,sse4.1")]
+pub(super) unsafe fn sha256_ni(h: &mut [u32; 8], data: &[u8]) {
+    let flip = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
+    let mut abef = _mm_set_epi32(h[0] as i32, h[1] as i32, h[4] as i32, h[5] as i32);
+    let mut cdgh = _mm_set_epi32(h[2] as i32, h[3] as i32, h[6] as i32, h[7] as i32);
+    for block in data.chunks_exact(64) {
+        let (x, y) = (abef, cdgh);
+        let mut m = [_mm_setzero_si128(); 4];
+        macro_rules! rounds {
+            ($($i:expr),*) => { $({
+                const J: usize = $i % 4;
+                if $i < 4 {
+                    m[J] = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(J * 16).cast()), flip);
+                } else {
+                    let a = _mm_sha256msg1_epu32(m[J], m[(J + 1) % 4]);
+                    let b = _mm_alignr_epi8(m[(J + 3) % 4], m[(J + 2) % 4], 4);
+                    m[J] = _mm_sha256msg2_epu32(_mm_add_epi32(a, b), m[(J + 3) % 4]);
+                }
+                let k = _mm_add_epi32(m[J], _mm_loadu_si128(K256.as_ptr().add(4 * $i).cast()));
+                cdgh = _mm_sha256rnds2_epu32(cdgh, abef, k);
+                abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(k, 0x0e));
+            })* };
+        }
+        rounds!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        abef = _mm_add_epi32(abef, x);
+        cdgh = _mm_add_epi32(cdgh, y);
+    }
+    let [f, e, b, a]: [u32; 4] = core::mem::transmute(abef);
+    let [hh, g, d, c]: [u32; 4] = core::mem::transmute(cdgh);
+    *h = [a, b, c, d, e, f, g, hh];
+}
+
+#[target_feature(enable = "sha,ssse3,sse4.1")]
+pub(super) unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
+    let flip = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
+    let mut abcd = _mm_shuffle_epi32(_mm_loadu_si128(h.as_ptr().cast()), 0x1b);
+    let mut e = _mm_set_epi32(h[4] as i32, 0, 0, 0);
+    for block in data.chunks_exact(64) {
+        let (x, y) = (abcd, e);
+        let mut m = [_mm_setzero_si128(); 4];
+        macro_rules! rounds {
+            ($($i:expr),*) => { $({
+                const J: usize = $i % 4;
+                if $i < 4 {
+                    m[J] = _mm_shuffle_epi8(_mm_loadu_si128(block.as_ptr().add(J * 16).cast()), flip);
+                } else {
+                    let t = _mm_sha1msg1_epu32(m[J], m[(J + 1) % 4]);
+                    m[J] = _mm_sha1msg2_epu32(_mm_xor_si128(t, m[(J + 2) % 4]), m[(J + 3) % 4]);
+                }
+                let w = if $i == 0 { _mm_add_epi32(e, m[J]) } else { _mm_sha1nexte_epu32(e, m[J]) };
+                e = abcd;
+                abcd = _mm_sha1rnds4_epu32(abcd, w, $i / 5);
+            })* };
+        }
+        rounds!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+        abcd = _mm_add_epi32(abcd, x);
+        e = _mm_sha1nexte_epu32(e, y);
+    }
+    _mm_storeu_si128(h.as_mut_ptr().cast(), _mm_shuffle_epi32(abcd, 0x1b));
+    h[4] = _mm_extract_epi32(e, 3) as u32;
+}
+
+fn initial(block: &[u8], w: &mut [u32]) {
+    for (word, bytes) in w.iter_mut().zip(block.chunks_exact(4)) { *word = u32::from_be_bytes(bytes.try_into().unwrap()); }
+}
+pub(super) fn sha1(state: &mut [u32; 8], data: &[u8]) {
+    for block in data.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        initial(block, &mut w);
+        for i in 16..80 { w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1); }
+        let [mut a, mut b, mut c, mut d, mut e, ..] = *state;
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => (b & c | !b & d, 0x5a827999),
+                20..40 => (b ^ c ^ d, 0x6ed9eba1),
+                40..60 => (b & c | (b ^ c) & d, 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+            (a, b, c, d, e) = (t, a, b.rotate_left(30), c, d);
+        }
+        for (x, y) in state.iter_mut().zip([a, b, c, d, e]) { *x = x.wrapping_add(y); }
+    }
+}
+
+macro_rules! sha2 {
+    ($name:ident, $word:ty, $k:ident, $p:expr,$q:expr,$r:expr, $s:expr,$t:expr,$u:expr, $a:expr,$b:expr,$c:expr, $d:expr,$e:expr,$f:expr) => {
+        pub(super) fn $name(state: &mut [$word; 8], data: &[u8]) {
+            const SIZE: usize = core::mem::size_of::<$word>();
+            for block in data.chunks_exact(SIZE * 16) {
+                let mut w = [0 as $word; $k.len()];
+                for (word, bytes) in w.iter_mut().zip(block.chunks_exact(SIZE)) { *word = <$word>::from_be_bytes(bytes.try_into().unwrap()); }
+                for i in 16..w.len() {
+                    let (x, y) = (w[i - 15], w[i - 2]);
+                    let s0 = x.rotate_right($p) ^ x.rotate_right($q) ^ (x >> $r);
+                    let s1 = y.rotate_right($s) ^ y.rotate_right($t) ^ (y >> $u);
+                    w[i] = w[i - 16].wrapping_add(w[i - 7]).wrapping_add(s0).wrapping_add(s1);
+                }
+                let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+                for i in 0..w.len() {
+                    let s0 = a.rotate_right($a) ^ a.rotate_right($b) ^ a.rotate_right($c);
+                    let s1 = e.rotate_right($d) ^ e.rotate_right($e) ^ e.rotate_right($f);
+                    let t1 = h.wrapping_add(w[i]).wrapping_add($k[i]).wrapping_add(s1).wrapping_add(e & f ^ !e & g);
+                    let t2 = s0.wrapping_add(b ^ ((a ^ b) & (b ^ c)));
+                    (a, b, c, d, e, f, g, h) = (t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g);
+                }
+                for (x, y) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) { *x = x.wrapping_add(y); }
+            }
+        }
+    }
+}
+sha2!(sha256, u32, K256, 7,18,3, 17,19,10, 2,13,22, 6,11,25);
+sha2!(sha512, u64, K, 1,8,7, 19,61,6, 28,34,39, 14,18,41);
+
+pub(super) fn sm3(state: &mut [u32; 8], data: &[u8]) {
+    for block in data.chunks_exact(64) {
+        let mut w = [0u32; 68];
+        initial(block, &mut w);
+        for i in 16..68 {
+            let x = w[i - 16] ^ w[i - 9] ^ w[i - 3].rotate_left(15);
+            w[i] = x ^ x.rotate_left(15) ^ x.rotate_left(23) ^ w[i - 13].rotate_left(7) ^ w[i - 6];
+        }
+        sm3_rounds(state, |i| w[i]);
+    }
+}
+
+#[inline(always)]
+fn sm3_rounds(state: &mut [u32; 8], word: impl Fn(usize) -> u32) {
+    const T: [u32; 64] = {
+        let mut t = [0; 64];
+        let mut i = 0;
+        while i < 64 { t[i] = (if i < 16 { 0x79cc4519u32 } else { 0x7a879d8a }).rotate_left(i as u32); i += 1; }
+        t
+    };
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    macro_rules! four {
+        ($i:expr, $early:expr, $($j:expr),*) => { $({
+            let i = $i + $j;
+            let (ff, gg) = if $early { (a ^ b ^ c, e ^ f ^ g) } else { (b ^ (a ^ b) & (b ^ c), e & f | !e & g) };
+            let r = a.rotate_left(12);
+            let ss = r.wrapping_add(e.wrapping_add(T[i])).rotate_left(7);
+            let x = ff.wrapping_add(d).wrapping_add(word(i) ^ word(i + 4)).wrapping_add(ss ^ r);
+            let y = gg.wrapping_add(h).wrapping_add(word(i)).wrapping_add(ss);
+            (a, b, c, d) = (x, a, b.rotate_left(9), c);
+            (e, f, g, h) = (y ^ y.rotate_left(9) ^ y.rotate_left(17), e, f.rotate_left(19), g);
+        })* };
+    }
+    for i in (0..16).step_by(4) { four!(i, true, 0, 1, 2, 3); }
+    for i in (16..64).step_by(4) { four!(i, false, 0, 1, 2, 3); }
+    *state = [state[0] ^ a, state[1] ^ b, state[2] ^ c, state[3] ^ d, state[4] ^ e, state[5] ^ f, state[6] ^ g, state[7] ^ h];
+}
+
+#[target_feature(enable = "bmi1,bmi2,avx512f,avx512bw")]
+pub(super) unsafe fn sm3_wide(state: &mut [u32; 8], data: &[u8]) {
+    let index = _mm512_setr_epi32(0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960);
+    let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203));
+    let mut groups = data.chunks_exact(1024);
+    let mut w = [_mm512_setzero_si512(); 68];
+    for group in &mut groups {
+        for i in 0..16 {
+            let v = _mm512_i32gather_epi32(index, group.as_ptr().add(i * 4).cast(), 1);
+            w[i] = _mm512_shuffle_epi8(v, flip);
+        }
+        for i in 16..68 {
+            let t = _mm512_ternarylogic_epi32(w[i - 16], w[i - 9], _mm512_rol_epi32(w[i - 3], 15), 0x96);
+            let x = _mm512_ternarylogic_epi32(t, _mm512_rol_epi32(t, 15), _mm512_rol_epi32(t, 23), 0x96);
+            w[i] = _mm512_ternarylogic_epi32(x, _mm512_rol_epi32(w[i - 13], 7), w[i - 6], 0x96);
+        }
+        for lane in 0..16 { sm3_rounds(state, |i| *w.as_ptr().cast::<u32>().add(i * 16 + lane)); }
+    }
+    sm3(state, groups.remainder());
+}
+
+// Prepare eight independent message schedules at once. The chaining values still run in order.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
+    let index = _mm512_setr_epi64(0, 128, 256, 384, 512, 640, 768, 896);
+    let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x08090a0b0c0d0e0f, 0x0001020304050607));
+    let mut groups = data.chunks_exact(1024);
+    let mut w = [_mm512_setzero_si512(); 80];
+    let mut hash = state.map(|x| _mm_cvtsi64_si128(x as i64));
+    for group in &mut groups {
+        for i in 0..16 {
+            let v = _mm512_i64gather_epi64(index, group.as_ptr().add(i * 8).cast(), 1);
+            w[i] = _mm512_shuffle_epi8(v, flip);
+        }
+        for i in (16..80).step_by(4) {
+            macro_rules! schedule {
+                ($($j:expr),*) => { $({
+                    let i = i + $j;
+                    let (x, y) = (w[i - 15], w[i - 2]);
+                    let s0 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(x, 1), _mm512_ror_epi64(x, 8), _mm512_srli_epi64(x, 7), 0x96);
+                    let s1 = _mm512_ternarylogic_epi64(_mm512_ror_epi64(y, 19), _mm512_ror_epi64(y, 61), _mm512_srli_epi64(y, 6), 0x96);
+                    w[i] = _mm512_add_epi64(_mm512_add_epi64(w[i - 16], w[i - 7]), _mm512_add_epi64(s0, s1));
+                    w[i - 16] = _mm512_add_epi64(w[i - 16], _mm512_set1_epi64(K[i - 16] as i64));
+                })* };
+            }
+            schedule!(0, 1, 2, 3);
+        }
+        for i in 64..80 { w[i] = _mm512_add_epi64(w[i], _mm512_set1_epi64(K[i] as i64)); }
+        for lane in 0..8 {
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = hash;
+            for words in w.chunks_exact(8) {
+                macro_rules! rounds {
+                    ($($i:expr),*) => { $({
+                        let k = _mm_loadl_epi64(words.as_ptr().cast::<u64>().add($i * 8 + lane).cast());
+                        let s0 = _mm_ternarylogic_epi64(_mm_ror_epi64(a, 28), _mm_ror_epi64(a, 34), _mm_ror_epi64(a, 39), 0x96);
+                        let s1 = _mm_ternarylogic_epi64(_mm_ror_epi64(e, 14), _mm_ror_epi64(e, 18), _mm_ror_epi64(e, 41), 0x96);
+                        let ch = _mm_ternarylogic_epi64(e, f, g, 0xca);
+                        let maj = _mm_ternarylogic_epi64(a, b, c, 0xe8);
+                        let t1 = _mm_add_epi64(_mm_add_epi64(_mm_add_epi64(h, k), ch), s1);
+                        let t2 = _mm_add_epi64(s0, maj);
+                        (a, b, c, d, e, f, g, h) = (_mm_add_epi64(t1, t2), a, b, c, _mm_add_epi64(d, t1), e, f, g);
+                    })* };
+                }
+                rounds!(0, 1, 2, 3, 4, 5, 6, 7);
+            }
+            let v = [a, b, c, d, e, f, g, h];
+            macro_rules! add {
+                ($($i:expr),*) => { $(hash[$i] = _mm_add_epi64(hash[$i], v[$i]);)* }
+            }
+            add!(0, 1, 2, 3, 4, 5, 6, 7);
+        }
+    }
+    for i in 0..8 { state[i] = _mm_cvtsi128_si64(hash[i]) as u64; }
+    sha512(state, groups.remainder());
+}
