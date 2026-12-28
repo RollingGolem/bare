@@ -77,7 +77,7 @@ impl Cpu {
 static mut CPU: Cpu = Cpu { one: 0, seven_b: 0, seven_c: 0, avx: false, width: 0 };
 #[inline]
 pub fn cpu() -> Cpu { unsafe { CPU } }
-/// 1 for AVX2, 2 for AVX-512 with byte permutations (VBMI, VBMI2).
+/// 1 for AVX2 and POPCNT, 2 for AVX-512 with byte permutations (VBMI, VBMI2).
 #[inline]
 pub fn has(w: u8) -> bool { unsafe { CPU.width >= w } }
 unsafe fn detect() -> Cpu {
@@ -88,7 +88,7 @@ unsafe fn detect() -> Cpu {
         lo
     };
     let avx = on & 6 == 6 && one >> 28 & 1 != 0;
-    let width = if x.ebx >> 5 & 1 == 0 || !avx { 0 }
+    let width = if x.ebx >> 5 & one >> 23 & 1 == 0 || !avx { 0 }
         else if x.ebx >> 16 & x.ebx >> 30 & x.ecx >> 1 & x.ecx >> 6 & 1 == 0 || on & 0xe6 != 0xe6 { 1 }
         else { 2 };
     Cpu { one, seven_b: x.ebx, seven_c: x.ecx, avx, width }

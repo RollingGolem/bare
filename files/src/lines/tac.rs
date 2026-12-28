@@ -87,10 +87,9 @@ impl Sep {
             if sys::lseek(fd, n as i64, 0) < 0 { return Err(sys::errno()); }
             let mut got = 0;
             while got < take {
-                let r = read(fd, buf[got..].as_mut_ptr(), take - got);
-                if r < 0 { return Err(-r as i32); }
+                let r = bare::fs::read_some(fd, None, &mut buf[got..take])?;
                 if r == 0 { buf.copy_within(take..take+kept, got); break; }
-                got += r as usize;
+                got += r;
             }
             if tail != 0 {
                 // The rest of this long record is already on disk. Find its beginning
@@ -255,6 +254,12 @@ fn rightmost(re: &mut Regex, s: &[u8], wide: bool) -> Option<(usize, usize)> {
     Some(best)
 }
 
+#[target_feature(enable = "avx512bw")]
+fn matches64(bytes: &[u8; 64], c: u8) -> u64 {
+    use core::arch::x86_64::*;
+    _mm512_cmpeq_epi8_mask(bare::simd::load64(bytes), _mm512_set1_epi8(c as i8))
+}
+
 // A mask can cover several short records. Consume its bits from right to left.
 fn reverse_text<const BYTE: bool>(t: &[u8], mut n: usize, word: &[u8], before: bool, out: &mut Out) -> usize {
     use core::arch::x86_64::*;
@@ -273,11 +278,25 @@ fn reverse_text<const BYTE: bool>(t: &[u8], mut n: usize, word: &[u8], before: b
         else { emit(out, &t[k+shift..end]); }
         end = k+shift;
     };
-    while n >= 16 {
+    if BYTE && rt::has(2) {
+        for part in t[..n].as_rchunks::<64>().1.iter().rev() {
+            n -= 64;
+            // has(2) checks AVX-512BW and OS state.
+            let mut hits = unsafe { matches64(part, word[0]) };
+            while hits != 0 {
+                let bit = 63 - hits.leading_zeros();
+                record(n + bit as usize);
+                hits ^= 1 << bit;
+            }
+        }
+    }
+    for part in t[..n].as_rchunks::<16>().1.iter().rev() {
         n -= 16;
+        // SSE2 is baseline on x86-64.
         let mut hits = unsafe {
-            let eq = |k: usize| _mm_cmpeq_epi8(_mm_loadu_si128(t.as_ptr().add(n+k).cast()), _mm_set1_epi8(word[k] as i8));
-            _mm_movemask_epi8(if BYTE { eq(0) } else { _mm_and_si128(eq(0), eq(last)) })
+            let eq = |p, c: u8| _mm_cmpeq_epi8(bare::simd::load16(p), _mm_set1_epi8(c as i8));
+            let first = eq(part, word[0]);
+            _mm_movemask_epi8(if BYTE { first } else { _mm_and_si128(first, eq(t[n+last..].first_chunk().unwrap(), word[last])) })
         };
         while hits != 0 {
             let bit = 31 - hits.leading_zeros();

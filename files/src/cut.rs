@@ -107,12 +107,14 @@ pub(super) fn read_files(files: &[&[u8]], mut process: impl FnMut(i32) -> Result
 fn chunks(fd: i32, size: usize, mut process: impl FnMut(&[u8], bool) -> usize) -> Result<(), i32> {
     let mut b = Vec::<u8>::with_capacity(size);
     loop {
-        let n = read(fd, unsafe { b.as_mut_ptr().add(b.len()) }, b.capacity() - b.len());
-        if n <= 0 {
-            if !b.is_empty() { process(&b, true); }
-            return if n == 0 { Ok(()) } else { Err(-n as i32) };
+        let room = b.capacity() - b.len();
+        match sys::read_more(fd, &mut b, room) {
+            Ok(1..) => (),
+            end => {
+                if !b.is_empty() { process(&b, true); }
+                return end.map(|_| ());
+            }
         }
-        unsafe { b.set_len(b.len() + n as usize); }
         let k = process(&b, false);
         b.copy_within(k.., 0);
         b.truncate(b.len() - k);

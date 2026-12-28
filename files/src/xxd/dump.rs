@@ -25,10 +25,11 @@ pub(super) fn run(fd: i32, fmt: &Format, out: &mut Output) {
             // Pipes can only be advanced by discarding bytes.
             let mut left = distance as usize;
             while left > 0 {
-                let n = read(fd, buf.as_mut_ptr(), left.min(buf.capacity()));
-                if n < 0 { die(2, &[&sys::strerr(-n as i32)]); }
+                let limit = left.min(buf.capacity());
+                let n = sys::read_more(fd, &mut buf, limit).unwrap_or_else(|e| die(2, &[&sys::strerr(e)]));
                 if n == 0 { die(4, &[b"Sorry, cannot seek."]); }
-                left -= n as usize;
+                buf.clear();
+                left -= n;
             }
             pos = pos.wrapping_add(distance as u64);
         }
@@ -73,11 +74,10 @@ pub(super) fn run(fd: i32, fmt: &Format, out: &mut Output) {
     });
     let (mut left, mut col) = (fmt.limit, 0);
     while left != 0 {
-        let n = read(fd, unsafe { buf.as_mut_ptr().add(buf.len()) }, left.min(buf.capacity() - buf.len()));
-        if n < 0 { out.flush(); die(2, &[&sys::strerr(-n as i32)]); }
+        let room = left.min(buf.capacity() - buf.len());
+        let n = sys::read_more(fd, &mut buf, room).unwrap_or_else(|e| { out.flush(); die(2, &[&sys::strerr(e)]); });
         if n == 0 { break; }
-        unsafe { buf.set_len(buf.len() + n as usize); }
-        left -= n as usize;
+        left -= n;
         if fmt.plain { display.plain(out, &buf, &mut col); }
         else if fmt.include { display.include(out, &buf, &mut col); }
         else {

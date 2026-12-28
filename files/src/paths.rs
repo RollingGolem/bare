@@ -138,9 +138,9 @@ impl Questions {
         let mut c = 0;
         // Leave following lines for later prompts or the caller.
         loop {
-            match read(0, &mut c, 1) {
-                1 if c != b'\n' => { first.get_or_insert(c); }
-                n if n < 0 => { self.0 = n as i32; return false; }
+            match bare::fs::read_some(0, None, core::slice::from_mut(&mut c)) {
+                Ok(1) if c != b'\n' => { first.get_or_insert(c); }
+                Err(e) => { self.0 = -e; return false; }
                 _ => return matches!(first, Some(b'y' | b'Y')),
             }
         }

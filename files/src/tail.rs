@@ -146,12 +146,10 @@ fn last(fd: i32, n: u64, bytes: bool, on: bool, eol: u8, regular: bool) -> Resul
     let (mut held, mut total, mut lines): (Vec<u8>, u64, u64) = (Vec::with_capacity(SIZE), 0, 0);
     let mut low = 0;
     loop {
-        if held.capacity() - held.len() < SIZE { if low > held.len() / 2 { held.drain(..low); low = 0; } held.reserve(SIZE); }
+        if held.capacity() - held.len() < SIZE && low > held.len() / 2 { held.drain(..low); low = 0; }
         let old = held.len();
-        let r = read(fd, unsafe { held.as_mut_ptr().add(old) }, SIZE);
-        if r < 0 { return Err(-r as i32); }
+        let r = sys::read_more(fd, &mut held, SIZE)?;
         if r == 0 { break; }
-        unsafe { held.set_len(old + r as usize) };
         total += r as u64;
         if bytes { low = held.len().saturating_sub(n.min(usize::MAX as u64) as usize); } else {
             lines += rt::count(&held[old..], eol) as u64;

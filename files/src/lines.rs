@@ -178,9 +178,9 @@ fn through(t: &[u8], sep: u8, left: &mut usize) -> usize {
 fn line_break(t: &[u8]) -> Option<usize> {
     use core::arch::x86_64::*;
     let mut i = 0;
-    while i+16 <= t.len() {
+    while let Some(part) = t[i..].first_chunk::<16>() {
         let mask = unsafe {
-            let v = _mm_loadu_si128(t.as_ptr().add(i).cast());
+            let v = bare::simd::load16(part);
             _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(10)), _mm_cmpeq_epi8(v, _mm_set1_epi8(12))))
         };
         if mask != 0 { return Some(i + mask.trailing_zeros() as usize); }
@@ -193,14 +193,10 @@ fn line_break(t: &[u8]) -> Option<usize> {
 fn spool(fd: i32, buf: &mut Vec<u8>, size_limit: usize, regular: Option<usize>) -> Result<Option<(i32, usize)>, i32> {
     let (mut tmp, mut size) = (-1, 0);
     buf.clear();
-    buf.reserve(size_limit);
     loop {
-        let at = buf.len();
-        let r = read(fd, unsafe { buf.as_mut_ptr().add(at) }, size_limit - at);
-        if r < 0 { close(tmp); return Err(-r as i32); }
+        let r = sys::read_more(fd, buf, size_limit - buf.len()).inspect_err(|_| close(tmp))?;
         if r == 0 { return Ok((tmp >= 0).then_some((tmp, size))); }
-        size += r as usize;
-        unsafe { buf.set_len(at + r as usize) };
+        size += r;
         if tmp < 0 {
             if buf.len() < size_limit { continue; }
             if let Some(n) = regular.filter(|&n| n >= size) { return Ok(Some((fd, n))); }

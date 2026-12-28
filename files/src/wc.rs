@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options}, locale};
 use core::arch::x86_64::*;
@@ -50,11 +51,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         let small = sys::do_fstat(fd).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFREG && s.size <= 10 << 20);
         let mut names = Vec::<u8>::new();
         loop {
-            let start = names.len();
-            names.reserve(64 << 10);
-            let n = read(fd, unsafe { names.as_mut_ptr().add(start) }, 64 << 10);
-            if n < 0 { die(1, &[&prefix(list), b": read error: ", &sys::strerr(-n as i32)]); }
-            unsafe { names.set_len(start + n as usize); }
+            let n = sys::read_more(fd, &mut names, 64 << 10)
+                .unwrap_or_else(|e| die(1, &[&prefix(list), b": read error: ", &sys::strerr(e)]));
             if small && n > 0 { continue; }
             let end = if n == 0 { names.len() } else { rt::memrchr(&names, 0).map_or(0, |k| k + 1) };
             if end > 0 {
@@ -147,17 +145,21 @@ impl Wc {
         let b = &mut self.buf.0;
         let mut held = 0;
         loop {
-            let n = read(fd, unsafe { b.as_mut_ptr().add(held) }, b.capacity() - held);
-            if n < 0 { return Err(-n as i32); }
+            b.truncate(held);
+            let n = sys::read_more(fd, b, b.capacity() - held)?;
             if n == 0 && held == 0 { break; }
             c.bytes += n as u64;
-            unsafe { b.set_len(held + n as usize); }
             if !text {
-                if lines { c.lines += if rt::has(2) { unsafe { lines64(b) } } else { rt::count(b, b'\n') as u64 }; }
+                if lines {
+                    #[expect(unsafe_code, reason = "runtime-checked AVX-512 newline masks")]
+                    let count = if rt::has(2) { unsafe { lines64(b) } } else { rt::count(b, b'\n') as u64 };
+                    c.lines += count;
+                }
                 continue;
             }
             let end = if self.utf8 && n > 0 { complete(b) } else { b.len() };
             let data = &b[..end];
+            #[expect(unsafe_code, reason = "runtime-checked AVX-512 UTF-8 and whitespace masks")]
             let mut i = if rt::has(2) { unsafe { c.blocks(data, self.utf8, longest, self.posix) } } else { 0 };
             while i < end {
                 let (ch, size) = locale::decode(data, i, self.utf8);
@@ -192,17 +194,17 @@ impl Counts {
     }
     /// Mask bits refer to byte positions. A word starts where the previous bit was a space.
     #[target_feature(enable = "avx512bw,popcnt")]
-    unsafe fn blocks(&mut self, data: &[u8], utf8: bool, width: bool, posix: bool) -> usize {
+    fn blocks(&mut self, data: &[u8], utf8: bool, width: bool, posix: bool) -> usize {
         let mut i = 0;
-        while i + 64 <= data.len() {
-            let v = _mm512_loadu_si512(data.as_ptr().add(i).cast());
+        while let Some(block) = data[i..].first_chunk::<64>() {
+            let v = bare::simd::load64(block);
             let eq = |b: u8| _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(b as i8));
             let range = |a: u8, n: i8| _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8(a as i8)), _mm512_set1_epi8(n));
             let high = _mm512_movepi8_mask(v);
             let mut space = eq(32) | range(9, 5);
             let (mut n, mut mask, mut wide, mut extra) = (64, !0u64, 0u64, 0u64);
             if utf8 && high != 0 {
-                n = complete(&data[i..i+64]);
+                n = complete(block);
                 mask >>= 64 - n;
                 // Each leading byte needs the right number of continuations. Four leads
                 // restrict the following byte further (overlong, surrogate or out of range).
@@ -218,11 +220,11 @@ impl Counts {
                 let mut scan = if width { valid } else { valid & (eq(0xc2) | range(0xe1, 3)) };
                 while scan != 0 {
                     let k = scan.trailing_zeros() as usize;
-                    let p = data.as_ptr().add(i + k);
-                    let len = (*p).leading_ones();
-                    let mut ch = ((*p & (0x7f >> len)) as u32) << 6 | (*p.add(1) & 63) as u32;
-                    if len > 2 { ch = ch << 6 | (*p.add(2) & 63) as u32; }
-                    if len > 3 { ch = ch << 6 | (*p.add(3) & 63) as u32; }
+                    let p = &block[k..];
+                    let len = p[0].leading_ones();
+                    let mut ch = ((p[0] & (0x7f >> len)) as u32) << 6 | (p[1] & 63) as u32;
+                    if len > 2 { ch = ch << 6 | (p[2] & 63) as u32; }
+                    if len > 3 { ch = ch << 6 | (p[3] & 63) as u32; }
                     if unicode_space(ch, posix) { space |= ((1u64 << len) - 1) << k; }
                     if width {
                         let w = locale::width(ch);
@@ -274,12 +276,12 @@ fn complete(b: &[u8]) -> usize {
 }
 
 #[target_feature(enable = "avx512bw,popcnt")]
-unsafe fn lines64(data: &[u8]) -> u64 {
+fn lines64(data: &[u8]) -> u64 {
     let mut n = 0;
-    let mut chunks = data.chunks_exact(64);
-    for chunk in &mut chunks {
-        let bytes = _mm512_loadu_si512(chunk.as_ptr().cast());
+    let (chunks, rest) = data.as_chunks::<64>();
+    for chunk in chunks {
+        let bytes = bare::simd::load64(chunk);
         n += _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8(10)).count_ones() as u64;
     }
-    n + rt::count(chunks.remainder(), b'\n') as u64
+    n + rt::count(rest, b'\n') as u64
 }

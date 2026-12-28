@@ -137,10 +137,10 @@ fn seed(file: Option<Arg>) -> [u8; 16] {
         if fd < 0 { error(b"open failed", f, sys::errno()); }
         let mut at = 0;
         while at < bytes.len() {
-            let n = read(fd, bytes[at..].as_mut_ptr(), bytes.len() - at);
-            if n < 0 { die(2, &[&quoted(f), b": read error: ", &sys::strerr(-n as i32)]); }
+            let n = bare::fs::read_some(fd, None, &mut bytes[at..])
+                .unwrap_or_else(|e| die(2, &[&quoted(f), b": read error: ", &sys::strerr(e)]));
             if n == 0 { die(2, &[&quoted(f), b": end of file"]); }
-            at += n as usize;
+            at += n;
         }
         close(fd);
     } else if sys::getrandom(&mut bytes) != bytes.len() as isize {

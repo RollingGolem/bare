@@ -33,11 +33,7 @@ pub(super) fn run(args: Args) -> i32 {
         let (mut pos, mut col, mut blank, mut prev, mut retry) = (0, 0usize, 0usize, 0, 0usize);
         buf.clear();
         loop {
-            let old = buf.len();
-            buf.reserve(SIZE);
-            let r = read(fd, unsafe { buf.as_mut_ptr().add(old) }, SIZE);
-            if r < 0 { return Err(-r as i32); }
-            unsafe { buf.set_len(old + r as usize) };
+            let r = sys::read_more(fd, &mut buf, SIZE)?;
             let mut start = 0;
             while pos < buf.len() {
                 // Stop at the first control or non-ASCII byte, keeping the
@@ -45,7 +41,7 @@ pub(super) fn run(args: Args) -> i32 {
                 if pos+16 <= buf.len() && pos-start+16 < WINDOW && col < width {
                     use core::arch::x86_64::*;
                     let (ctrl, blanks) = unsafe {
-                        let v = _mm_loadu_si128(buf.as_ptr().add(pos).cast());
+                        let v = bare::simd::load16(buf[pos..].first_chunk().unwrap());
                         let space = _mm_set1_epi8(32);
                         (_mm_movemask_epi8(_mm_cmplt_epi8(v, space)), _mm_movemask_epi8(_mm_cmpeq_epi8(v, space)))
                     };

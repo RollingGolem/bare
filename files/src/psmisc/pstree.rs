@@ -139,8 +139,7 @@ pub(super) fn run(args: Args) -> i32 {
     draw::show(&nodes, &roots, &f, user);
     if cli::base(args[0]) == b"pstree.x11" {
         let _ = sys::write_all(2, b"Press return to close\n");
-        let mut byte = 0;
-        crate::read(0, &mut byte, 1);
+        let _ = bare::fs::read_some(0, None, &mut [0]);
     }
     0
 }

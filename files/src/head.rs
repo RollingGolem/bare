@@ -86,10 +86,7 @@ fn all_but(fd: i32, n: u64, bytes: bool, eol: u8) -> Result<(), i32> {
     let (mut held, mut lines): (Vec<u8>, u64) = (Vec::with_capacity(SIZE), 0);
     loop {
         let old = held.len();
-        held.reserve(SIZE);
-        let r = read(fd, unsafe { held.as_mut_ptr().add(old) }, SIZE);
-        if r < 0 { return Err(-r as i32); }
-        unsafe { held.set_len(old + r as usize) };
+        let r = sys::read_more(fd, &mut held, SIZE)?;
         // A last line without an end counts too.
         if r == 0 { if !bytes && held.last().map_or(false, |c| *c != eol) { held.push(eol); } else { return Ok(()); } }
         let mut give = 0;

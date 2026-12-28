@@ -275,10 +275,7 @@ impl Sort {
             loop {
                 let mut i = data.len();
                 let room = chunk.max((i - start).min(ROOM));
-                data.reserve(room);
-                let n = read(fd, unsafe { data.as_mut_ptr().add(i) }, room);
-                if n < 0 { error(b"read failed", file, -n as i32); }
-                unsafe { data.set_len(i + n as usize) };
+                let n = sys::read_more(fd, &mut data, room).unwrap_or_else(|e| error(b"read failed", file, e));
                 if n == 0 && start < i { data.push(self.eol); }
                 let mut base = 0;
                 while let Some(k) = rt::memchr(&data[i..], self.eol) {

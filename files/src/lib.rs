@@ -129,8 +129,6 @@ fn close(fd: i32) { if fd > 0 { sys::close(fd); } }
 fn named(f: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(f, Style::ShellEscapeAlways, &mut o); o }
 /// The same before a colon: only quoted if it needs to be.
 fn prefix(f: &[u8]) -> Vec<u8> { let mut o = vec![]; quote(f, if f.contains(&b':') { Style::ShellEscapeAlways } else { Style::ShellEscape }, &mut o); o }
-/// read, again if interrupted; negative is an error.
-fn read(fd: i32, b: *mut u8, n: usize) -> isize { loop { let r = unsafe { rt::call(0, fd as usize, b as usize, n, 0, 0, 0) }; if r != -4 { return r; } } }
 /// NUM with an optional multiplier: b, kB, K, KiB, MB, M and so on. What is too big counts as the most there is.
 fn number(s: &[u8]) -> Option<u64> {
     let k = s.iter().take_while(|c| c.is_ascii_digit()).count();
@@ -150,9 +148,9 @@ struct Buf(Vec<u8>);
 impl Buf {
     fn new(n: usize) -> Buf { Buf(Vec::with_capacity(n)) }
     fn fill(&mut self, fd: i32, n: usize) -> Result<&[u8], i32> {
-        let r = read(fd, self.0.as_mut_ptr(), n.min(self.0.capacity()));
-        if r < 0 { return Err(-r as i32); }
-        unsafe { self.0.set_len(r as usize) };
+        self.0.clear();
+        let limit = n.min(self.0.capacity());
+        sys::read_more(fd, &mut self.0, limit)?;
         Ok(&self.0)
     }
 }

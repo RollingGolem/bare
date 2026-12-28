@@ -138,9 +138,8 @@ impl Format {
         let mut buf = Vec::<u8>::with_capacity(32 << 10);
         let mut at = 0;
         loop {
-            let n = read(fd, unsafe { buf.as_mut_ptr().add(buf.len()) }, buf.capacity() - buf.len());
-            if n <= 0 { break; }
-            unsafe { buf.set_len(buf.len() + n as usize); }
+            let room = buf.capacity() - buf.len();
+            if sys::read_more(fd, &mut buf, room).unwrap_or(0) == 0 { break; }
             let used = if self.unicode != b'd' { run.utf8(&mut buf, at) }
                 else if matches!(self.encoding, b's' | b'S') { run.ascii(&buf, at); buf.len() }
                 else { run.wide(&mut buf, at) };
@@ -336,7 +335,7 @@ fn mask(b: &[u8; 64], space: bool, high: bool) -> u64 {
     let mut bits = 0;
     for (i, part) in b.as_chunks::<16>().0.iter().enumerate() {
         unsafe {
-            let c = _mm_loadu_si128(part.as_ptr().cast());
+            let c = bare::simd::load16(part);
             let mut printable = _mm_cmpgt_epi8(c, _mm_set1_epi8(31));
             if high { printable = _mm_or_si128(printable, c); }
             let ws = _mm_sub_epi8(c, _mm_set1_epi8(9));

@@ -131,9 +131,8 @@ fn pidfile(file: Arg) -> u32 {
     let mut b = [0; 255];
     let mut end = 0;
     while end < b.len() {
-        let n = crate::read(fd, b[end..].as_mut_ptr(), b.len() - end);
-        if n <= 0 { break; }
-        end += n as usize;
+        let Ok(n @ 1..) = bare::fs::read_some(fd, None, &mut b[end..]) else { break };
+        end += n;
         if b[..end].contains(&b'\n') { break; }
     }
     if file != b"-" { sys::close(fd); }

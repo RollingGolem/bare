@@ -93,13 +93,9 @@ pub(super) fn run(args: &[&'static [u8]]) -> i32 {
 
 /// Fill even on short pipe reads. An unfinished digit group can precede the new input.
 fn fill(fd: i32, v: &mut Vec<u8>, size: usize) -> Result<bool, i32> {
-    v.reserve(size);
     let end = v.len() + size;
     while v.len() != end {
-        let n = read(fd, unsafe { v.as_mut_ptr().add(v.len()) }, end - v.len());
-        if n == 0 { return Ok(true); }
-        if n < 0 { return Err(-n as i32); }
-        unsafe { v.set_len(v.len() + n as usize); }
+        if sys::read_more(fd, v, end - v.len())? == 0 { return Ok(true); }
     }
     Ok(false)
 }

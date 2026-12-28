@@ -218,7 +218,7 @@ impl Run {
         line.extend(b"? ");
         let _ = sys::write_all(2, &line);
         let (mut byte, mut first) = (0, None);
-        while crate::read(0, &mut byte, 1) == 1 && byte != b'\n' { first.get_or_insert(byte); }
+        while bare::fs::read_some(0, None, core::slice::from_mut(&mut byte)) == Ok(1) && byte != b'\n' { first.get_or_insert(byte); }
         matches!(first, Some(b'y' | b'Y'))
     }
 

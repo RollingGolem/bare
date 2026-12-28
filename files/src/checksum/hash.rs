@@ -42,9 +42,8 @@ impl Input {
         let (mut len, mut keep) = (0u64, 0usize);
         let buf = &mut self.buf;
         loop {
-            let n = read(fd, unsafe { buf.as_mut_ptr().add(keep) }, SIZE);
-            if n < 0 { return Err(-n as i32); }
-            unsafe { buf.set_len(keep + n as usize); }
+            buf.truncate(keep);
+            let n = sys::read_more(fd, buf, SIZE)?;
             len += n as u64;
             let end = n == 0;
             let full = if end {

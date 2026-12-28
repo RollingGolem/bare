@@ -23,7 +23,7 @@ pub(super) fn run<F: FnOnce() -> i32>(mounts: &[fs::Mount], prepare: impl FnOnce
     // subsequent lookup, but never time out a writer waiting on its consumer.
     let token = Fd(unsafe { rt::call(290, 1, 0x80800, 0, 0, 0, 0) } as i32); // eventfd2, nonblocking
     if token.0 < 3 { return None; }
-    let claim = || crate::read(token.0, [0; 8].as_mut_ptr(), 8) == 8;
+    let claim = || bare::fs::read_some(token.0, None, &mut [0; 8]) == Ok(8);
     let parent = sys::getpid();
     let mut fd = -1i32;
     // CLONE_PIDFD, no exit signal so SIG_IGN for SIGCHLD can't discard the status.
