@@ -1,0 +1,8 @@
+objdump -fhw /usr/bin/true /usr/bin/objdump
+objdump -pTR /usr/bin/true
+objdump -sF -j .text --start-address=0x3501 --stop-address=0x354b /usr/bin/true
+objdump -WN -d -M intel --no-show-raw-insn -j .init /usr/bin/objdump
+objdump -h -j .missing -j .absent missing empty dir dir/pipe /usr/bin/true
+!printf 'int data=7, bss; extern int use(int); int sum(int x){return use(x+data)+bss;}' | cc -O2 -fPIC -c -x c - -o a.o && objdump -x a.o && objdump -drw -Mintel a.o
+!printf 'double dot(double *p, double *q, int n){double x=0; while(n-->0)x+=*p++ * *q++; return x;}' | cc -O3 -march=x86-64-v3 -c -x c - -o a.o && objdump --disassemble=dot --no-show-raw-insn a.o
+!printf '.text\n.globl twice\ntwice: leal (%%rdi,%%rdi), %%eax\n ret\n.zero 12\n call other\n' | as -o a.o && objdump -drF a.o && objdump -d --start-address=1 --stop-address=4 a.o
