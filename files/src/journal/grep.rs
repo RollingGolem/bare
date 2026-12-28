@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Grep {
     fold: bool, explicit_possessive: bool,
     engine: Engine,
-    nodes: Vec<Node>, cuts: Vec<Cut>,
+    nodes: Vec<Node>,
 }
 
 enum Engine {
@@ -22,54 +22,53 @@ fn advance(prefix: &[(u8, u16)], mut n: usize, b: u8) -> usize {
     }
 }
 
-const MISS: u16 = u16::MAX;
-const EXHAUSTED: u16 = MISS - 1;
+// A possessive body commits even when its continuation fails. Carry
+// that failure as a success until we leave the corresponding repeat.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome { Miss, Found, Cut(u16) }
+use Outcome::*;
+
 // Reserve the initial match frames from PCRE2's 10 million visit limit.
 const WORK: u32 = 10_000_000 - 2;
 
-// Empty paths try the continuation before the first consuming success.
-// Count failed alternatives without actually backtracking through them.
+// Empty paths try the continuation first. Track work up to the first
+// empty match as well as the cost of trying every empty path.
 #[derive(Clone, Copy)]
-struct Hit { empty: u32, end: u16, work: u32 }
-const NO: Hit = Hit { empty: 0, end: MISS, work: 0 };
-const EMPTY: Hit = Hit { empty: 1, end: MISS, work: 0 };
+struct Hit { empty: u32, outcome: Outcome, prior: u32, work: u32 }
+const NO: Hit = Hit { empty: 0, outcome: Miss, prior: 0, work: 0 };
+const EMPTY: Hit = Hit { empty: 1, ..NO };
 impl Hit {
-    fn end(end: u16) -> Hit { Hit { end, ..NO } }
+    fn first_work(self) -> u32 { if self.empty == 0 { self.work } else { self.prior } }
     #[inline(always)]
     fn or(self, b: Hit) -> Hit {
-        if self.end != MISS { return self; }
-        if self.empty == 0 && self.work > WORK { return Hit::end(EXHAUSTED); }
-        Hit { empty: self.empty.saturating_add(b.empty), end: b.end, work: self.work.saturating_add(b.work) }
+        if self.outcome != Miss { return self; }
+        Hit { empty: self.empty.saturating_add(b.empty), outcome: b.outcome,
+            prior: if self.empty == 0 { self.work.saturating_add(b.prior) } else { self.prior },
+            work: self.work.saturating_add(b.work) }
     }
     #[inline(always)]
     fn then(self, b: Hit) -> Hit {
         if self.empty == 0 { return self; }
-        if b.end != MISS { return b; }
-        Hit { empty: self.empty.saturating_mul(b.empty), end: self.end,
-            work: self.work.saturating_add(b.work.saturating_mul(self.empty)) }
+        if b.outcome != Miss { return b.visit(self.prior); }
+        Hit { empty: self.empty.saturating_mul(b.empty), outcome: self.outcome,
+            prior: self.prior.saturating_add(b.prior), work: self.work.saturating_add(b.work.saturating_mul(self.empty)) }
     }
     fn visit(mut self, n: u32) -> Hit {
+        self.prior = self.prior.saturating_add(n);
         self.work = self.work.saturating_add(n);
         self
     }
     fn optional(self, lazy: bool) -> Hit { if lazy { EMPTY.or(self) } else { self.or(EMPTY) } }
 }
 
-// A possessive repeat commits to one endpoint or one failure cost.
-// Keep a ring of results as wide as the longest match of the body.
-struct Cut { mask: usize, saved: Vec<u32> }
-impl Cut {
-    fn get(&self, i: u16) -> Hit {
-        let n = self.saved[i as usize & self.mask];
-        Hit { empty: 0, end: n.min(MISS as u32) as u16, work: n.saturating_sub(MISS as u32) }
-    }
-    fn set(&mut self, i: usize, h: Hit) {
-        self.saved[i & self.mask] = if h.end == MISS { (MISS as u32).saturating_add(h.work) } else { h.end as u32 };
-    }
-}
+// Optional bytes skip ahead. A nullable group records whether its last
+// branch allows automatic possessification. A required byte stops the scan.
+#[derive(Clone, Copy, PartialEq)]
+enum Prefix { Skip, Group(bool), Stop }
+use Prefix::*;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Greedy, Lazy, Possessive(usize) }
+enum Mode { Greedy, Lazy, Possessive }
 use Mode::*;
 
 #[derive(Clone, Copy)]
@@ -81,7 +80,7 @@ enum Op {
 use Op::*;
 struct Node {
     op: Op, hit: Hit, next: Hit,
-    min: u16, max: u16, anchored: bool, groups: u8,
+    min: u16, consumes: bool, anchored: bool, groups: u8,
     // PCRE2 uses distinct checks for a fixed first byte, a set of
     // possible starts and a mandatory byte later in the pattern.
     starts: u128, first: Option<u8>, required: Option<u8>, after_first: bool,
@@ -185,7 +184,7 @@ impl Automaton {
     }
 
     fn scan(&self, s: &[u8]) -> Option<bool> {
-        let mut left = self.budget.saturating_sub(usize::BITS - (s.len()+1).leading_zeros());
+        let mut left = self.budget.checked_sub(usize::BITS - (s.len()+1).leading_zeros())?;
         let mut active = 0;
         let end = self.mask[257];
         let before_lf = s.ends_with(b"\n");
@@ -208,9 +207,10 @@ impl Grep {
         let mut body = p.strip_prefix(b"(?i)").unwrap_or(p);
         let fold = body.len() != p.len() || !case.unwrap_or_else(|| p.iter().any(u8::is_ascii_uppercase));
         let mut re = Self { fold, explicit_possessive: false, engine: Engine::Ordered,
-            nodes: Vec::with_capacity(2*body.len()+1), cuts: vec![] };
-        re.expr(&mut body, 0)?;
+            nodes: Vec::with_capacity(2*body.len()+1) };
+        let root = re.expr(&mut body, 0)?;
         if !body.is_empty() { return None; }
+        if re.node(root).has_repeat { re.auto_possess(root, 0); }
         if !re.explicit_possessive {
             if let Some(engine) = re.literal() { re.engine = engine; }
             else if let Some(bits) = Automaton::compile(&re) { re.engine = Engine::Bits(bits); }
@@ -238,7 +238,7 @@ impl Grep {
     }
 
     fn push(&mut self, op: Op) -> usize {
-        let mut n = Node { op, hit: NO, next: NO, min: 0, max: 0, anchored: false, groups: 0,
+        let mut n = Node { op, hit: NO, next: NO, min: 0, consumes: false, anchored: false, groups: 0,
             starts: 0, first: None, required: None, after_first: false, has_repeat: false, after_repeat: false };
         match op {
             Start => n.anchored = true,
@@ -246,19 +246,19 @@ impl Grep {
             Empty => (),
             Byte(b) => {
                 n.min = 1;
-                n.max = 1;
+                n.consumes = true;
                 n.starts = 1 << b;
                 n.first = Some(b);
                 n.required = Some(b);
             }
-            Dot => { n.min = 1; n.max = 1; n.starts = u128::MAX; }
+            Dot => { n.min = 1; n.consumes = true; n.starts = u128::MAX; }
             Cat(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
                 n.min = a.min + b.min;
-                n.max = a.max.saturating_add(b.max);
+                n.consumes = a.consumes || b.consumes;
                 n.anchored = a.anchored;
                 n.starts = a.starts | if a.min == 0 { b.starts } else { 0 };
-                n.first = if a.max == 0 { b.first } else { a.first };
+                n.first = if a.consumes { a.first } else { b.first };
                 n.required = b.required.or(a.required);
                 n.after_first = if b.required.is_some() { a.min > 0 || b.after_first } else { a.after_first };
                 n.has_repeat = a.has_repeat || b.has_repeat;
@@ -267,7 +267,7 @@ impl Grep {
             Alt(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
                 n.min = a.min.min(b.min);
-                n.max = a.max.max(b.max);
+                n.consumes = a.consumes || b.consumes;
                 n.anchored = a.anchored && b.anchored;
                 n.starts = a.starts | b.starts;
                 if a.first == b.first { n.first = a.first; }
@@ -278,7 +278,7 @@ impl Grep {
             }
             Repeat(a, q, ..) => {
                 let a = self.node(a);
-                n.max = if q == b'?' || a.max == 0 { a.max } else { u16::MAX };
+                n.consumes = a.consumes;
                 n.starts = a.starts;
                 n.has_repeat = true;
                 if q == b'+' {
@@ -295,58 +295,65 @@ impl Grep {
         self.nodes.len()-1
     }
 
-    // PCRE2 can commit a greedy byte before (group)?+ even when the
-    // group is skipped. Return its possible first bytes and whether the
-    // optimizer can stop looking for a required character here.
-    fn prefix_bytes(&self, j: usize) -> (u128, bool) {
+    // PCRE2 can commit a preceding greedy byte before (group)?+ even
+    // when the group is skipped. Track the candidates through nesting.
+    fn prefix_bytes(&self, j: usize) -> (u128, Prefix) {
         let lf = 1 << b'\n';
-        match self.node(j).op {
-            Empty => (0, false),
-            Byte(b) => (1 << b, true),
-            Dot => (!lf, true),
-            End => (lf, true),
+        let n = self.node(j);
+        let (bytes, state) = match n.op {
+            Empty => (0, Skip),
+            Byte(b) => (1 << b, Stop),
+            Dot => (!lf, Stop),
+            End => (lf, Stop),
             Alt(a, b) => {
+                let x = self.prefix_bytes(a);
                 let y = self.prefix_bytes(b);
-                (self.prefix_bytes(a).0 | y.0, y.1)
+                let check = if x.1 == Group(false) { x.1 }
+                    else if x.1 != Stop && y.1 == Stop { Group(true) }
+                    else { y.1 };
+                (x.0 | y.0, check)
             }
             Cat(a, b) => {
                 let x = self.prefix_bytes(a);
-                if x.1 && (self.node(a).min > 0 || matches!(self.node(a).op, Repeat(_, _, _, Possessive(_))|End)) { return x; }
+                if x.1 == Stop { return x; }
                 let y = self.prefix_bytes(b);
-                (x.0 | y.0, y.1)
+                (x.0 | y.0, if y.1 == Skip { x.1 } else { y.1 })
             }
-            Repeat(a, q, false, _) => (self.prefix_bytes(a).0, q == b'+'),
-            Repeat(a, b'?', true, Possessive(_)) => {
+            Repeat(a, q, false, _) => (self.prefix_bytes(a).0, if q == b'+' { Stop } else { Skip }),
+            Repeat(a, b'?', true, Possessive) => {
                 let x = self.prefix_bytes(a);
-                if x.1 { x } else { (u128::MAX, true) }
+                (if matches!(x.1, Stop|Group(true)) { x.0 } else { u128::MAX }, Stop)
             }
-            Repeat(a, q, true, Greedy|Lazy) if q == b'?' || self.node(a).min > 0 => self.prefix_bytes(a),
-            _ => (u128::MAX, true),
-        }
+            Repeat(a, q, true, Greedy|Lazy) if q == b'?' || self.node(a).min > 0 => {
+                let x = self.prefix_bytes(a);
+                if q == b'+' { x } else { (x.0, Group(matches!(x.1, Stop|Group(true)))) }
+            }
+            _ => (u128::MAX, Stop),
+        };
+        (bytes, if n.groups > 0 && state == Skip { Group(false) } else { state })
     }
 
     fn auto_possess(&mut self, j: usize, blocked: u128) {
         match self.node(j).op {
             Alt(a, b) => { self.auto_possess(a, blocked); self.auto_possess(b, blocked); }
             Cat(a, b) => {
-                if self.node(b).min == 0 { self.auto_possess(a, blocked | self.prefix_bytes(b).0); }
+                let (bytes, state) = self.prefix_bytes(b);
+                self.auto_possess(a, if state == Stop { bytes } else { bytes | blocked });
                 self.auto_possess(b, blocked);
+            }
+            Repeat(a, q, true, mode) => {
+                let following = if mode == Possessive { 0 } else if q == b'?' { blocked } else { u128::MAX };
+                self.auto_possess(a, following);
             }
             Repeat(a, q, false, Greedy) => {
                 if let Byte(c) = self.node(a).op {
                     if blocked >> c & 1 == 0 {
-                        self.nodes[j].op = Repeat(a, q, false, self.commit(a));
+                        self.nodes[j].op = Repeat(a, q, false, Possessive);
                     }
                 }
             }
             _ => (),
         }
-    }
-
-    fn commit(&mut self, a: usize) -> Mode {
-        let mask = (self.node(a).max as usize).next_power_of_two()-1;
-        self.cuts.push(Cut { mask, saved: vec![] });
-        Possessive(self.cuts.len()-1)
     }
 
     fn expr(&mut self, p: &mut &[u8], depth: usize) -> Option<usize> {
@@ -381,15 +388,12 @@ impl Grep {
                     let mode = if let Some(rest) = tail.strip_prefix(b"+") {
                         *p = rest;
                         self.explicit_possessive = true;
-                        if c == b'(' && *q == b'?' {
-                            if let (Some(prev), (blocked, true)) = (seq, self.prefix_bytes(x)) { self.auto_possess(prev, blocked); }
-                        }
-                        self.commit(x)
+                        Possessive
                     } else {
                         *p = tail.strip_prefix(b"?").unwrap_or(tail);
                         // Giving back a non-newline byte can never satisfy $.
                         if c != b'(' && p.starts_with(b"$") && !matches!(self.node(x).op, Byte(b'\n')) {
-                            self.commit(x)
+                            Possessive
                         } else if p.len() != tail.len() { Lazy } else { Greedy }
                     };
                     x = self.push(Repeat(x, *q, c == b'(', mode));
@@ -413,8 +417,9 @@ impl Grep {
     // Try the first greedy path within a linear budget. A definite miss
     // is Some(None). If backtracking could help, leave it to search().
     fn first_path(&self, j: usize, s: &[u8], i: usize, left: &mut usize) -> Option<Option<usize>> {
-        *left = left.checked_sub(1)?;
-        Some(match self.node(j).op {
+        let node = self.node(j);
+        *left = left.checked_sub(1 + node.groups as usize)?;
+        Some(match node.op {
             Empty => Some(i),
             Start => (i == 0).then_some(i),
             End => Self::at_end(s, i).then_some(i),
@@ -429,7 +434,7 @@ impl Grep {
                 if end.is_none() && matches!(self.node(a).op, Alt(..)|Cat(..)|Repeat(_, _, _, Greedy|Lazy)) { return None; }
                 end
             }
-            Repeat(a, q, _, Greedy|Possessive(_)) => {
+            Repeat(a, q, _, Greedy|Possessive) => {
                 let mut at = i;
                 loop {
                     match self.first_path(a, s, at, left)? {
@@ -458,7 +463,6 @@ impl Grep {
 
     #[inline(never)]
     pub fn matches(&mut self, s: &[u8]) -> Option<bool> {
-        // Leave room for both sentinels above the last message offset.
         if s.len() + b"MESSAGE=".len() > 64 << 10 { return None; }
         let root = self.nodes.last()?;
         let Some(max_start) = s.len().checked_sub(root.min as usize) else { return Some(false); };
@@ -506,10 +510,8 @@ impl Grep {
         let n = self.node(root);
         let starts = if n.min == 0 { u128::MAX } else { n.first.map_or(n.starts, |b| 1 << b) };
         let v = &mut self.nodes;
-        for cut in &mut self.cuts { cut.saved.resize(s.len().min(cut.mask)+1, 0); }
         let mut result = Some(false);
         for i in (0..=s.len()).rev() {
-            let pos = i as u16;
             let c = s.get(i).copied().unwrap_or(0);
             let c = if self.fold { c.to_ascii_lowercase() } else { c };
             for j in 0..v.len() {
@@ -520,22 +522,23 @@ impl Grep {
                     End if Self::at_end(s, i) => EMPTY,
                     Dot if i < s.len() && c != b'\n' => v[j].next,
                     Byte(b) if i < s.len() && b == c => v[j].next,
-                    Alt(a, b) => hit(a).or(hit(b)).visit(1),
+                    Alt(a, b) => hit(a).or(hit(b).visit(1)),
                     Cat(a, b) => hit(a).then(hit(b)),
-                    Repeat(a, q, _, Possessive(k)) => {
+                    Repeat(a, q, group, Possessive) => {
+                        // PCRE2 charges two extra visits for (group)?+.
                         let x = hit(a);
-                        if x.empty == 0 && (x.end == EXHAUSTED || x.end == MISS && x.work > WORK) { Hit::end(EXHAUSTED) }
-                        else if x.empty != 0 || x.end == MISS && q != b'+' { Hit { work: x.work, ..EMPTY } }
-                        else if x.end == MISS { x }
-                        else { self.cuts[k].get(x.end).visit(x.work) }
-                    }
-                    Repeat(a, b'+', group, _) => {
+                        if x.empty != 0 || x.outcome == Miss && q != b'+' { EMPTY.visit(x.first_work()) }
+                        else if x.outcome == Cut(j as u16) { Hit { outcome: Miss, ..x } }
+                        else { x }
+                    }.visit(if group && q == b'?' { 2 } else { 0 }),
+                    Repeat(a, b'+', group, mode) => {
                         let mut h = hit(a);
-                        // The first byte of + is mandatory, so it adds no choice.
-                        if !group { h.work = h.work.saturating_sub(1); }
+                        // Stopping after the mandatory byte of + is free.
+                        // Only discount it if no longer match succeeded.
+                        if !group && mode == Greedy && v[j].hit.outcome == Miss { h.work = h.work.saturating_sub(1); }
                         h
                     }
-                    Repeat(a, _, group, mode) => hit(a).optional(mode == Lazy).visit(group as u32),
+                    Repeat(a, _, group, mode) => hit(a).optional(mode == Lazy).visit((group || mode == Lazy) as u32),
                     _ => NO,
                 };
                 // A capture costs a visit even when its body is empty.
@@ -543,27 +546,27 @@ impl Grep {
             }
             let hit = v[root].hit;
             // Let PCRE2 decide when its match limit can affect the result.
-            if hit.empty != 0 || hit.end < EXHAUSTED { result = Some(true); }
-            else if i <= last && (hit.work > WORK || hit.end == EXHAUSTED) &&
+            if i <= last && hit.first_work() > WORK &&
                 (starts == u128::MAX || c.is_ascii() && starts >> c & 1 != 0) { result = None; }
-            v[root].next = Hit::end(pos);
+            else if hit.empty != 0 || hit.outcome == Found { result = Some(true); }
+            v[root].next = Hit { outcome: Found, ..NO };
             for j in (0..v.len()).rev() {
                 let next = v[j].next;
                 match v[j].op {
                     Alt(a, b) => { child(v, a).next = next; child(v, b).next = next; }
                     Cat(a, b) => { child(v, a).next = child(v, b).hit.then(next); child(v, b).next = next; }
-                    // Commit to the first match of the body. Later positions
-                    // already know where repeating it will stop.
-                    Repeat(a, q, _, Possessive(k)) => {
-                        let hit = v[j].hit;
+                    Repeat(a, q, _, Possessive) => {
                         let body = child(v, a);
-                        body.next = Hit::end(pos);
-                        let stop = hit.end != EXHAUSTED && (body.hit.end == MISS || hit.empty != 0);
-                        self.cuts[k].set(i, if q == b'?' { next } else if stop { next.visit(hit.work) } else { hit });
+                        let h = body.hit;
+                        body.next = if q == b'?' { next }
+                            else if h.outcome == Miss || h.empty != 0 { next.visit(h.first_work()) }
+                            else { h };
+                        if body.next.outcome == Miss { body.next.outcome = Cut(j as u16); }
                     }
                     Repeat(a, q, group, mode) => {
                         let body = child(v, a);
                         body.next = if q == b'?' { next.visit((!group) as u32) }
+                            else if !group && mode == Greedy { body.hit.or(next.visit(1)) }
                             else { body.hit.optional(mode == Lazy).then(next).visit(1) };
                     }
                     _ => (),
