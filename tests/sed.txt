@@ -117,12 +117,13 @@ sed 'r nonl' t
 sed '$r nonl' nonl
 sed 'R nonl' t
 sed '1R t' t
+sed -n 'R /dev/stdin' < t
 sed 's/[/]/x/' t
 sed 's/[\n]/x/;N;s/[\n]/-/' t
 sed 's/[]]/x/;s/[^]o]/y/' t
 sed 'e echo hi' t
 sed '1s/.*/echo hey/e' t
-sed '1e' nonl
+printf 'echo ok\nend' | sed '1e'
 sed F t
 sed z t
 sed '1v 9.0' t
@@ -133,10 +134,8 @@ sed '2{p;p' -e '}' t
 sed '1d;}' t
 sed 's/a/b/ ; p # c' t
 sed '#n' t
-sed '#n
-1p' t
-sed '#no
-1p' t
+sed $'#n\n1p' t
+sed $'#no\n1p' t
 sed '5!s/o/0/' t
 sed '1,3{/two/!d}' t
 sed 's/o/x/gp' t
@@ -194,19 +193,26 @@ sed 's/a/x/;t;s/b/y/' num nonl | cksum
 sed 's/o/0/;T;s/n/N/' t
 sed '/two/a after' t
 sed '/two/i before' t
-sed '/two/c\
-changed\
-twice' t
-sed '/t/{a X
-i Y
-}' t
+sed -e '/two/c\' -e 'changed\' -e 'twice' t
+sed -e '/t/{a X' -e 'i Y' -e '}' t
 sed 'a\' -e 'x' t
 sed '1!{$!d}' t
 sed --posix 's/a/b/' t
+sed --posix --debug 's/\w/X/g' nonl
+sed --posix --debug 's/a/b/I' t
+printf 's/o/0\nx/\n' | sed -f - t
 sed --sandbox 'w x' t
 sed --zz t
 sed -n
-sed --version | wc -l
+sed --help
+sed --version | head -1 | grep -o '4\.10$'
+sed --copy 's/o/O/' t
+sed -i 's/o/O/'
+sed --debug -En '/o/{s/(.)(o)/\2\1/gp;t ok;d;:ok};2q' t
+sed --debug '1h;2,3{G;x};$l' nonl
+sed --debug -z 'N;P;D' zero
+sed --debug 's/a/a/;s//[\1]/' nonl
+sed --debug '/a/p;s//\1/' nonl
 sed -f nofile t
 sed -f t t
 printf 's/o/0/\n# c\n2d\n' | sed -f - t
@@ -238,6 +244,18 @@ sed > /dev/full p t
 !sed -i 's/o/0/' t nonl nofile empty
 !sed -i.bak 's/o/0/' t
 !sed -ibak_* 's/o/0/' t
+!sed -ci.bak 's/a/A/' dir/good; stat -c '%a %h' dir/a.c dir/good.bak
+!sed --copy --in-place='dir/sub/*' 's/o/0/' t
+!sed --debug -i.bak 's/a/A/' dir/a.c; stat -c '%a %h' dir/a.c dir/hard
+!sed --debug --follow-symlinks -ci.bak 'F;s/a/A/' dir/good
+!sed --follow-symlinks -i p dir/bad t
+!sed -i'missing/*' d t
+!sed -ci'missing/*' d t
+!sed -i.bak 's/x/y/;w /dev/full' long
+!sed --debug -ci.bak 's/o/O/' t > /dev/full
+!sed -i 'r dir' t
+!sed -ci 'R dir' t
+!sed -i -e 's/one/changed/' -e '/^a$/R t' t nonl
 !sed -i 1d dir
 !sed -i '1i top' t nonl
 !sed -i '$a end' nonl
@@ -250,14 +268,13 @@ sed > /dev/full p t
 !sed -i s/x/y/ dir/run.sh; stat -c %a dir/run.sh
 !sed -s 'w out' t nonl; cat out
 !sed -n 's/o/0/w out' t; cat out
-!sed -n '/o/w a
-/e/w b' t; cat a b
+!sed -n -e '/o/w a' -e '/e/w b' t; cat a b
 !sed 'W out' t; cat out
 !sed -i 's/$/\r/' t
 !sed -i 's/x/x/w /dev/stdout' t
 !sed -E -i 's/(o)/[\1]/g' t dir/a.c
 !sed -i '/two/d;/four/d' t
-!sed -i e t
+!printf 'echo hello\nprintf bye\n' > t; sed -i e t
 !sed --in-place=.o 1d t
 !sed -zi 's/\n/ /g' t
 printf '۶\\n5\\n²\\n' | sed -n '/[0-9]/p;/[1-3]/p'
