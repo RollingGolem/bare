@@ -75,6 +75,8 @@ ls -la text
 lscpu -p
 lscpu -J -C
 lslocks -p 2147483647 --noheadings -o TYPE,MODE,PATH
+lsof -t -p 2147483647
+lsof -ap 1 -d cwd -Fpf
 md5sum big
 mkdir work/dir
 mkfifo work/f

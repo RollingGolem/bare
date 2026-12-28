@@ -33,6 +33,11 @@ pub fn open(dir: i32, path: &[u8], flags: i32, mode: u32) -> Io<Fd> {
     let p = sys::cstr(path);
     check(unsafe { rt::call(257, dir as usize, p.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, mode as usize, 0, 0) }).map(|n| Fd(n as i32))
 }
+/// A complete getdents64 list for sys::entries.
+pub fn entries(path: &[u8], follow: bool) -> Io<Vec<u8>> {
+    let dir = open(CWD, path, DIRECTORY | if follow { 0 } else { 0o400000 }, 0)?;
+    sys::list(dir.0).map_err(|(_, e)| e)
+}
 fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
     let how = [flags | sys::O_CLOEXEC as u64, mode as u64, resolve];
     let p = sys::cstr(path);

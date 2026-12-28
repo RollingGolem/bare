@@ -74,6 +74,7 @@ static TOOLS: &[Tool] = &[
     ("ls", "coreutils", files::ls::main),
     ("lscpu", "util-linux", files::lscpu::main),
     ("lslocks", "util-linux", files::mounts::main),
+    ("lsof", "lsof", files::lsof::main),
     ("md5sum", "coreutils", files::checksum::main),
     ("mkdir", "coreutils", files::paths::main),
     ("mkfifo", "coreutils", files::paths::main),

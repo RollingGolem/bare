@@ -35,10 +35,8 @@ fn open(path: &[u8], flags: i32) -> Option<i32> {
 fn close(fd: i32) { unsafe { sys::close(fd); } }
 
 fn pids(dir: &[u8]) -> Option<Vec<u32>> {
-    let fd = open(dir, 0o200000)?;
-    let list = sys::list(fd);
-    close(fd);
-    Some(sys::entries(&list.ok()?).filter_map(|(_, _, s)| {
+    let list = crate::directory(dir)?;
+    Some(sys::entries(&list).filter_map(|(_, _, s)| {
         if !s[0].is_ascii_digit() { return None; }
         Some(number(&s[..s.len() - 1])? as u32)
     }).collect())

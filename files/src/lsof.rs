@@ -61,13 +61,7 @@ fn run(args: &[Arg]) -> Option<i32> {
     Some((!opts.quiet && (!paths.errors.is_empty() || missed)) as i32)
 }
 
-fn directory(name: &[u8]) -> Result<Vec<u8>, i32> {
-    let fd = unsafe { sys::open(sys::cstr(name).as_ptr(), sys::O_CLOEXEC | 0o600000, 0) }; // O_DIRECTORY | O_NOFOLLOW
-    if fd < 0 { return Err(sys::errno()); }
-    let data = sys::list(fd);
-    unsafe { sys::close(fd); }
-    data.map_err(|(_, e)| e)
-}
+fn directory(name: &[u8]) -> Result<Vec<u8>, i32> { bare::fs::entries(name, false) }
 
 fn metadata(name: &[u8], follow: bool) -> Result<fs::File, i32> {
     // AT_NO_AUTOMOUNT | AT_STATX_DONT_SYNC

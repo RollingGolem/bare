@@ -21,6 +21,7 @@ pub mod join;
 pub mod lines;
 pub mod ls;
 pub mod lscpu;
+pub mod lsof;
 pub mod mode;
 pub mod mounts;
 pub mod names;
@@ -53,13 +54,7 @@ use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 
 use cli::quote as quoted;
 
-fn directory(path: &[u8]) -> Option<Vec<u8>> {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC | 0o200000, 0) };
-    if fd < 0 { return None; }
-    let entries = sys::list(fd);
-    unsafe { sys::close(fd); }
-    entries.ok()
-}
+fn directory(path: &[u8]) -> Option<Vec<u8>> { bare::fs::entries(path, true).ok() }
 
 fn category(k: &[u8]) -> &'static [u8] {
     [b"LC_ALL".as_slice(), k, b"LANG"].iter().find_map(|n| rt::getenv(n).filter(|s| !s.is_empty())).unwrap_or(b"C")
