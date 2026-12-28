@@ -121,6 +121,19 @@ const fn distance(s: usize) -> u32 {
 unsafe fn again(o: *mut u8, n: usize, d: usize, len: usize) {
     let (mut to, mut p, end) = (o.add(n), o.add(n - d), o.add(n + len));
     if d >= 16 {
+        // Load one period up front. Reloading a vector split over two recent
+        // stores serializes every copy in a long match.
+        if d < 32 && len > 32 {
+            let head = p.cast::<u128>().read_unaligned();
+            let tail = to.sub(16).cast::<u128>().read_unaligned();
+            while to < end.sub(16) {
+                to.cast::<u128>().write_unaligned(head);
+                to = to.add(d);
+                to.sub(16).cast::<u128>().write_unaligned(tail);
+            }
+            if to < end { to.cast::<u128>().write_unaligned(head); }
+            return;
+        }
         while to < end { to.cast::<u128>().write_unaligned(p.cast::<u128>().read_unaligned()); to = to.add(16); p = p.add(16); }
         return;
     }
@@ -130,7 +143,14 @@ unsafe fn again(o: *mut u8, n: usize, d: usize, len: usize) {
         for _ in 0..8 { *to = *p; to = to.add(1); p = p.add(1); }
         p = to.sub([0, 8, 8, 9, 8, 10, 12, 14][d]);
     }
-    while to < end { to.cast::<u64>().write_unaligned(p.cast::<u64>().read_unaligned()); to = to.add(8); p = p.add(8); }
+    let step = to.offset_from(p) as usize;
+    let head = p.cast::<u64>().read_unaligned();
+    let tail = to.sub(8).cast::<u64>().read_unaligned();
+    while to < end {
+        to.cast::<u64>().write_unaligned(head);
+        to = to.add(step);
+        to.sub(8).cast::<u64>().write_unaligned(tail);
+    }
 }
 const LEN: [(u16, u8); 29] = [(3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), (11, 1), (13, 1), (15, 1), (17, 1), (19, 2), (23, 2), (27, 2), (31, 2), (35, 3), (43, 3), (51, 3), (59, 3), (67, 4), (83, 4), (99, 4), (115, 4), (131, 5), (163, 5), (195, 5), (227, 5), (258, 0)];
 const DIST: [(u16, u8); 30] = [(1, 0), (2, 0), (3, 0), (4, 0), (5, 1), (7, 1), (9, 2), (13, 2), (17, 3), (25, 3), (33, 4), (49, 4), (65, 5), (97, 5), (129, 6), (193, 6), (257, 7), (385, 7), (513, 8), (769, 8), (1025, 9), (1537, 9), (2049, 10), (3073, 10), (4097, 11), (6145, 11), (8193, 12), (12289, 12), (16385, 13), (24577, 13)];
