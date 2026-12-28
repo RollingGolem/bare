@@ -13,14 +13,14 @@ pub fn quote(s: &[u8], style: Style, o: &mut Vec<u8>) {
         Literal => o.extend_from_slice(s),
         Shell | ShellAlways | ShellEscape | ShellEscapeAlways => {
             let esc = matches!(style, ShellEscape | ShellEscapeAlways);
-            let special = |i: usize, c: u8| match c { b'#' | b'~' => i == 0, b'{' | b'}' => s.len() == 1, b' ' | b'!' | b'"' | b'$' | b'&' | b'(' | b')' | b'*' | b';' | b'<' | b'=' | b'>' | b'?' | b'[' | b'^' | b'`' | b'|' | b'\\' | b'\'' => c != b'=' || true, 9..=13 | 0..=8 | 14..=31 | 127 => true, _ => false };
+            let special = |i: usize, c: u8| match c { b'#' | b'~' => i == 0, b'{' | b'}' => s.len() == 1, b' ' | b'!' | b'"' | b'$' | b'&' | b'(' | b')' | b'*' | b';' | b'<' | b'=' | b'>' | b'?' | b'[' | b'^' | b'`' | b'|' | b'\\' | b'\'' => true, 9..=13 | 0..=8 | 14..=31 | 127 => true, _ => false };
             let mut odd = false;
             let mut need = s.is_empty() || matches!(style, ShellAlways | ShellEscapeAlways);
             let mut i = 0;
             while i < s.len() { let (c, n) = loc::decode(s, i, utf8); if c < 128 { need |= special(i, c as u8) && (esc || c as u8 >= 32 || (9..=13).contains(&c)); } if !printable(c) { odd = true; if esc { need = true; } } i += n; }
             if !need { o.extend_from_slice(s); return; }
             // Double quotes are nicer around an apostrophe, if nothing else needs care.
-            if s.contains(&b'\'') && !(odd && esc) && s.iter().all(|c| c.is_ascii_alphanumeric() || b" '#~%+,-./:@]_".contains(c)) { o.push(b'"'); o.extend_from_slice(s); o.push(b'"'); return; }
+            if s.contains(&b'\'') && !(odd && esc) && s.iter().enumerate().all(|(i, c)| *c >= 128 || c.is_ascii_alphanumeric() || b" '%+,-./:@]_".contains(c) || i == 0 && b"#~".contains(c)) { o.push(b'"'); o.extend_from_slice(s); o.push(b'"'); return; }
             o.push(b'\'');
             let (mut i, mut open) = (0, false);
             while i < s.len() {
