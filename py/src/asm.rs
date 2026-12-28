@@ -11,7 +11,7 @@ pub const LOAD: I = I(0x48, false, 0x8B); pub const STORE: I = I(0x48, false, 0x
 pub const ADD: I = I(0x48, false, 0x03); pub const SUB: I = I(0x48, false, 0x2B); pub const CMP: I = I(0x48, false, 0x3B); pub const CMP32: I = I(0, false, 0x3B); pub const AND: I = I(0x48, false, 0x23); pub const OR: I = I(0x48, false, 0x0B); pub const XOR: I = I(0x48, false, 0x33); pub const IMUL: I = I(0x48, true, 0xAF); pub const TEST: I = I(0x48, false, 0x85);
 pub const FLOAD: I = I(0xF2, true, 0x10); pub const FSTORE: I = I(0xF2, true, 0x11); pub const FADD: I = I(0xF2, true, 0x58); pub const FSUB: I = I(0xF2, true, 0x5C); pub const FMUL: I = I(0xF2, true, 0x59); pub const FDIV: I = I(0xF2, true, 0x5E); pub const FCMP: I = I(0x66, true, 0x2E); pub const FMOV: I = I(0, true, 0x28); pub const FXOR: I = I(0, true, 0x57);
 /// A fraction's register from a whole number's, and moving 8 bytes to and from one.
-pub const FROM: I = I(0xF3, true, 0x2A); pub const TO_F: I = I(0x67, true, 0x6E); pub const FROM_F: I = I(0x67, true, 0x7E);
+pub const FROM: I = I(0xF3, true, 0x2A); pub const TRUNC: I = I(0xF3, true, 0x2C); pub const SQRT: I = I(0xF2, true, 0x51); pub const TO_F: I = I(0x67, true, 0x6E); pub const FROM_F: I = I(0x67, true, 0x7E);
 
 #[derive(Default)]
 pub struct Asm { pub b: Vec<u8> }

@@ -13,7 +13,7 @@ pub enum O {
     /** Of c things from b on */ List, Tuple, Dict, SetOf, Push, /** a.append(b) */ Append, PushAll, Put, PutAll, Join, Freeze,
     /** Registers a to a+2 go through b: what it is, and where. */ Iter, /** The same for range(the c numbers from b on). */ Range, /** a = the next of b, or past c. */ Next, /** Into the x registers from a on. */ NextAll, /** Lets go of an unfinished one. */ Done, /** The c things of b into the registers from a on; */ Unpack, /** or with a list in the middle: c before, x after. */ Spread,
     /** a = b(c arguments after b) */ Call, /** x: which names they have */ CallNamed, /** b(*b+1, **b+2) */ CallAll, /** a = b.x(c arguments after b); w: an iterator will do */ Method, MethodNamed,
-    Fun, Class, Format, /** Sums up in a and a+1. */ Sum, /** Keeps the least (c is 0) or most in a. */ Best, IsFile, Fail,
+    /** a = the builtin x of c things from b on */ Builtin, Fun, Class, Format, /** Sums up in a and a+1. */ Sum, /** Keeps the least (c is 0) or most in a. */ Best, IsFile, Fail,
     Jump, /** Past, if a is false or true. */ Unless, When, Return, Yield, YieldAll, /** The start of a loop, and how often it ran. */ Loop,
 }
 /// t and u say what kinds of values came by, for the JIT. Operands: a register, or with CONST a constant. LAST: nobody needs it afterwards.
@@ -295,6 +295,7 @@ impl<'a> C<'a> {
                     self.op(O::Dict, b + 2, 0, 0); for (n, e) in k { let v = self.ex(e, None); match n { Some(n) => { let n = crate::val::s(self.t.syms[*n as usize]); let n = self.konst(n); self.op(O::Put, b + 2, n, v); } None => { self.op(O::PutAll, b + 2, v, 0); } } self.top = b as usize + 3; }
                     return done!(Emit(|c: &mut C, r| { c.op(O::CallAll, r, b, 0); }));
                 }
+                if let (E::Name(n), true) = (&**f, k.is_empty()) { let (_, o, s) = self.t.at[*n as usize]; if o == BUILTIN && s <= N::frozenset as u32 { let b = self.top as u16; for _ in a { self.temp(); } let plain = !matches!(known(s), Some(N::next | N::iter | N::print | N::type_ | N::isinstance | N::repr | N::str | N::bool | N::len)); for (i, e) in a.iter().enumerate() { self.arg(e, b + i as u16, plain); } return done!(Emit(|c: &mut C, r| { c.opx(O::Builtin, r, b, a.len() as u16, s as usize); })); } }
                 let b = self.top as u16; for _ in 0..1 + a.len() + k.len() { self.temp(); }
                 self.into(f, b); let plain = if let E::Name(n) = &**f { let (_, o, s) = self.t.at[*n as usize]; o == BUILTIN && !matches!(known(s), Some(N::next | N::iter | N::print | N::type_ | N::isinstance | N::repr | N::str | N::bool | N::len)) } else { false };
                 for (i, e) in a.iter().chain(k.iter().map(|k| &k.1)).enumerate() { self.arg(e, b + 1 + i as u16, plain); }

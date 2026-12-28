@@ -261,7 +261,17 @@ pub fn cmp(a: &V, b: &V) -> Option<core::cmp::Ordering> {
         _ => match (num(a), num(b)) { (Some(Num::I(a)), Some(Num::I(b))) => Some(a.cmp(&b)), (Some(a), Some(b)) => a.exact().partial_cmp(&b.exact()), _ => over("ordering such things") },
     }
 }
-pub fn s(b: impl AsRef<[u8]>) -> V { let b = b.as_ref(); if b.len() <= 14 { let mut x = [0; 14]; for i in 0..b.len() { x[i] = b[i]; } V::Short(b.len() as u8, x) } else { V::Str(Str::new(b)) } }
+/// Up to 14 bytes, then 0.
+#[inline(always)]
+fn few(b: &[u8]) -> [u8; 14] {
+    unsafe {
+        let (p, n) = (b.as_ptr(), b.len()); let get = |i: usize, k: usize| -> u128 { match k { 8 => ptr::read_unaligned(p.add(i) as *const u64) as u128, 4 => ptr::read_unaligned(p.add(i) as *const u32) as u128, _ => ptr::read_unaligned(p.add(i) as *const u16) as u128 } };
+        // Two reads that may overlap cover any length.
+        let x = match n { 0 => 0, 1 => *p as u128, 2..4 => get(0, 2) | get(n - 2, 2) << (n - 2) * 8, 4..8 => get(0, 4) | get(n - 4, 4) << (n - 4) * 8, _ => get(0, 8) | get(n - 8, 8) << (n - 8) * 8 };
+        let x = x.to_le_bytes(); ptr::read(x.as_ptr() as *const [u8; 14])
+    }
+}
+pub fn s(b: impl AsRef<[u8]>) -> V { let b = b.as_ref(); if b.len() <= 14 { V::Short(b.len() as u8, few(b)) } else { V::Str(Str::new(b)) } }
 pub fn list(v: Vec<V>) -> V { V::List(Rc::new(v.into())) }
 pub fn tuple(mut v: Vec<V>) -> V { unsafe { let t = Tup::from(v.as_ptr(), v.len()); v.set_len(0); V::Tuple(t) } }
 pub fn iter(v: Vec<V>) -> V { V::Iter(Rc::new(It::Own(v.into_iter()))) }

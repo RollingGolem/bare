@@ -67,6 +67,7 @@ extern "C" fn do_next(c: &'static Code, p: *mut Op, r: *mut V) -> usize { unsafe
 extern "C" fn do_truth(p: *mut V) -> usize { unsafe { vm::truth(&*p) as usize } }
 extern "C" fn do_drop(p: *mut V) { unsafe { vm::clear(p); *(p as *mut u8) = 0; } }
 extern "C" fn do_enter(c: &'static Code, r: *mut V) -> Two { unsafe { transmute::<V, Two>(vm::enter(c, r)) } }
+extern "C" fn do_letter(o: &V, i: i64) -> Two { unsafe { transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
 extern "C" fn do_new(k: usize) -> usize { unsafe { let k = core::mem::ManuallyDrop::new(transmute::<usize, Rc<Class>>(k)); let o = Obj::new((*k).clone()); core::mem::forget(o.clone()); let a = o.addr(); core::mem::forget(o); a } }
 extern "C" fn no_result() { over("a result of __init__") }
 extern "C" fn too_deep() { over("deep recursion") }
@@ -88,7 +89,7 @@ fn io(c: &Code, p: &Op) -> Option<(Vec<u16>, Vec<u16>)> {
     let row = |b: u16, n: u16| -> Vec<u16> { (b..b + n).map(|r| r | LAST).collect() };
     Some(match p.o {
         O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot | O::Item => (vec![p.b, p.c], vec![p.a]),
-        O::Grow | O::Best => (vec![p.a, p.b], vec![p.a]), O::Neg | O::Move | O::CellGet | O::Attr => (vec![p.b], vec![p.a]), O::Get | O::FreeGet | O::Unset => (vec![], vec![p.a]), O::Set | O::FreeSet | O::Return => (vec![p.b], vec![]),
+        O::Grow | O::Best => (vec![p.a, p.b], vec![p.a]), O::Neg | O::Move | O::CellGet | O::Attr => (vec![p.b], vec![p.a]), O::Builtin => (row(p.b, p.c), vec![p.a]), O::Get | O::FreeGet | O::Unset => (vec![], vec![p.a]), O::Set | O::FreeSet | O::Return => (vec![p.b], vec![]),
         O::CellSet | O::SetAttr | O::Push | O::PushAll | O::Join | O::PutAll | O::Append | O::DelItem => (vec![p.a, p.b], vec![]), O::Share | O::Freeze => (vec![p.a], vec![p.a]), O::Check | O::IsFile | O::Unless | O::When => (vec![p.a], vec![]),
         O::SetItem | O::Put => (vec![p.a, p.b, p.c], vec![]), O::Slice => ([vec![p.b], row(p.c, 3)].concat(), vec![p.a]), O::SetSlice => ([vec![p.a, p.c], row(p.b, 3)].concat(), vec![]),
         O::List | O::Tuple | O::SetOf => (row(p.b, p.c), vec![p.a]), O::Dict => (row(p.b, p.c * 2), vec![p.a]), O::Fun => (row(p.b, p.x), vec![p.a]),
@@ -102,7 +103,7 @@ fn io(c: &Code, p: &Op) -> Option<(Vec<u16>, Vec<u16>)> {
     })
 }
 /// Whether the interpreter took note of it but it never ran.
-fn cold(p: &Op) -> bool { p.t == 0 && matches!(p.o, O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::Grow | O::Neg | O::Unless | O::When | O::Next | O::Call | O::Item | O::SetItem | O::Get | O::Attr | O::SetAttr | O::Method | O::Append | O::Push | O::Iter) || matches!(p.o, O::Yield | O::Fail) }
+fn cold(p: &Op) -> bool { p.t == 0 && matches!(p.o, O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::Grow | O::Neg | O::Unless | O::When | O::Next | O::Call | O::Item | O::SetItem | O::Get | O::Attr | O::SetAttr | O::Method | O::Append | O::Push | O::Iter | O::Builtin | O::CellGet | O::FreeGet) || matches!(p.o, O::Yield | O::Fail) }
 
 // ---- values ----
 const TB: u32 = 1 << 2; const TI: u32 = 1 << 3; const TF: u32 = 1 << 4; const TFUN: u32 = 1 << 14; const TLIST: u32 = 1 << 9; const TTUPLE: u32 = 1 << 10; const TOBJ: u8 = 26; const TEXT: u32 = 1 << 5 | 1 << 8; const ALL: u32 = (1 << 27) - 1; const HEAPS: u32 = ALL & !255;
@@ -112,7 +113,7 @@ fn tag_of(m: u32) -> u8 { m.trailing_zeros() as u8 }
 enum Loc { G(u8), X(u8), S(u16), F }
 /// How an instruction is done. Arith and Cmp: whether each side is a whole number.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Way { Cold, None, Arith(bool, bool), Cmp(bool, bool), IsNone, Move, Get, Item(u8), SetItem(u8), Push(u8), Attr(usize, usize), SetAttr(usize, usize), Range, NextRange, NextList(u8), Call(usize), /** Of a class's method, and making an object. */ Invoke(usize, usize), New(usize, usize), /** Into several registers: from a tuple, and from the next one in a list. */ Unpack, NextTuple, Jump, Cond, Return, Sum(bool), Step }
+enum Way { Cold, None, Arith(bool, bool), Cmp(bool, bool), IsNone, Move, Get, Item(u8), SetItem(u8), Push(u8), Attr(usize, usize), SetAttr(usize, usize), Range, NextRange, NextList(u8), Call(usize), /** Of a class's method, and making an object. */ Invoke(usize, usize), New(usize, usize), /** Into several registers: from a tuple, and from the next one in a list. */ Unpack, NextTuple, /** len() of a list or tuple */ Len(bool), Best(bool, bool), Abs(bool), Float(bool), Int(bool), Root(bool), Letter, SameText, /** A variable of an outer function: which, or 65535 for one of our own. */ Outer(u16), SetOuter(u16), Jump, Cond, Return, Sum(bool), Step }
 struct J<'a> {
     c: &'static Code, lo: usize, hi: usize, func: bool, ops: &'a [Op], /** For each instruction the value in each register before it, 0 for none. */ st: Vec<Vec<u32>>, defs: Vec<Vec<u32>>, up: Vec<u32>, mask: Vec<u32>, force: Vec<bool>, borrowed: Vec<bool>,
     way: Vec<Way>, loc: Vec<Loc>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>,
@@ -175,7 +176,7 @@ impl J<'_> {
         Some(())
     }
     // ---- 2. what kind each value is ----
-    fn kind(&self, pc: usize, x: u16) -> u32 { if x & CONST != 0 { return 1 << self.c.k[(x & !CONST) as usize].tag(); } let w = self.st[pc - self.lo][(x & !LAST) as usize]; if w == 0 { 0 } else { self.mask[self.root(w)] } }
+    fn kind(&self, pc: usize, x: u16) -> u32 { if x & CONST != 0 { return 1 << self.c.k[(x & !CONST) as usize].tag(); } let w = self.st[pc - self.lo][(x & !LAST) as usize]; if w == 0 { ALL } else { self.mask[self.root(w)] } }
     /// Whether each side is a whole number, if both are numbers and always the same.
     fn sides(&self, pc: usize, a: u16, b: u16) -> Option<(bool, bool)> {
         let t = self.ops[pc].t; let (m, n) = (self.kind(pc, a), self.kind(pc, b));
@@ -193,7 +194,7 @@ impl J<'_> {
             O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => vec![nums(p.b, p.c, p.o)],
             O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot => vec![(TB, true)],
             O::Grow => vec![nums(p.a, p.b, unsafe { transmute::<u8, O>(p.w) })], O::Move => vec![(self.kind(pc, p.b), true)], O::Neg => vec![match self.kind(pc, p.b) { m @ (TI | TF) => (m, true), _ => plain(p.t) }],
-            O::Get | O::Attr | O::Call | O::Method => vec![plain(p.t)],
+            O::Get | O::Attr | O::Call | O::Method | O::Builtin | O::CellGet | O::FreeGet => vec![plain(p.t)],
             O::Item => vec![match p.t { 2 => plain(3), 3 => plain(4), 4 => plain(2), _ => plain(p.u) }],
             O::List => vec![(TLIST, true)], O::Tuple | O::Freeze => vec![(TTUPLE, true)], O::Dict => vec![(1 << 11, true)], O::SetOf => vec![(1 << 12, true)], O::Fun => vec![(TFUN, true)], O::Format => vec![(TEXT, true)], O::Unset => vec![(1, true)],
             O::Range => vec![(TI, true); 3], O::Iter => if p.t == INT_TAG { vec![(TI, false); 3] } else if matches!(p.t, 9 | 10) { vec![(1 << p.t, false), (TI, false), (1, true)] } else { vec![(ALL & !TI, true), (TI | 1, true), (1, true)] },
@@ -230,11 +231,11 @@ impl J<'_> {
             let w = if cold(&p) { Way::Cold } else { match p.o {
                 O::Loop => Way::None, O::Jump => Way::Jump, O::Unless | O::When => Way::Cond, O::Return => if self.func { Way::Return } else { Way::Cold },
                 O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr => arith(p.o, p.b, p.c), O::Grow => arith(unsafe { transmute::<u8, O>(p.w) }, p.a, p.b),
-                O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => self.sides(pc, p.b, p.c).map_or(Way::Step, |s| Way::Cmp(s.0, s.1)),
+                O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => self.sides(pc, p.b, p.c).map_or(Way::Step, |s| Way::Cmp(s.0, s.1)).or_text(p.t == 6 && matches!(p.o, O::Eq | O::Ne) && self.kind(pc, p.b) & 32 != 0 && self.kind(pc, p.c) & 32 != 0),
                 O::Is | O::IsNot if p.c & CONST != 0 && matches!(self.c.k[(p.c & !CONST) as usize], V::None) && p.b & CONST == 0 => Way::IsNone,
                 O::Neg => match self.kind(pc, p.b) { TI | TF => Way::Arith(self.kind(pc, p.b) == TI, true), _ => Way::Step },
                 O::Move => Way::Move, O::Get => Way::Get, O::Check if p.a & CONST == 0 => Way::Move, O::Unset => Way::Move,
-                O::Item if int(p.c) && list(p.b) && (1..5).contains(&p.t) => Way::Item(p.t - 1), O::Item if int(p.c) && p.b & CONST == 0 && p.t == 6 => Way::Item(9),
+                O::Item if p.t == 8 && int(p.c) && self.kind(pc, p.b) & TEXT != 0 => Way::Letter, O::Item if int(p.c) && list(p.b) && (1..5).contains(&p.t) => Way::Item(p.t - 1), O::Item if int(p.c) && p.b & CONST == 0 && p.t == 6 => Way::Item(9),
                 O::SetItem if int(p.b) && list(p.a) && (2..5).contains(&p.t) && self.kind(pc, p.c) & [0, TI, TF, TB][p.t as usize - 1] != 0 => Way::SetItem(p.t - 1),
                 O::Push | O::Append if list(p.a) && (2..5).contains(&p.t) && self.kind(pc, p.b) & 1 << p.t != 0 => Way::Push(match p.t { 2 => BOOL, 3 => INT, _ => FLOAT }),
                 O::Push | O::Append if list(p.a) && p.t >= HEAP && p.b & (LAST | CONST) == LAST && !self.bare(self.st[pc - self.lo][(p.b & !LAST) as usize]) => Way::Push(ANY),
@@ -242,6 +243,9 @@ impl J<'_> {
                 O::Range if p.c < 3 && (0..p.c).all(|i| self.kind(pc, p.b + i) & TI != 0) => Way::Range,
                 O::Next if p.t == 1 && [0, 1, 2].iter().all(|i| self.kind(pc, p.b + i) == TI) => Way::NextRange, O::Next if (2..6).contains(&p.t) && self.kind(pc, p.b + 1) & TI != 0 => Way::NextList(p.t - 2),
                 O::Call if p.w == 1 => self.method(pc, N::__init__ as u32, p.c).map_or(Way::Step, |x| Way::New(x.0, x.1)), O::Method if p.u == TOBJ => self.method(pc, p.x as u32, p.c).map_or(Way::Step, |x| Way::Invoke(x.0, x.1)),
+                O::FreeGet => Way::Outer(p.b), O::CellGet => Way::Outer(65535), O::FreeSet => Way::SetOuter(p.a), O::CellSet => Way::SetOuter(65535),
+                O::Method if p.u == 6 && p.x as u32 == N::sqrt as u32 && p.c == 1 && matches!(self.kind(pc, p.b + 1), TI | TF) => Way::Root(self.kind(pc, p.b + 1) == TI),
+                O::Builtin => { let k = |i: u16| match self.kind(pc, p.b + i) { TI => Some(true), TF => Some(false), _ => None }; match (unsafe { transmute::<u8, N>(p.x as u8) }, p.c) { (N::len, 1) if p.u == 9 || p.u == 10 => Way::Len(p.u == 9), (N::min | N::max, 2) => match (k(0), k(1)) { (Some(a), Some(b)) if a == b => Way::Best(a, p.x == N::min as u16), _ => Way::Step }, (N::abs, 1) => k(0).map_or(Way::Step, Way::Abs), (N::float, 1) => k(0).map_or(Way::Step, Way::Float), (N::int, 1) => k(0).map_or(Way::Step, Way::Int), _ => Way::Step } }
                 O::Unpack if p.t == 1 && p.b & CONST == 0 => Way::Unpack, O::NextAll if p.t == 1 && self.kind(pc, p.b + 1) == TI => Way::NextTuple,
                 O::Call if p.t != 0 => self.c.jit.at(pc).filter(|k| unsafe { &*(*k as *const Code) }.simple(p.c as usize)).map_or(Way::Step, Way::Call),
                 O::Sum if p.c == 1 && self.kind(pc, p.a) == TI => Way::None, O::Sum if p.c == 0 && self.kind(pc, p.a) == TI && self.kind(pc, p.b) == TI => Way::Sum(true), O::Sum if p.c == 0 && self.kind(pc, p.b) == TF => Way::Sum(false),
@@ -270,7 +274,7 @@ impl J<'_> {
         }
     }
     // ---- 4. the processor's registers ----
-    fn calls(&self, pc: usize) -> bool { match self.way[pc - self.lo] { Way::Step | Way::Call(_) | Way::Invoke(..) | Way::New(..) => true, Way::Cond => { let x = self.ops[pc].a; x & CONST == 0 && !self.bare(self.st[pc - self.lo][(x & !LAST) as usize]) && self.ops[pc].t != 1 } _ => false } }
+    fn calls(&self, pc: usize) -> bool { match self.way[pc - self.lo] { Way::Step | Way::Call(_) | Way::Invoke(..) | Way::New(..) | Way::Letter => true, Way::Cond => { let x = self.ops[pc].a; x & CONST == 0 && !self.bare(self.st[pc - self.lo][(x & !LAST) as usize]) && self.ops[pc].t != 1 } _ => false } }
     fn give(&mut self) {
         let n = self.up.len(); let mut span = vec![(usize::MAX, 0usize); n]; let mut across = vec![false; n]; let mut weight = vec![0u64; n]; let v = self.live();
         let loops: Vec<(usize, usize)> = v.iter().filter(|pc| matches!(self.ops[**pc].o, O::Jump | O::Unless | O::When) && self.ops[**pc].to() <= **pc).map(|pc| (self.ops[*pc].to(), *pc)).collect();
@@ -428,7 +432,7 @@ impl J<'_> {
                 let (o, a, b, d) = match p.o { O::Grow => (unsafe { transmute::<u8, O>(p.w) }, p.a, p.b, p.a), O::Neg => (O::Neg, p.b, p.b, p.a), _ => (p.o, p.b, p.c, p.a) };
                 if i && k { self.whole(pc, o, a, b, d); } else if o == O::Neg { let x = self.float(pc, a, false, 0); self.a.fmov(0, x); self.a.imm(RAX, i64::MIN); self.a.rr(TO_F, 1, RAX); self.a.rr(FXOR, 0, 1); self.put_float(pc, 0, d, 0); } else { self.fraction(pc, o, a, b, d, i, k); }
             }
-            Way::Cmp(..) | Way::IsNone => return self.compare(pc, way),
+            Way::Cmp(..) | Way::IsNone | Way::SameText => return self.compare(pc, way),
             Way::Move => match p.o {
                 O::Check => { let r = self.val(pc, p.a); if self.mask[r] & 1 != 0 && !self.bare(r as u32) { self.a.cmp8(RBP, Self::slot(p.a), 0); self.bail(pc, E); } }
                 O::Unset => { self.old(pc, p.a); self.a.mov8(RBP, Self::slot(p.a), 0); }
@@ -513,6 +517,23 @@ impl J<'_> {
                 self.enter(c, p.b + 1); self.a.b.extend([0x3C, 1]); let j = self.a.jcc(NE); self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.go(no_result as *const ()); }));
                 self.a.rm(LOAD, RAX, RBP, f); self.a.rm(LOAD, RDX, RBP, f + 8); self.a.mov8(RBP, f, 0); self.put_two(pc, p.a);
             }
+            Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { 12 } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
+            Way::Best(true, least) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); let b = self.int(pc, p.b + 1, RCX, TI); self.a.rr(CMP, b, RAX); let j = self.a.jcc(if least { GE } else { LE }); self.a.mov(RAX, b); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
+            Way::Best(false, least) => { let a = self.float(pc, p.b, false, 0); self.a.fmov(0, a); let b = self.float(pc, p.b + 1, false, 1); if least { self.a.rr(FCMP, 0, b); } else { self.a.rr(FCMP, b, 0); } let j = self.a.jcc(BE); self.a.fmov(0, b); self.a.here(j); self.put_float(pc, 0, p.a, 0); }
+            Way::Abs(true) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); self.a.rr(TEST, RAX, RAX); let j = self.a.jcc(GE); self.a.neg(RAX); self.bail(pc, OF); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
+            Way::Abs(false) => { let a = self.float(pc, p.b, false, 0); self.a.rr(FROM_F, a, RAX); self.a.shift(4, RAX, Some(1)); self.a.shift(5, RAX, Some(1)); self.a.rr(TO_F, 0, RAX); self.put_float(pc, 0, p.a, 0); }
+            Way::Float(i) => { let a = self.float(pc, p.b, i, 0); self.put_float(pc, 0, p.a, a); }
+            Way::Int(true) => { let a = self.int(pc, p.b, RAX, TI); self.put_int(pc, 0, p.a, a); }
+            // Too big or not a number: the lowest there is, whose opposite is too much.
+            Way::Int(false) => { let a = self.float(pc, p.b, false, 0); self.a.rr(TRUNC, RAX, a); self.a.mov(RDX, RAX); self.a.neg(RDX); self.bail(pc, OF); self.put_int(pc, 0, p.a, RAX); }
+            Way::Root(i) => { self.a.cmp8(RBP, Self::slot(p.b), 6); self.bail(pc, NE); self.a.cmp8(RBP, Self::slot(p.b) + 1, Mo::Math as u8); self.bail(pc, NE); let a = self.float(pc, p.b + 1, i, 0); self.a.fmov(0, a); self.a.rr(FXOR, 1, 1); self.a.rr(FCMP, 0, 1); self.bail(pc, BELOW); self.a.rr(SQRT, 0, 0); self.put_float(pc, 0, p.a, 0); }
+            Way::Letter => { let i = self.int(pc, p.c, RSI, TI); self.a.mov(RSI, i); if p.b & CONST != 0 { self.a.imm(RDI, &self.c.k[(p.b & !CONST) as usize] as *const V as i64); } else { self.a.rm(LEA, RDI, RBP, Self::slot(p.b)); } self.a.go(do_letter as *const ()); self.finish(pc, p.b); self.put_two(pc, p.a); }
+            Way::Outer(i) => { let (m, sure) = self.makes(pc)[0]; self.outer(i, p.b); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
+            Way::SetOuter(i) => {
+                self.outer(i, p.a); self.a.cmp8(RCX, 0, HEAP); let j = self.a.jcc(AE); self.a.mov(R11, RCX);
+                if p.b & CONST != 0 { let v = &self.c.k[(p.b & !CONST) as usize] as *const V as i64; self.a.imm(RDX, v); self.a.rm(LOAD, RAX, RDX, 0); self.a.rm(LOAD, RDX, RDX, 8); self.keep(); } else { let w = self.val(pc, p.b); self.home(w, p.b & !LAST); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b)); self.a.rm(LOAD, RDX, RBP, Self::slot(p.b) + 8); if p.b & LAST == 0 { self.keep(); } else { self.a.mov8(RBP, Self::slot(p.b), 0); } }
+                self.a.rm(STORE, RAX, R11, 0); self.a.rm(STORE, RDX, R11, 8); self.slowly(pc, vec![j]);
+            }
             Way::Unpack => { self.guard(pc, p.b, TTUPLE); self.a.rm(LOAD, R11, RBP, Self::slot(p.b) + 8); self.spread(pc, 0, p.a, p.c); self.finish(pc, p.b); }
             Way::NextTuple => {
                 self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, 12); self.a.rr(CMP, RAX, RDX); let end = self.a.jcc(AE);
@@ -538,6 +559,10 @@ impl J<'_> {
         }
         false
     }
+    /// rcx: where the value of a shared variable is.
+    fn outer(&mut self, i: u16, own: u16) { if i == 65535 { self.a.rm(LOAD, RCX, RBP, Self::slot(own) + 8); } else { self.a.rm(LOAD, RCX, RBP, -8); self.a.rm(LOAD, RCX, RCX, (BODY + offset_of!(Fun, free)) as i32 + vec_place()); self.a.rm(LOAD, RCX, RCX, i as i32 * 16 + 8); } self.a.ri(0, RCX, BODY as i32); }
+    /// Counts the value in rax and rdx once more.
+    fn keep(&mut self) { self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.a.mem32(0, RDX, 0, 1); self.a.here(j); }
     /// The n values of the tuple at r11 into the registers from a on, which are the results from k on.
     fn spread(&mut self, pc: usize, k: usize, a: u16, n: u16) {
         self.a.mem32(7, R11, 4, n as i8); self.bail(pc, NE); let m = self.makes(pc);
@@ -617,6 +642,11 @@ impl J<'_> {
         let on = jump && self.ops[n].o == O::When;
         let (c, nan) = match way {
             Way::IsNone => { let r = self.val(pc, p.b); if self.bare(r as u32) { self.a.imm(RAX, 1); self.a.rr(TEST, RAX, RAX); } else { self.a.cmp8(RBP, Self::slot(p.b), 1); if p.b & LAST != 0 { if self.mask[r] & HEAPS != 0 { self.a.set(E, RAX); self.finish(pc, p.b); self.a.ri(7, RAX, 1); } } } (if p.o == O::Is { E } else { NE }, false) }
+            Way::SameText => {
+                for x in [p.b, p.c] { if x & CONST == 0 { self.guard(pc, x, 32); } }
+                for (x, a, b) in [(p.b, RAX, RDX), (p.c, R11, RCX)] { if x & CONST != 0 { let w = unsafe { *(&self.c.k[(x & !CONST) as usize] as *const V as *const [i64; 2]) }; self.a.imm(a, w[0]); self.a.imm(b, w[1]); } else { self.a.rm(LOAD, a, RBP, Self::slot(x)); self.a.rm(LOAD, b, RBP, Self::slot(x) + 8); } }
+                self.a.rr(XOR, RAX, R11); self.a.rr(XOR, RDX, RCX); self.a.rr(OR, RAX, RDX); (if p.o == O::Eq { E } else { NE }, false)
+            }
             Way::Cmp(true, true) => { let x = self.int(pc, p.b, RAX, TI); match self.konst(p.c).filter(|k| *k as i32 as i64 == *k) { Some(0) if matches!(p.o, O::Eq | O::Ne) => self.a.rr(TEST, x, x), Some(k) => self.a.ri(7, x, k as i32), None => { let y = self.int(pc, p.c, RCX, TI); self.a.rr(CMP, x, y); } } (match p.o { O::Eq => E, O::Ne => NE, O::Lt => L, O::Le => LE, O::Gt => G, _ => GE }, false) }
             Way::Cmp(i, k) => {
                 for (x, w) in [(p.b, i), (p.c, k)] { if w && x & CONST == 0 { let r = self.int(pc, x, RAX, TI); self.a.mov(RDX, r); self.a.imm(R11, 1 << 53); self.a.rr(ADD, RDX, R11); self.a.rr(ADD, R11, R11); self.a.rr(CMP, RDX, R11); self.bail(pc, ABOVE); } }
@@ -636,3 +666,6 @@ impl J<'_> {
         self.put_bool(pc, 0, p.a, RAX); false
     }
 }
+/// Where a Vec keeps its address, which the compiler decides.
+fn vec_place() -> i32 { let mut v: Vec<V> = Vec::with_capacity(7); v.push(V::None); let w = unsafe { *(&v as *const Vec<V> as *const [usize; 3]) }; w.iter().position(|x| *x == v.as_ptr() as usize).unwrap() as i32 * 8 }
+impl Way { fn or_text(self, y: bool) -> Way { if self == Way::Step && y { Way::SameText } else { self } } }

@@ -20,7 +20,8 @@ class Made:
         if k < .92 and s.funs: f, n = r.choice(s.funs); return f'{f}({", ".join(e() for _ in range(n))})'
         if k < .95: return f'{r.choice(["abs", "int", "float", "round"])}({e()})'
         if k < .97: return f'{r.choice(["min", "max"])}({e()}, {e()})'
-        return f'L[int({e()}) % len(L)]'
+        if k < .98: return f'L[int({e()}) % len(L)]'
+        return r.choice([f'ord(t[int({e()}) % len(t)])', f'len(t)', f'max(L)', f'sum(L)', f'math.sqrt(abs({e()}))', f'float({e()})'])
     def cond(s, v, d=0):
         r = s.r; k = r.random()
         if k < .6: return f'{s.ex(v, d + 1)} {r.choice(["<", "<=", ">", ">=", "==", "!="])} {s.ex(v, d + 1)}'
@@ -28,7 +29,7 @@ class Made:
         if k < .8: return f'({s.cond(v, d + 1)}) {r.choice(["and", "or"])} ({s.cond(v, d + 1)})' if d < 3 else 'True'
         if k < .87: return f'not ({s.cond(v, d + 1)})' if d < 3 else 'False'
         if k < .93: return s.num(v)
-        return r.choice(['o is None', 'o is not None', 'len(L) > 9', "'a' in t"])
+        return r.choice([f't[{r.choice(["0", "-1", "1"])}] == "a"', "t[-1] != 'é'", 'o is None', 'o is not None', 'len(L) > 9', "'a' in t"])
     def line(s, v, i, ind):
         r = s.r; k = r.random(); p = ' ' * ind; x = r.choice(v)
         clip = lambda x: s.out.append(f'{p}if not -1e6 < {x} < 1e6: {x} = {r.choice(["0", "1", "0.5", "7"])}')
@@ -47,6 +48,9 @@ class Made:
         elif k < .94 and s.depth < 2: s.loop(v, ind, r.choice([5, 20, 90]))
         elif k < .96: s.out.append(f'{p}{x} = sum({s.ex(v + ["z"], 2)} for z in {r.choice(["range(9)", "L", "[1, 2.5, 3]"])} if {s.cond(v + ["z"], 2)})'); clip(x)
         elif k < .98: s.out.append(f'{p}for {r.choice(v)}, w in {r.choice(["enumerate(L)", "zip(L, L)", "[(1, 2), (3.5, 4)]"])}: {x} += w % 5')
+        elif k < .985: s.out.append(f'{p}g({s.ex(v, 1)}); {x} = g(0) % 1000')
+        elif k < .99: s.out.append(f'{p}L = sorted(L{r.choice(["", ", reverse=True", ", key=lambda q: -q", ", key=lambda q: (q % 3, q)"])})')
+        elif k < .994: s.out.append(f'{p}for {r.choice(v)}, w in (({s.ex(v, 1)}, 1), (2, {x}), (0.5, 3)):'); s.out.append(f'{p} if w == {r.randint(1, 9)}: {r.choice(["break", "continue", x + " = w"])}'); s.out.append(f'{p} {x} = w % 7')
         else: s.out.append(f'{p}p.a = {s.ex(v, 1)}; {x} = p.{r.choice(["a", "b", "get()", "get()"])}'); clip(x)
     def loop(s, v, ind, n):
         r = s.r; p = ' ' * ind; s.depth += 1; s.n += 1; i = f'i{s.n}'
@@ -63,7 +67,7 @@ class Made:
         else: [s.line(v, None, 1) for _ in range(r.randint(1, 3))]; s.out.append(f' if {s.cond(v)}: return {s.ex(v, 1)}'); s.out.append(f' return {r.choice(v)}')
         s.funs.append((f, n))
 def program(seed):
-    r = random.Random(seed); m = Made(r); m.out.append('class P:\n def __init__(s, a): s.a = a; s.b = 2\n def get(s): return s.a if s.b else s.b')
+    r = random.Random(seed); m = Made(r); m.out.append('import math\nclass P:\n def __init__(s, a): s.a = a; s.b = 2\n def get(s): return s.a if s.b else s.b\ndef mk():\n k = 0\n def h(z):\n  nonlocal k\n  k = (k + z) % 100000; return k\n return h\ng = mk()')
     for _ in range(r.randint(0, 3)): m.fun()
     v = ['x', 'y', 'u']; own = r.random() < .6; ind = 0
     if own: m.out.append('def main(x, y, u):'); ind = 1

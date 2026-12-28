@@ -10,25 +10,37 @@ fn sort_list(l: &mut List, key: Option<&V>, back: bool) {
     }
     let v = sorted(l.all(), key, back); *l = v.into(); l.fit();
 }
+/// 8 bytes that compare like the start of a value, for sorting. Only for values that are alike.
+fn first(v: &V) -> Option<u64> { Some(match v { V::Int(i) => *i as u64 ^ 1 << 63, V::Float(f) if !f.is_nan() => { let b = (*f + 0.0).to_bits(); if b >> 63 == 1 { !b } else { b | 1 << 63 } } V::Tuple(t) if !t.is_empty() && !matches!(t[0], V::Tuple(_)) => return first(&t[0]), _ => { let t = v.bytes()?; let mut b = [0; 8]; let n = t.len().min(8); b[..n].copy_from_slice(&t[..n]); u64::from_be_bytes(b) } }) }
+fn alike<'a>(mut v: impl Iterator<Item = &'a V>) -> bool { let kind = |v: &V| -> (bool, u8) { let (t, v) = if let V::Tuple(t) = v { (true, &t[0]) } else { (false, v) }; (t, if v.text().is_some() { 5 } else { v.tag() }) }; let Some(a) = v.next() else { return true }; let a = kind(a); v.all(|x| kind(x) == a) }
 fn sorted(mut v: Vec<V>, key: Option<&V>, back: bool) -> Vec<V> {
     let f = |a: &V, b: &V| { let o = cmp(a, b).unwrap_or_else(|| over("ordering nan")); if back { o.reverse() } else { o } };
-    match key { None | Some(V::None) => { v.sort_by(f); v } Some(k) => { let mut p: Vec<(V, V)> = v.into_iter().map(|x| (crate::vm::call(k, vec![x.clone()], vec![]), x)).collect(); p.sort_by(|a, b| f(&a.0, &b.0)); p.into_iter().map(|p| p.1).collect() } }
+    let Some(k) = key.filter(|k| !matches!(k, V::None)) else {
+        if v.len() < 9 || v.iter().any(|x| first(x).is_none()) || !alike(v.iter()) { v.sort_by(f); return v; }
+        let mut p: Vec<(u64, V)> = v.into_iter().map(|x| (first(&x).unwrap(), x)).collect(); p.sort_by(|a, b| { let o = a.0.cmp(&b.0); if o.is_eq() { f(&a.1, &b.1) } else if back { o.reverse() } else { o } }); return p.into_iter().map(|p| p.1).collect();
+    };
+    let mut p: Vec<(u64, V, V)> = v.into_iter().map(|x| { let y = crate::vm::call(k, vec![x.clone()], vec![]); (0, y, x) }).collect();
+    if p.iter().all(|x| first(&x.1).is_some()) && alike(p.iter().map(|x| &x.1)) { for x in &mut p { x.0 = first(&x.1).unwrap(); } }
+    p.sort_by(|a, b| { let o = a.0.cmp(&b.0); if o.is_eq() { f(&a.1, &b.1) } else if back { o.reverse() } else { o } }); p.into_iter().map(|p| p.2).collect()
 }
 /// All of it where the order doesn't matter.
 fn any_order(v: &V) -> Vec<V> { match v { V::Set(d) => d.iter().map(|e| e.0.clone()).collect(), v => all(v) } }
-/// Adds x to t. As the original does since 3.12, fractions are summed with what rounding loses, which is in c.
+/// Adds x to t, rounding as the original does: from the second one on fractions are summed with what's lost, which is in c, but
+/// a boolean among them ends that, and c becomes one.
 pub fn sum_up(t: &mut V, c: &mut V, x: &V) {
-    match (&mut *t, num(x)) {
-        (V::Float(s), Some(n)) if !matches!(c, V::None) => { let V::Float(c) = c else { over("a lost sum") }; let x = match n { Num::I(_) => { *s += n.f(); return; } Num::F(x) => x }; let n = *s + x; if s.abs() >= x.abs() { *c += (*s - n) + x; } else { *c += (x - n) + *s; } *s = n; }
-        (V::Int(_) | V::Bool(_) | V::Float(_), Some(Num::F(x))) => { let s = num(t).unwrap().f(); let n = s + x; *c = V::Float(if s.abs() >= x.abs() { (s - n) + x } else { (x - n) + s }); *t = V::Float(n); }
-        (V::Float(_), _) => over("such a sum"),
-        _ => { if t.text().is_some() { over("a sum of text") } let n = bin(Op::Add, t, x); *t = n; }
-    }
+    if let (V::Float(_), V::None) = (&t, &c) { *c = V::Float(0.0); }
+    if let (V::Float(s), V::Float(l), V::Float(_) | V::Int(_)) = (&mut *t, &mut *c, x) { add(s, l, num(x).unwrap().f()); return; }
+    if let (V::Float(s), V::Float(l)) = (&mut *t, &*c) { *s = both(*s, *l); *c = V::Bool(false); }
+    if t.text().is_some() { over("a sum of text") }
+    if let (V::Int(_), V::Float(_)) = (&t, x) { *c = V::Float(0.0); } let n = bin(Op::Add, t, x); *t = n;
 }
+fn add(s: &mut f64, l: &mut f64, x: f64) { let n = *s + x; *l += if s.abs() >= x.abs() { (*s - n) + x } else { (x - n) + *s }; *s = n; }
+fn both(s: f64, l: f64) -> f64 { if l != 0.0 && l.is_finite() { s + l } else { s } }
 fn total(v: &V, from: V) -> V {
     if let (V::List(l), V::Int(mut t)) = (v, &from) { if let Some(v) = l.m().ints() { for x in v { t = t.checked_add(*x).unwrap_or_else(|| over("a big whole number")); } return V::Int(t); } if let Some(v) = l.bools() { return V::Int(t + v.iter().map(|b| *b as i64).sum::<i64>()); } }
-    let (mut t, mut c) = (from, V::None); each(v, &mut |x| { sum_up(&mut t, &mut c, &x); true });
-    if let (V::Float(s), V::Float(c)) = (&t, &c) { if *c != 0.0 && c.is_finite() { return V::Float(s + c); } } t
+    let (mut t, mut c) = (from, V::None); if let (V::List(l), V::Int(z)) = (v, &t) { if let Some([x, v @ ..]) = l.floats() { let (mut s, mut c) = (*z as f64 + x, 0.0); for x in v { add(&mut s, &mut c, *x); } return V::Float(both(s, c)); } }
+    each(v, &mut |x| { sum_up(&mut t, &mut c, &x); true });
+    if let (V::Float(s), V::Float(c)) = (&t, &c) { return V::Float(both(*s, *c)); } t
 }
 fn is(v: &V, t: &V) -> bool {
     match t { V::Tuple(t) => t.iter().any(|t| is(v, t)), V::Fn(Mo::Builtin, t) => match (*t, v) { (N::str, V::Str(_) | V::Short(..)) | (N::int, V::Int(_) | V::Bool(_)) | (N::float, V::Float(_)) | (N::bool, V::Bool(_)) | (N::list, V::List(_)) | (N::tuple, V::Tuple(_)) | (N::dict, V::Dict(_)) | (N::set, V::Set(_)) | (N::Path, V::Path(_)) => true, (N::Counter | N::defaultdict | N::range | N::type_of | N::map | N::zip, _) => over("such a type"), (N::str | N::int | N::float | N::bool | N::list | N::tuple | N::dict | N::set | N::Path, _) => false, _ => over("such a type") }, V::Class(k) => if let V::Obj(o) = v { let mut c = Some(o.class.clone()); while let Some(x) = c { if x.is(k) { return true; } c = x.base.clone(); } false } else { false }, _ => over("such a type") }
@@ -37,7 +49,7 @@ impl N { #[allow(non_upper_case_globals)] const type_of: N = N::type_; }
 fn dict(kind: u8) -> Dict { let mut d = Dict::new(); d.kind = kind; d }
 fn tally(d: &mut Dict, v: &V, by: i64) { let mut one = |k: V, n: i64| match d.slot(&k) { Some(V::Int(x)) => *x += n, Some(_) => over("counting such things"), None => d.put(k, V::Int(n)) }; match v { V::Dict(o) => for (k, x) in o.iter() { let V::Int(x) = x else { over("counting such things") }; one(k.clone(), x * by); }, _ => each(v, &mut |k| { one(k, by); true }) } }
 fn fill(d: &mut Dict, v: &V) { match v { V::Dict(o) => for (k, x) in o.iter() { d.put(k.clone(), x.clone()); }, _ => each(v, &mut |p| { match &p { V::Tuple(p) if p.len() == 2 => d.put(p[0].clone(), p[1].clone()), _ => { let p = all(&p); let [k, x] = &p[..] else { over("such pairs") }; d.put(k.clone(), x.clone()); } } true }) } }
-fn whole(f: f64) -> V { if f.abs() < 9e15 { V::Int(f as i64) } else { over("a big whole number") } }
+fn whole(f: f64) -> V { if f.abs() < 9.2e18 { V::Int(f as i64) } else { over("a big whole number") } }
 fn round(f: f64, n: i64) -> f64 { if !f.is_finite() { return f; } if !(0..=20).contains(&n) { over("such rounding") } format!("{:.*}", n as usize, f).parse().unwrap() }
 
 pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
@@ -80,7 +92,9 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
         filter => { if a.len() != 2 { over("such arguments") } V::Iter(Rc::new(It::Filter(a[0].clone(), Box::new(It::new(&a[1]))))) }
         sum => { only(&a, 2, &kw, &[start]); total(&a[0], arg(&a, &kw, 1, start).cloned().unwrap_or(V::Int(0))) }
         min | max => {
-            only(&a, usize::MAX, &kw, &[key, default]); let mut v = if a.len() == 1 { if let V::Set(_) = a[0] { It::Own(any_order(&a[0]).into_iter()) } else { It::new(&a[0]) } } else { It::Own(a.clone().into_iter()) };
+            only(&a, usize::MAX, &kw, &[key, default]);
+            if let ([V::List(l)], true) = (&a[..], kw.is_empty()) { if l.len() > 0 { if let Some(v) = l.m().ints() { return V::Int(*if n == min { v.iter().min() } else { v.iter().max() }.unwrap()); } if let Some(v) = l.floats() { let mut b = v[0]; for x in v { if if n == min { *x < b } else { *x > b } { b = *x; } } return V::Float(b); } } }
+            let mut v = if a.len() == 1 { if let V::Set(_) = a[0] { It::Own(any_order(&a[0]).into_iter()) } else { It::new(&a[0]) } } else { It::Own(a.clone().into_iter()) };
             let k = named(key).filter(|k| !matches!(k, V::None)); let mut best: Option<(V, V)> = None;
             while let Some(x) = v.next() { let y = k.map_or_else(|| x.clone(), |k| crate::vm::call(k, vec![x.clone()], vec![])); if best.as_ref().is_none_or(|b| compare(if n == min { Op::Lt } else { Op::Gt }, &y, &b.0)) { best = Some((y, x)); } }
             best.map(|b| b.1).or_else(|| if a.len() == 1 { named(default).cloned() } else { None }).unwrap_or_else(|| over("the most of nothing"))

@@ -29,7 +29,8 @@ impl In<'_> {
         self.i += 1; let mut o = vec![];
         loop {
             let a = self.i; while !matches!(self.peek(), b'"' | b'\\' | 0..=31) { self.i += 1; }
-            o.extend(&self.s[a..self.i]);
+            if o.is_empty() && self.peek() == b'"' { self.i += 1; return s(&self.s[a..self.i - 1]); }
+            o.extend_from_slice(&self.s[a..self.i]);
             match self.peek() {
                 b'"' => { self.i += 1; return s(o); }
                 b'\\' => {
@@ -46,6 +47,7 @@ impl In<'_> {
 }
 fn quoted(t: Text, ascii: bool, o: &mut Vec<u8>) {
     o.push(b'"');
+    if t.b.iter().all(|c| (b' '..=b'~').contains(c) && *c != b'"' && *c != b'\\') { o.extend_from_slice(t.b); o.push(b'"'); return; }
     for c in t.str().chars() { match c { '"' => o.extend(b"\\\""), '\\' => o.extend(b"\\\\"), '\n' => o.extend(b"\\n"), '\r' => o.extend(b"\\r"), '\t' => o.extend(b"\\t"), '\x08' => o.extend(b"\\b"), '\x0c' => o.extend(b"\\f"), ' '..='~' => o.push(c as u8), c if c < ' ' || ascii => for u in c.encode_utf16(&mut [0; 2]) { o.extend(format!("\\u{u:04x}").bytes()); }, c => o.extend(c.encode_utf8(&mut [0; 4]).as_bytes()) } }
     o.push(b'"');
 }
@@ -55,7 +57,7 @@ fn write(v: &V, w: &Out, deep: usize, o: &mut Vec<u8>) {
     if deep > 200 { over("deep JSON") }
     let line = |d: usize, o: &mut Vec<u8>| if let Some(i) = &w.indent { o.push(b'\n'); for _ in 0..d { o.extend(i); } };
     match v {
-        V::None => o.extend(b"null"), V::Bool(b) => o.extend(if *b { &b"true"[..] } else { b"false" }), V::Int(i) => o.extend(format!("{i}").bytes()),
+        V::None => o.extend(b"null"), V::Bool(b) => o.extend(if *b { &b"true"[..] } else { b"false" }), V::Int(_) => crate::text::write(v, o),
         V::Float(f) => o.extend(if f.is_nan() { "NaN".to_string() } else if f.is_infinite() { if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string() } else { float(*f) }.bytes()),
         V::List(_) | V::Tuple(_) => { let l = crate::iter::all(v); if l.is_empty() { return o.extend(b"[]"); } o.push(b'['); for (i, x) in l.iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); write(x, w, deep + 1, o); } line(deep, o); o.push(b']'); }
         V::Dict(d) => {

@@ -26,7 +26,7 @@ impl It {
             It::Back(l, i) => { if *i == 0 || *i > l.len() { return None; } *i -= 1; l.at(*i) }
             It::Tuple(l, i) => { *i += 1; return l.get(*i - 1).cloned(); }
             It::Dict(d, n, i, had) => { if d.n != *had { over("a dict that changes meanwhile") } let (j, k, v) = d.next(*i)?; *i = j; match n { N::keys => k.clone(), N::values => v.clone(), _ => tuple(vec![k.clone(), v.clone()]) } }
-            It::Chars(t, i) => { let b = t.bytes().unwrap(); let c = *b.get(*i)?; let n = if c < 128 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }; *i += n; s(&b[*i - n..*i]) }
+            It::Chars(t, i) => { let b = t.bytes().unwrap(); let c = *b.get(*i)?; if c < 128 { *i += 1; return Some(vm::letter(c)); } let n = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }; *i += n; s(&b[*i - n..*i]) }
             It::Bytes(b, i) => { *i += 1; V::Int(*b.b().get(*i - 1)? as i64) }
             It::Words(t, i) => { let (w, j) = text::word(t.text().unwrap().str(), *i)?; *i = j; s(w) }
             It::Parts(t, sep, i) => { if *i == usize::MAX { return None; } let (b, w) = (t.bytes().unwrap(), sep.bytes().unwrap()); let r = &b[*i..]; match find(r, w) { Some(k) => { *i += k + w.len(); s(&r[..k]) } None => { *i = usize::MAX; s(r) } } }
