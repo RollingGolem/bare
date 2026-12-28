@@ -121,7 +121,15 @@ impl Out {
     pub fn flush(&mut self) { if !self.buf.is_empty() { write(&self.buf); self.buf.clear(); } }
 }
 /// Writes to standard output, or ends the program.
-pub fn write(b: &[u8]) { if let Err(e) = sys::write_all(1, b) { die(if base(name()).ends_with(b"grep") || matches!(base(name()), b"ls" | b"dir" | b"vdir") { 2 } else { 1 }, &[b"write error: ", &sys::strerr(e)]) } }
+pub fn write(b: &[u8]) { if let Err(e) = sys::write_all(1, b) { write_error(e); } }
+#[cold]
+fn write_error(e: i32) -> ! {
+    let n = base(name());
+    let code = match n { b"ls" | b"dir" | b"vdir" | b"grep" | b"egrep" | b"fgrep" => 2, b"tty" => 3, _ => 1 };
+    let prefix = match n { b"grep" | b"egrep" | b"fgrep" | b"rg" | b"sed" | b"find" | b"xargs" | b"git" => name(), _ => n };
+    let _ = sys::write_all(2, &[prefix, b": write error: ", &sys::strerr(e), b"\n"].concat());
+    exit(code)
+}
 /// The path that this program was started from, which the kernel leaves behind the environment.
 pub unsafe fn file(mut envp: *const *const u8) -> Option<&'static [u8]> {
     while !(*envp).is_null() { envp = envp.add(1); }

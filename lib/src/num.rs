@@ -201,9 +201,12 @@ pub fn format(v: &Ld, f: Flags, width: usize, prec: Option<usize>, conv: u8, o: 
                 b'e' => sci(d, point, p, false, &mut b),
                 _ => {
                     let p = p.max(1);
-                    if cut(&mut d, p) { point += 1; d.truncate(p as usize); }
+                    let carry = cut(&mut d, p);
+                    if carry { point += 1; d.truncate(p as usize); }
                     let x = if zero { 0 } else { point as i64 - 1 };
-                    if x >= -4 && x < p { fixed(d, if zero { 1 } else { point }, p - 1 - x, !f.alt, &mut b); } else { sci(d, point, p - 1, !f.alt, &mut b); }
+                    if x >= -4 && x < p { fixed(d, if zero { 1 } else { point }, p - 1 - x, !f.alt, &mut b); }
+                    // Rounding from fixed to scientific leaves only the decimal point for %#g.
+                    else { sci(d, point, if carry && x == p { 0 } else { p - 1 }, !f.alt, &mut b); }
                 }
             }
         }
