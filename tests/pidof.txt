@@ -1,0 +1,6 @@
+pidof --quiet bash; exit $?
+pidof -o %PPID --single-shot bare-no-such-process
+pidof -cmnqxtw -o '1:2;3,4' --separator=, /no/such/process
+pidof -o 'bad,+2:-1, 7 ,5x' -- ''
+pidof --s
+pidof -d :

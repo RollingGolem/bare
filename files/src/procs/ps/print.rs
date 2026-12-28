@@ -305,9 +305,8 @@ impl<'a> Output<'a> {
 }
 
 pub(super) fn readlink(out: &mut Vec<u8>, path: &[u8]) {
-    out.reserve(4096);
-    let n = unsafe { rt::call(89, path.as_ptr() as usize, out.as_mut_ptr() as usize, 4096, 0, 0, 0) };
-    if n > 0 { unsafe { out.set_len(n as usize); } escape(out); }
+    read_link(out, path);
+    escape(out);
 }
 
 pub(super) fn class(policy: u32) -> Arg {

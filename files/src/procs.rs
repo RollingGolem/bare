@@ -4,6 +4,7 @@ use crate::{die, say, Buf};
 
 mod host;
 mod pgrep;
+mod pidof;
 mod ps;
 mod top;
 mod vmstat;
@@ -17,6 +18,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"free" => host::free(args),
         b"uptime" => host::uptime(args),
         b"pgrep" | b"pkill" | b"pidwait" => pgrep::run(args),
+        b"pidof" => pidof::run(args),
         b"ps" => ps::run(args),
         b"top" => top::run(args),
         b"vmstat" => vmstat::run(args),
@@ -88,9 +90,11 @@ impl Proc {
         &self.path
     }
     fn read<'a>(&mut self, name: &[u8], buf: &'a mut Buf) -> Option<&'a mut Vec<u8>> {
+        self.read_limit(name, buf, buf.0.capacity().min(ARG_MAX))
+    }
+    fn read_limit<'a>(&mut self, name: &[u8], buf: &'a mut Buf, limit: usize) -> Option<&'a mut Vec<u8>> {
         let fd = unsafe { sys::open(self.path(name).as_ptr(), sys::O_CLOEXEC, 0) };
         if fd < 0 { return None; }
-        let limit = buf.0.capacity().min(ARG_MAX);
         let mut ok = buf.fill(fd, limit).is_ok();
         // A long supplementary group list can span more than one read.
         if ok && buf.0.len() == limit && name == b"status" { ok = sys::read_all(fd, &mut buf.0).is_ok(); }
@@ -180,6 +184,18 @@ fn visit(list: &[u32], threads: bool, mut f: impl FnMut(&mut Proc) -> bool) {
                 if !f(&mut p) { return; }
             }
         }
+    }
+}
+
+// A procfs symlink has no reliable stat size. Reuse the storage between tasks.
+fn read_link(out: &mut Vec<u8>, path: &[u8]) {
+    out.clear();
+    out.reserve(256);
+    loop {
+        let n = unsafe { rt::call(89, path.as_ptr() as usize, out.as_mut_ptr() as usize, out.capacity(), 0, 0, 0) };
+        if n <= 0 { return; }
+        if (n as usize) < out.capacity() { unsafe { out.set_len(n as usize); } return; }
+        out.reserve(out.capacity() * 2);
     }
 }
 
