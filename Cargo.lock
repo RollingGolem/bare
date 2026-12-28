@@ -16,6 +16,7 @@ dependencies = [
  "archive",
  "awk",
  "bare",
+ "bc",
  "curl",
  "diff",
  "files",
@@ -54,6 +55,13 @@ name = "bare"
 version = "0.7.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "bc"
+version = "0.7.0"
+dependencies = [
+ "bare",
 ]
 
 [[package]]

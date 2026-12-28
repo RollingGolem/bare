@@ -11,6 +11,7 @@ path = "src/main.rs"
 bare = { path = "../lib" }
 archive = { path = "../archive" }
 awk = { path = "../awk" }
+bc = { path = "../bc" }
 curl = { path = "../curl" }
 diff = { path = "../diff" }
 files = { path = "../files" }

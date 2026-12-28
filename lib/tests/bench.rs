@@ -107,6 +107,7 @@ fn fixtures() {
         report(50);
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
+        write("calc.bc", b"scale=40; 4*a(1); sqrt(2); l(2); e(1); 1/7\n");
         write("small", &text.as_bytes()[..8192]);
         write("test.png", include_bytes!("../../tests/gradient.png"));
         let mut wav = b"RIFF\x24\x77\x01\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\x77\x01\0".to_vec();

@@ -17,6 +17,7 @@ static TOOLS: &[Tool] = &[
     ("base64", "coreutils", files::streams::main),
     ("basename", "coreutils", files::names::main),
     ("basenc", "coreutils", files::streams::main),
+    ("bc", "bc", bc::main),
     ("cat", "coreutils", files::cat::main),
     ("chgrp", "coreutils", files::mode::main),
     ("chmod", "coreutils", files::mode::main),
