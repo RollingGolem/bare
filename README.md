@@ -17,7 +17,7 @@ They go by the names of the tools they replace, because those are the names that
 
 ## Speed and memory
 
-Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`. The folder has 8,372 files, 819 MB.
+Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`. The folder has 8,383 files, 972 MB.
 
 | | bare | original | | bare | original |
 |---|---|---|---|---|---|
@@ -46,16 +46,16 @@ Median milliseconds on a busy Ryzen 7 7800X3D. The folder has 8,372 files, 819 M
 
 | | bare | GNU 3.12 | ripgrep 15.2 | bgrep 0.1.9 |
 |---|---|---|---|---|
-| 1 line piped | **0.22** | 0.53 | 1.43 | 0.87 |
-| 2 MB, regex | **0.85** | 2.17 | 2.28 | 3.20 |
-| 160 MB, rare word | **5.0** | 44.6 | 16.9 | 8.3 |
-| 160 MB, `-ci` | **7.5** | 156 | 101 | 14.6 |
-| 160 MB, regex | **5.9** | 97.3 | 60.6 | 35.3 |
-| Folder, literal | **9.7** | 154 | 14.4 | 10.6 |
-| Folder, regex | **11.2** | 183 | 15.3 | 12.4 |
-| Folder, `-li` | 12.0 | 253 | 14.9 | **10.7** |
-| Folder, 168,000 matches | 23.3 | 227 | 32.7 | **16.5** |
-| Peak memory, 1 line | **0.13 MB** | 2.6 MB | 6.1 MB | 6.1 MB |
+| 1 line piped | **0.21** | 0.56 | 1.29 | 0.85 |
+| 2 MB, regex | **1.03** | 2.13 | 2.42 | 3.20 |
+| 160 MB, rare word | **3.7** | 39 | 14 | 6.2 |
+| 160 MB, `-ci` | **5.5** | 140 | 85 | 10 |
+| 160 MB, regex | **4.7** | 93 | 57 | 33 |
+| Folder, literal | **6.9** | 147 | 12 | 8.7 |
+| Folder, regex | **7.0** | 174 | 13 | 10 |
+| Folder, `-li` | **7.1** | 248 | 13 | 8.9 |
+| Folder, 168,000 matches | **12** | 224 | 29 | 14 |
+| Peak memory, 1 line | **0.5 MB** | 2.7 MB | 6.1 MB | 6.1 MB |
 
 ripgrep and bgrep print a folder's results in a different order each time. Ours, like GNU's, never changes.
 
