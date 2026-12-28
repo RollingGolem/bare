@@ -25,8 +25,12 @@ fn read_id(root: &Fd, path: &[u8], boot: bool) -> Option<u128> {
     let n = usize::try_from(unsafe { sys::read(f.0, buf.as_mut_ptr(), buf.len()) }).ok()?;
     let s = buf[..n].strip_suffix(b"\n")?;
     let value = if boot {
-        if s.len() != 36 || [8,13,18,23].iter().any(|&i| s[i] != b'-') { return None; }
-        id(&s.iter().copied().filter(|&c| c != b'-').collect::<Vec<_>>())?
+        if s.len() != 36 { return None; }
+        for i in [23,18,13,8] {
+            if buf[i] != b'-' { return None; }
+            buf.copy_within(i+1..36, i);
+        }
+        id(&buf[..32])?
     } else { id(s)? };
     (value != 0).then_some(value)
 }
@@ -136,8 +140,11 @@ pub(super) struct Entry {
 pub(super) struct File {
     fd: Fd, pub stat: Stat, h: [u8; HEADER],
     slots: Vec<(usize, Vec<u8>)>,
-    shared: Vec<(usize, usize, Vec<u8>)>,
+    shared: Vec<(usize, Field, Vec<u8>)>,
 }
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Field { Message, Host, Tag, Comm, Pid, SyslogPid, Source, #[default] Other }
 
 impl File {
     fn header(&mut self, machine: u128) -> Option<()> {
@@ -234,7 +241,7 @@ impl File {
         };
         Some((shared, if compressed { Cow::Owned(zstd::from_slice(&bytes, FIELD_MAX)?) } else { bytes }))
     }
-    pub fn fields(&mut self, e: &Entry, mut visit: impl FnMut(&[u8], &[u8]) -> Option<()>) -> Option<()> {
+    pub fn fields(&mut self, e: &Entry, mut visit: impl FnMut(Field, &[u8]) -> Option<()>) -> Option<()> {
         if self.shared.is_empty() { self.shared.resize_with(1 << CACHE_BITS, Default::default); }
         let mut items = [0; 4*1024];
         let offsets = &mut items[..e.size-64];
@@ -246,15 +253,22 @@ impl File {
             prev = at;
             // Repeated metadata often lives many megabytes behind the current entry.
             let slot = ((at as u32).wrapping_mul(0x9e3779b9) >> (32-CACHE_BITS)) as usize;
-            let (pos, k, bytes) = &self.shared[slot];
+            let (pos, field, bytes) = &self.shared[slot];
             if *pos == at {
-                visit(&bytes[..*k], &bytes[*k+1..])?;
+                if *field != Field::Other { visit(*field, bytes)?; }
             } else {
                 let (shared, p) = self.payload(at)?;
                 let k = sys::find_byte(&p, b'=')?;
-                visit(&p[..k], &p[k+1..])?;
-                if shared && p.len() <= 256 {
-                    let row = (at, k, p.to_vec());
+                let field = match &p[..k] {
+                    b"MESSAGE" => Field::Message, b"_HOSTNAME" => Field::Host,
+                    b"SYSLOG_IDENTIFIER" => Field::Tag, b"_COMM" => Field::Comm,
+                    b"_PID" => Field::Pid, b"SYSLOG_PID" => Field::SyslogPid,
+                    b"_SOURCE_REALTIME_TIMESTAMP" => Field::Source, _ => Field::Other,
+                };
+                let bytes = if field == Field::Other { &[] } else { &p[k+1..] };
+                if field != Field::Other { visit(field, bytes)?; }
+                if shared && bytes.len() <= 256 {
+                    let row = (at, field, bytes.to_vec());
                     self.shared[slot] = row;
                 }
             }
@@ -333,13 +347,16 @@ impl Chain {
     fn bounds(&self, f: &mut File) -> Option<(Entry, Entry)> {
         let (mut first, mut last) = (None, None::<Entry>);
         for part in &self.parts {
-            for i in [part.first, part.end-1] {
+            let mut i = part.first;
+            loop {
                 let pos = self.get(f, i)?;
                 let e = f.entry(pos)?;
                 if last.is_some_and(|p| p.pos > pos || p.seq > e.seq || p.realtime > e.realtime
                     || p.boot == e.boot && p.mono > e.mono) { return None; }
                 first.get_or_insert(e);
                 last = Some(e);
+                if i == part.end-1 { break; }
+                i = part.end-1;
             }
         }
         Some((first?, last?))

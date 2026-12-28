@@ -15,12 +15,17 @@ impl Index {
     }
     fn all(mut v: Vec<Self>) -> Self {
         // At most five filters, and usually just one.
+        if v.len() == 1 { return v.pop().unwrap(); }
         for i in 1..v.len() {
             let len = v[i].len();
             let mut j = i;
             while j > 0 && len < v[j-1].len() { v.swap(j, j-1); j -= 1; }
         }
         Self::All(v)
+    }
+    fn pair(a: Self, b: Self, both: bool) -> Self {
+        let v = vec![a,b];
+        if both { Self::all(v) } else { Self::Any(v) }
     }
     fn select(f: &mut File, q: &Query, boot: Option<u128>) -> Option<Self> {
         let mut part = |key: &[u8], value: &[u8]| {
@@ -48,8 +53,8 @@ impl Index {
         let mut units = vec![];
         for u in &q.units {
             units.push(part(b"_SYSTEMD_UNIT", u)?);
-            units.push(Self::all(vec![part(b"UNIT", u)?, part(b"_SYSTEMD_CGROUP", b"/init.scope")?]));
-            units.push(Self::all(vec![part(b"OBJECT_SYSTEMD_UNIT", u)?, part(b"_UID", b"0")?]));
+            units.push(Self::pair(part(b"UNIT", u)?, part(b"_SYSTEMD_CGROUP", b"/init.scope")?, true));
+            units.push(Self::pair(part(b"OBJECT_SYSTEMD_UNIT", u)?, part(b"_UID", b"0")?, true));
             if u.ends_with(b".slice") { units.push(part(b"_SYSTEMD_SLICE", u)?); }
             // Matching these depends on resolving systemd-coredump through NSS.
             if part(b"COREDUMP_UNIT", u)?.len() > 0 { return None; }
@@ -59,11 +64,10 @@ impl Index {
         for u in &q.user_units {
             let mut own = vec![part(b"_SYSTEMD_USER_UNIT", u)?, part(b"USER_UNIT", u)?];
             if u.ends_with(b".slice") { own.push(part(b"_SYSTEMD_USER_SLICE", u)?); }
-            units.push(Self::all(vec![Self::Any(own), part(b"_UID", uid)?]));
-            units.push(Self::all(vec![
-                Self::Any(vec![part(b"OBJECT_SYSTEMD_USER_UNIT", u)?, part(b"COREDUMP_USER_UNIT", u)?]),
-                Self::Any(vec![part(b"_UID", uid)?, part(b"_UID", b"0")?]),
-            ]));
+            units.push(Self::pair(Self::Any(own), part(b"_UID", uid)?, true));
+            let other = Self::pair(part(b"OBJECT_SYSTEMD_USER_UNIT", u)?, part(b"COREDUMP_USER_UNIT", u)?, false);
+            let owners = Self::pair(part(b"_UID", uid)?, part(b"_UID", b"0")?, false);
+            units.push(Self::pair(other, owners, true));
         }
         if !units.is_empty() { groups.push(Self::Any(units)); }
         if groups.is_empty() {

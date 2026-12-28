@@ -1,12 +1,27 @@
 use super::*;
 use grep::Grep;
 
+fn word(s: &[u8], list: &[u8]) -> Option<usize> { list.split(|&b| b == b' ').position(|v| s == v) }
+
 #[derive(Default, PartialEq)]
 pub(super) enum Action { #[default] Show, Boots, Usage }
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(super) enum Boot { #[default] All, Current, Offset(i32), Id(u128) }
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(super) enum Format { #[default] Short, Precise, Iso, IsoPrecise, Unix, Monotonic, Full, Cat }
+
+#[derive(Clone, Copy)]
+enum Flag { User, System, UserUnit, NoPager, Boots, Usage, Utc, Case, Short(u8) }
+use Flag::*;
+const LONG: &[(&[u8], Flag)] = &[
+    (b"user", User), (b"system", System), (b"user-unit", UserUnit), (b"no-pager", NoPager),
+    (b"list-boots", Boots), (b"disk-usage", Usage), (b"utc", Utc), (b"case-sensitive", Case),
+    (b"dmesg", Short(b'k')), (b"quiet", Short(b'q')), (b"reverse", Short(b'r')),
+    (b"no-hostname", Short(b'W')), (b"full", Short(b'l')), (b"since", Short(b'S')),
+    (b"until", Short(b'U')), (b"grep", Short(b'g')), (b"unit", Short(b'u')),
+    (b"identifier", Short(b't')), (b"priority", Short(b'p')), (b"boot", Short(b'b')),
+    (b"lines", Short(b'n')), (b"output", Short(b'o')),
+];
 
 #[derive(Default)]
 pub(super) struct Query {
@@ -41,42 +56,40 @@ impl Query {
             let (key, mut attached) = if short.is_empty() && args.peek()?.starts_with(b"--") {
                 let s = &args.next()?[2..];
                 let (name, v) = sys::find_byte(s, b'=').map_or((s, None), |i| (&s[..i], Some(&s[i+1..])));
-                if name.len() < 2 { return None; }
-                (name, v)
+                (LONG.iter().find(|(k, _)| *k == name)?.1, v)
             } else {
                 if short.is_empty() { short = args.next()?.strip_prefix(b"-")?; }
-                let (key, rest) = short.split_at_checked(1)?;
+                let (&key, rest) = short.split_first()?;
                 short = rest;
-                (key, (b"butSUnpgo".contains(&key[0]) && !rest.is_empty()).then(|| core::mem::take(&mut short)))
+                (Short(key), (b"butSUnpgo".contains(&key) && !rest.is_empty()).then(|| core::mem::take(&mut short)))
             };
             let mut arg = || attached.take().or_else(|| args.next());
             match key {
-                b"user" => q.user = true,
-                b"system" => q.system = true,
-                b"user-unit" => q.user_units.push(unit(arg()?)?),
-                b"no-pager" => no_pager = true,
-                b"list-boots" if q.action == Action::Show => q.action = Action::Boots,
-                b"disk-usage" if q.action == Action::Show => q.action = Action::Usage,
-                b"utc" => q.utc = true,
-                b"case-sensitive" => case = Some(match attached.take().unwrap_or(b"yes") {
+                User => q.user = true,
+                System => q.system = true,
+                UserUnit => q.user_units.push(unit(arg()?)?),
+                NoPager => no_pager = true,
+                Boots if q.action == Action::Show => q.action = Action::Boots,
+                Usage if q.action == Action::Show => q.action = Action::Usage,
+                Utc => q.utc = true,
+                Case => case = Some(match attached.take().unwrap_or(b"yes") {
                     b"yes"|b"true"|b"1" => true, b"no"|b"false"|b"0" => false, _ => return None,
                 }),
-                b"k" | b"dmesg" => q.kernel = true,
-                b"q" | b"quiet" => q.quiet = true,
-                b"r" | b"reverse" => q.reverse = true,
-                b"W" | b"no-hostname" => q.no_host = true,
-                b"l" | b"full" => (),
-                b"S" | b"since" => q.since = timestamp(arg()?)?,
-                b"U" | b"until" => q.until = timestamp(arg()?)?,
-                b"g" | b"grep" => pattern = Some(arg()?),
-                b"u" | b"unit" => q.units.push(unit(arg()?)?),
-                b"t" | b"identifier" => { let tag = arg()?; if tag.is_empty() || tag.len() > 255 { return None; } q.tags.push(tag); }
-                b"p" | b"priority" => q.priority = Some(match arg()? {
-                    b"emerg"|b"0" => 0, b"alert"|b"1" => 1, b"crit"|b"2" => 2, b"err"|b"3" => 3,
-                    b"warning"|b"4" => 4, b"notice"|b"5" => 5, b"info"|b"6" => 6, b"debug"|b"7" => 7,
-                    _ => return None,
+                Short(b'k') => q.kernel = true,
+                Short(b'q') => q.quiet = true,
+                Short(b'r') => q.reverse = true,
+                Short(b'W') => q.no_host = true,
+                Short(b'l') => (),
+                Short(b'S') => q.since = timestamp(arg()?)?,
+                Short(b'U') => q.until = timestamp(arg()?)?,
+                Short(b'g') => pattern = Some(arg()?),
+                Short(b'u') => q.units.push(unit(arg()?)?),
+                Short(b't') => { let tag = arg()?; if tag.is_empty() || tag.len() > 255 { return None; } q.tags.push(tag); }
+                Short(b'p') => q.priority = Some(match arg()? {
+                    [n @ b'0'..=b'7'] => n-b'0',
+                    p => word(p, b"emerg alert crit err warning notice info debug")? as u8,
                 }),
-                b"b" | b"boot" if !boot => {
+                Short(b'b') if !boot => {
                     boot = true;
                     let v = attached.take().or_else(|| args.next_if(|v| !v.starts_with(b"-") || v.get(1).is_some_and(u8::is_ascii_digit))).unwrap_or(b"0");
                     q.boot = if v == b"all" { Boot::All } else if let Some(x) = id(v) {
@@ -87,18 +100,18 @@ impl Query {
                         if n == 0 { Boot::Current } else { Boot::Offset(if v[0] == b'-' { -n } else { n }) }
                     };
                 }
-                b"n" | b"lines" => {
+                Short(b'n') => {
                     let n = attached.take().or_else(|| args.next_if(|s| !s.starts_with(b"-"))).unwrap_or(b"10");
                     q.oldest = n.starts_with(b"+");
                     q.lines = if n == b"all" { None } else { Some(int(n.strip_prefix(b"+").unwrap_or(n))? as usize) };
                 }
-                b"o" | b"output" => {
-                    q.format = match arg()? {
-                        b"short" => Format::Short, b"short-precise" => Format::Precise,
-                        b"short-iso" => Format::Iso, b"short-iso-precise" => Format::IsoPrecise,
-                        b"short-unix" => Format::Unix, b"short-monotonic" => Format::Monotonic,
-                        b"short-full" => Format::Full, b"cat" => Format::Cat, _ => return None,
-                    };
+                Short(b'o') => {
+                    use Format::*;
+                    let name = arg()?;
+                    q.format = [(b"short".as_slice(), Short), (b"short-precise", Precise),
+                        (b"short-iso", Iso), (b"short-iso-precise", IsoPrecise),
+                        (b"short-unix", Unix), (b"short-monotonic", Monotonic),
+                        (b"short-full", Full), (b"cat", Cat)].iter().find(|(s,_)| *s == name)?.1;
                     q.quiet |= q.format == Format::Cat;
                 }
                 _ => return None,
@@ -143,7 +156,7 @@ fn int(s: &[u8]) -> Option<i32> {
 }
 fn unit(s: &[u8]) -> Option<Vec<u8>> {
     if s.is_empty() || s[0] == b'@' || s.len() > 247 || !s.iter().all(|c| c.is_ascii_alphanumeric() || b"-_.:@".contains(c)) { return None; }
-    Some(if matches!(s.rsplit(|&c| c == b'.').next()?, b"service"|b"socket"|b"target"|b"timer"|b"path"|b"slice"|b"scope"|b"mount"|b"automount"|b"swap"|b"device") && s.contains(&b'.') {
+    Some(if s.iter().rposition(|&c| c == b'.').and_then(|i| word(&s[i+1..], b"service socket target timer path slice scope mount automount swap device")).is_some() {
         s.to_vec()
     } else { [s, b".service"].concat() })
 }
@@ -155,14 +168,12 @@ fn fraction(s: &[u8]) -> Option<u64> {
 fn duration(s: &[u8]) -> Option<u64> {
     let k = s.iter().position(|c| !c.is_ascii_digit() && *c != b'.').unwrap_or(s.len());
     let unit = match s[k..].trim_ascii_start() {
-        b""|b"s"|b"sec"|b"second"|b"seconds" => 1,
-        b"m"|b"min"|b"minute"|b"minutes" => 60,
-        b"h"|b"hr"|b"hour"|b"hours" => 3600,
-        b"d"|b"day"|b"days" => 86400,
-        b"w"|b"week"|b"weeks" => 604800,
+        b"" => 1,
         b"ms"|b"msec" => return number(&s[..k])?.checked_mul(1000),
         b"us"|b"usec" => return number(&s[..k]),
-        _ => return None,
+        u => [(1, b"s sec second seconds".as_slice()), (60, b"m min minute minutes"),
+            (3600, b"h hr hour hours"), (86400, b"d day days"), (604800, b"w week weeks")]
+            .iter().find(|(_, names)| word(u, names).is_some())?.0,
     };
     let mut parts = s[..k].splitn(2, |&c| c == b'.');
     let whole = number(parts.next()?)?.checked_mul(USEC)?;

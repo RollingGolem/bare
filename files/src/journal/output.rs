@@ -1,5 +1,6 @@
 use super::*;
 use args::Format;
+use file::Field::*;
 use select::Span;
 
 fn bytes(n: u64, out: &mut Vec<u8>) {
@@ -142,7 +143,8 @@ impl Clock {
                 if iso {
                     let [a,b] = two((off.unsigned_abs() / 60) as i32);
                     let [c,d] = two((off.unsigned_abs() % 60) as i32);
-                    self.zone = [if off < 0 { b'-' } else { b'+' }, a,b,b':',c,d];
+                    // journalctl signs the whole hours, including for historical sub-hour offsets.
+                    self.zone = [if off/60 < 0 { b'-' } else { b'+' }, a,b,b':',c,d];
                 }
             }
         }
@@ -170,28 +172,27 @@ impl Printer {
         self.boot = e.boot;
         let data = &mut self.scratch;
         data.clear();
-        let mut fields: [Option<core::ops::Range<usize>>; 6] = Default::default();
+        let mut fields: [Option<core::ops::Range<usize>>; Source as usize] = Default::default();
         let mut real = e.realtime;
-        file.fields(e, |name, value| {
-            let i = match name {
-                b"MESSAGE" => 0, b"_HOSTNAME" => 1, b"SYSLOG_IDENTIFIER" => 2, b"_COMM" => 3, b"_PID" => 4, b"SYSLOG_PID" => 5,
-                b"_SOURCE_REALTIME_TIMESTAMP" => {
-                    if value.len() > 1 && value[0] == b'0' { return None; }
-                    real = number(value)?;
-                    if !(1..1 << 55).contains(&real) { real = e.realtime; }
-                    return Some(());
-                }
-                _ => return Some(()),
-            };
-            if i == 0 && fields[0].is_some() && q.grep.is_some() { return None; }
-            if i == 0 && fields[0].is_some() && q.format == Format::Cat { return Some(()); }
+        file.fields(e, |key, value| {
+            if key == Source {
+                if value.len() > 1 && value[0] == b'0' { return None; }
+                real = number(value)?;
+                if !(1..1 << 55).contains(&real) { real = e.realtime; }
+                return Some(());
+            }
+            let i = key as usize;
+            if key == Message && fields[i].is_some() {
+                if q.grep.is_some() { return None; }
+                if q.format == Format::Cat { return Some(()); }
+            }
             if data.len()+value.len() > 2 << 20 { return None; }
             fields[i] = Some(data.len()..data.len()+value.len());
             data.extend(value);
             Some(())
         })?;
-        let field = |i: usize| fields[i].clone().map(|r| &data[r]);
-        let msg = field(0);
+        let field = |i: file::Field| fields[i as usize].clone().map(|r| &data[r]);
+        let msg = field(Message);
         if let Some(re) = &mut q.grep {
             let Some(m) = msg else { return Some(()); };
             if !re.matches(m)? { return Some(()); }
@@ -209,11 +210,11 @@ impl Printer {
         self.clock.put(q.format, t, out);
         let visible = |i| field(i).filter(|p| p.len() < 300 && printable(p));
         if !q.no_host {
-            if let Some(host) = visible(1) { out.push(b' '); out.extend(host); }
+            if let Some(host) = visible(Host) { out.push(b' '); out.extend(host); }
         }
-        let name = visible(2).or_else(|| visible(3));
+        let name = visible(Tag).or_else(|| visible(Comm));
         out.push(b' '); out.extend(name.unwrap_or(b"unknown"));
-        if let Some(pid) = visible(4).or_else(|| visible(5)) { out.push(b'['); out.extend(pid); out.push(b']'); }
+        if let Some(pid) = visible(Pid).or_else(|| visible(SyslogPid)) { out.push(b'['); out.extend(pid); out.push(b']'); }
         out.extend(b": ");
         let indent = out.len()-start - if name.is_none() { 8 } else { 0 };
         let msg = clean(msg, &mut self.cleaned)?;
