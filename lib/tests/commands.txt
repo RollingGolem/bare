@@ -22,6 +22,7 @@ cksum -a sm3 text
 cmp text other
 column -t -s: text
 comm -12 keys keys
+convert test.png -crop 320x180+10+10 +repage work/a.png
 cp text work/copy
 cpio -oHcrc --reproducible <names
 cpio -it <text.cpio
@@ -55,6 +56,7 @@ free -m
 fuser -s text
 gawk {print(NR,$2)} text
 groups
+gtar -cf - text
 gunzip -c text.gz
 gzip -nc text
 gzip -t text.gz
@@ -62,6 +64,7 @@ head -n 5000 text
 hostid
 id -u
 id
+identify -ping -format %wx%h test.png
 install -m644 text work/copy
 ionice
 join keys keys
@@ -80,11 +83,14 @@ lscpu -J -C
 lslocks -p 2147483647 --noheadings -o TYPE,MODE,PATH
 lsof -t -p 2147483647
 lsof -ap 1 -d cwd -Fpf
+magick identify -format %wx%h test.png
+magick test.png -resize 320x180 work/a.png
 md5sum big
 mkdir work/dir
 mkfifo work/f
 mknod work/f p
 mktemp work/t.XXXXXXXX
+montage test.png test.png -tile 2x1 -geometry 128x128+1+1 work/m.png
 mv work/f work/g
 nice -n 1 /bin/sh -c :
 nl -ba text

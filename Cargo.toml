@@ -1,5 +1,5 @@
 [workspace]
-members = ["lib", "archive", "awk", "curl", "diff", "sh", "grep", "files", "py", "sed", "find", "git", "jq", "tar", "zip", "zstd", "all"]
+members = ["lib", "archive", "awk", "curl", "diff", "sh", "grep", "files", "py", "sed", "find", "git", "image", "jq", "tar", "zip", "zstd", "all"]
 resolver = "2"
 
 [workspace.package]
@@ -16,4 +16,7 @@ strip = true
 opt-level = 3
 
 [profile.release.package.zstd]
+opt-level = 3
+
+[profile.release.package.image]
 opt-level = 3

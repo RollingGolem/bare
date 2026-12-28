@@ -18,6 +18,7 @@ sed = { path = "../sed" }
 find = { path = "../find" }
 grep = { path = "../grep" }
 git = { path = "../git" }
+image = { path = "../image" }
 jq = { path = "../jq" }
 py = { path = "../py" }
 tar = { path = "../tar" }

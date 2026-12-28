@@ -78,6 +78,7 @@ fn fixtures() {
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
+        write("test.png", include_bytes!("../../tests/gradient.png"));
         write("names", b"small\ntext\nkeys\n");
         for name in ["out0", "out1", "err0", "err1", "é.txt", "É.txt", "e.txt", "世界"] { write(name, b""); }
         write("records", records.as_bytes());

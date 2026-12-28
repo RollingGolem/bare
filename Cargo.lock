@@ -22,6 +22,7 @@ dependencies = [
  "find",
  "git",
  "grep",
+ "image",
  "jq",
  "py",
  "sed",
@@ -93,6 +94,14 @@ name = "grep"
 version = "0.7.0"
 dependencies = [
  "bare",
+]
+
+[[package]]
+name = "image"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "zip",
 ]
 
 [[package]]
