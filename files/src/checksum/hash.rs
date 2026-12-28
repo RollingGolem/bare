@@ -89,7 +89,7 @@ impl Input {
                 }
                 Crc => sum = self.crc.update::<false>(sum, data),
                 Crc32b => sum = self.crc.update::<true>(sum, data),
-                Sysv => sum = sum.wrapping_add(if rt::has(2) { unsafe { sum::sysv_wide(data) } } else { sum::sysv(data) }),
+                Sysv => sum = sum.wrapping_add(byte_sum(data)),
                 Bsd => sum = sum::bsd(sum as u16, data) as u32,
                 Sha2 => unreachable!(),
             }
