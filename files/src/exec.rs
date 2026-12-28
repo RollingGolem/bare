@@ -59,7 +59,7 @@ fn space(c: u8) -> bool { c == b' ' || (9..=13).contains(&c) }
 fn trim(s: &[u8]) -> &[u8] { &s[s.iter().take_while(|&&c| space(c)).count()..] }
 
 // glibc leaves ENOENT when it retries a spelling like C.UTF-8 as C.utf8.
-fn locale_errno() -> i32 {
+pub(crate) fn locale_errno() -> i32 {
     let loc = bare::locale::cur(0);
     if loc.utf8 && !loc.iso && [b"LC_ALL".as_slice(), b"LC_CTYPE", b"LANG"].into_iter()
         .find_map(|k| rt::getenv(k).filter(|v| !v.is_empty())) != Some(b"C.utf8") { sys::ENOENT } else { 0 }
@@ -100,8 +100,11 @@ pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32
     let mut p = Vec::with_capacity(name.len() + 64);
     let mut denied = false;
     let mut err = None;
-    for dir in path.split(|&c| c == b':') {
-        if dir.len() >= 4096 { continue; }
+    let mut dirs = path.split(|&c| c == b':').peekable();
+    while let Some(dir) = dirs.next() {
+        // glibc leaves the colon after an oversized entry for the next
+        // iteration, so it sees an empty entry unless PATH ended there.
+        let dir = if dir.len() < 4096 { dir } else if dirs.peek().is_some() { b"" } else { break };
         p.clear();
         if !dir.is_empty() { p.extend(dir); p.push(b'/'); }
         p.extend(name);
@@ -110,7 +113,7 @@ pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32
         err = Some(e);
         match e {
             13 => denied = true,
-            2 | 20 | 116 | 19 | 110 => (), // Missing, not a directory, or an unavailable mount.
+            2 | 20 | 36 | 116 | 19 | 110 => (), // Missing, not a directory, too long or an unavailable mount.
             _ => return e,
         }
     }

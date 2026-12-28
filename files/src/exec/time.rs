@@ -77,6 +77,7 @@ Fields include %C command, %x exit status, %e seconds, %E elapsed,
     if pid < 0 { cli::die(125, &[b"cannot fork: ", &sys::strerr(sys::errno())]); }
     if pid == 0 {
         let e = exec(cmd, None, None);
+        if e == 0 { cli::die(126, &[b"cannot run ", cmd[0]]); }
         cli::die(if e == sys::ENOENT { 127 } else { 126 }, &[b"cannot run ", cmd[0], b": ", &sys::strerr(e)]);
     }
     let signals = [sys::SIGINT, sys::SIGQUIT].map(|n| {
