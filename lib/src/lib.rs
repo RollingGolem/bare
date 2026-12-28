@@ -50,7 +50,14 @@ pub static RESCUE: thread::Lock<Option<fn() -> !>> = thread::Lock::new(None);
 #[cold]
 pub fn panicked(name: &str, i: &core::panic::PanicInfo) -> ! {
     if let Some(f) = RESCUE.with(|r| r.take()) { f() }
+    #[cfg(debug_assertions)]
     let _ = sys::write_all(2, format!("{}: internal error at {}:{}\n", name, i.location().map_or("?", |l| l.file()), i.location().map_or(0, |l| l.line())).as_bytes());
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = i;
+        let _ = sys::write_all(2, name.as_bytes());
+        let _ = sys::write_all(2, b": internal error\n");
+    }
     sys::_exit(134)
 }
 // The prebuilt libraries reference the unwinder, but panics abort here.
