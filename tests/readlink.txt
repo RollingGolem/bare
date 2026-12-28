@@ -1,0 +1,5 @@
+readlink -n dir/good
+readlink -v dir/a.c missing
+readlink -ze dir/good dir/bad
+readlink -nf dir/good dir/bad
+readlink -m missing/../file

@@ -1,0 +1,3 @@
+env pwd -L
+PWD=/env env pwd -P
+env pwd -L word

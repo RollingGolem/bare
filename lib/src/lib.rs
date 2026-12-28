@@ -11,6 +11,7 @@ pub mod ids;
 pub mod locale;
 pub mod net;
 pub mod num;
+pub mod path;
 pub mod pattern;
 mod perl;
 pub mod proc;

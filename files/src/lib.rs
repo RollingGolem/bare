@@ -7,6 +7,7 @@ pub mod dircolors;
 pub mod du;
 pub mod head;
 pub mod ls;
+pub mod names;
 pub mod tail;
 pub mod wc;
 

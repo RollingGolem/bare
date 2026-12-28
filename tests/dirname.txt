@@ -1,0 +1,1 @@
+dirname -z / /// /a/ //a/b/c/ /some//file/ . .. '' 'a b'

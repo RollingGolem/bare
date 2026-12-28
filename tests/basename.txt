@@ -1,0 +1,3 @@
+basename -az / /usr/ /a//b/ . .. '' 'a b'
+basename -s .txt file.txt .txt here/file.txt/
+basename one two three

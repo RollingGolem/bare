@@ -41,7 +41,11 @@ pub fn locale() {
     for (k, n) in [(0, &b"LC_CTYPE"[..]), (1, b"LC_COLLATE"), (2, b"LC_TIME")] { crate::locale::set(k, env(b"LC_ALL").or_else(|| env(n)).or_else(|| env(b"LANG")).unwrap_or(b"C")); }
 }
 /// Quotation marks for messages.
-pub fn quote(s: &[u8]) -> Vec<u8> { if crate::locale::cur(0).utf8 { ["\u{2018}".as_bytes(), s, "\u{2019}".as_bytes()].concat() } else { [b"'", s, b"'"].concat() } }
+pub fn quote(s: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    crate::quote::quote(s, crate::quote::Style::Locale, &mut out);
+    out
+}
 
 /// Name, code (a letter's, or anything above 255) and argument: 0 none, 1 needed, 2 only after `=`.
 pub struct Long(pub &'static str, pub u32, pub u8);
