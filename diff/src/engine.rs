@@ -91,11 +91,7 @@ fn columns(c: u32) -> isize {
     if c < 128 { return if (32..127).contains(&c) { 1 } else { -1 }; }
     if (0xdc80..=0xdcff).contains(&c) { return 1; }
     if !locale::cur(0).utf8 || !locale::is(8, c) { return -1; }
-    if (0x20000..0x40000).contains(&c) { return 2; }
-    let i = widths::RUNS.partition_point(|&x| x >> 11 <= c);
-    if i == 0 { return 1; }
-    let x = widths::RUNS[i - 1];
-    if c - (x >> 11) <= (x >> 1) & 1023 { 2 * (x as isize & 1) } else { 1 }
+    locale::width(c) as isize
 }
 pub fn width(c: u32) -> usize { if c >= 128 && !locale::cur(0).utf8 { 1 } else { columns(c).max(0) as usize } }
 

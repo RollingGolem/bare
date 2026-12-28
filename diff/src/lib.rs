@@ -7,7 +7,6 @@ use bare::{cli::{self, Long, Options}, locale, prelude::*, quote::{quote, Style}
 
 mod cmp;
 mod engine;
-mod widths;
 mod options;
 mod compare;
 mod dirs;
