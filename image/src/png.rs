@@ -233,10 +233,13 @@ impl Png {
 
     // An empty rectangle checks the stream without allocating an image.
     pub fn decode(&self, area: [usize;4], dst: &mut [Pixel], stride: usize) -> Option<()> {
+        if area[3].saturating_sub(1).checked_mul(stride)?.checked_add(area[2])? > dst.len() { return None; }
         self.bands(area,dst,stride,&mut |_| {})
     }
 
     pub fn bands(&self, [x,y,w,h]: [usize;4], dst: &mut [Pixel], stride: usize, emit: &mut dyn FnMut(&[Pixel])) -> Option<()> {
+        if self.data.is_empty() || x.checked_add(w)? > self.w || y.checked_add(h)? > self.h ||
+            w > stride || w == 0 && h != 0 { return None; }
         let mut start = 0;
         let bpp = self.bits as usize * channels(self.kind);
         let width = (self.w*bpp).div_ceil(8);
@@ -267,8 +270,8 @@ impl Png {
                     unfilter(&mut row, &prev[1..], bpp.div_ceil(8));
                     if indexed && (0..self.w).any(|i| self.sample(&row[1..],i) >= self.palette.len()) { return None; }
                     if j >= y && j < y+h {
-                        self.pixels(&row[1..], x, &mut dst[start..start+w]);
-                        start += stride;
+                        self.pixels(&row[1..], x, dst.get_mut(start..start+w)?);
+                        start = start.checked_add(stride)?;
                         if start >= dst.len() || j+1 == y+h {
                             emit(&dst[..start.min(dst.len())]);
                             start = 0;

@@ -190,24 +190,37 @@ pub fn apply(p: &png::Png, area: [usize;4], dest: &mut transform::Image) -> Opti
     let (sw,sh,w,h) = (area[2],area[3],dest.w,dest.h);
     let kernel = default_kernel(p.alpha || p.indexed(),w*h > sw*sh);
     pass(Source::File(p,area),(sw,sh),(w,h),kernel,p.alpha,|x,y,v| {
-        dest.pixels[y*w+x] = if dest.wide { v.map(quantum) }
-            else { v.map(|x| (x as f64/257.0+0.5) as u8 as u16*257) };
+        dest.pixels[y*w+x] = dest.hdri.pack(v,dest.wide);
     })
 }
 
-fn quantum(x: f32) -> u16 { (x as f64+0.5) as u16 }
+// JPEG and 16-bit PNG choose channels before rounding HDRI samples.
+#[derive(Default)]
+pub struct Hdri { pub color: bool, pub fractional: bool, pub blend: bool }
 
-pub fn over(px: Sample, bg: Pixel) -> Pixel {
-    if px[3] == 0.0 { return bg; }
-    if px[3] == 65535.0 || bg[3] == 0 { return px.map(quantum); }
-    let a = px[3] as f64 / 65535.0;
-    let mut p = WHITE;
-    for i in 0..3 { p[i] = quantum((a*px[i] as f64 + (1.0-a)*bg[i] as f64) as f32); }
-    p
+impl Hdri {
+    fn pack(&mut self, v: Sample, wide: bool) -> Pixel {
+        self.color |= v[0] != v[1] || v[0] != v[2];
+        if !wide { return v.map(|x| (x as f64/257.0+0.5) as u8 as u16*257); }
+        let p = v.map(|x| (x as f64+0.5) as u16);
+        self.blend |= v[3] != 0.0 && v[3] != 65535.0;
+        if !self.fractional { self.fractional = (0..3).any(|i| v[i] != p[i] as f32); }
+        p
+    }
+
+    pub fn over(&mut self, mut px: Sample, bg: Pixel) -> Pixel {
+        if px[3] == 0.0 { return bg; }
+        if px[3] != 65535.0 && bg[3] != 0 {
+            let a = px[3] as f64 / 65535.0;
+            for i in 0..3 { px[i] = (a*px[i] as f64 + (1.0-a)*bg[i] as f64) as f32; }
+            px[3] = 65535.0;
+        }
+        self.pack(px,true)
+    }
 }
 
 // The thumbnail path samples at fivefold reduction, then boxes at threefold.
-pub fn tile(p: &png::Png, (w,h): (usize,usize), dest: &mut [Pixel], stride: usize, bg: Pixel, thumb: bool) -> Option<()> {
+pub fn tile(p: &png::Png, (w,h): (usize,usize), dest: &mut transform::Image, at: usize, thumb: bool) -> Option<()> {
     let (mut sw,mut sh) = (p.w,p.h);
     let mut src = Source::File(p,[0,0,sw,sh]);
     let kernel = if thumb { Kernel::Sharp } else { default_kernel(p.alpha || p.indexed(), w*h > sw*sh) };
@@ -239,5 +252,5 @@ pub fn tile(p: &png::Png, (w,h): (usize,usize), dest: &mut [Pixel], stride: usiz
         (sw,sh) = (nx,ny);
         src = Source::Pass(&pass2);
     }
-    pass(src,(sw,sh),(w,h),kernel,p.alpha,|x,y,v| dest[y*stride+x] = over(v,bg))
+    pass(src,(sw,sh),(w,h),kernel,p.alpha,|x,y,v| dest.pixels[at+y*dest.w+x] = dest.hdri.over(v,dest.bg))
 }

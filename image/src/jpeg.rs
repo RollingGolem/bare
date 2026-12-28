@@ -189,7 +189,7 @@ fn scan<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gra
     let count = if gray { 1 } else if N == 8 { 3 } else { 6 };
     let mut scan = Scan { freq: [[0;257];4], tokens: Vec::new(), prev: [0;3] };
     scan.tokens.try_reserve_exact(w.div_ceil(N)*h.div_ceil(N)*count*64).ok()?;
-    let mut color = false;
+    let mut color = matches!(input,Input::Pixels(_));
     let mut feed = |band: &[Pixel]| {
         let rows = band.len()/w;
         if !gray && !color { color = !band.iter().all(encode::gray); }
@@ -299,7 +299,7 @@ fn density(phys: Option<[u8;9]>) -> [u8;5] {
 pub fn encode(input: Input, quality: usize) -> Option<Vec<u8>> {
     let (w,h,phys,mut gray) = match &input {
         Input::File(p,[_,_,w,h]) => (*w,*h,p.phys,p.gray()),
-        Input::Pixels(p) => (p.w,p.h,p.phys,p.pixels.iter().all(encode::gray)),
+        Input::Pixels(p) => (p.w,p.h,p.phys,!p.hdri.color && p.pixels.iter().all(encode::gray)),
     };
     let q = [Quant::new(0,quality),Quant::new(1,quality)];
     // Only an RGB file with no colored pixels needs another pass.

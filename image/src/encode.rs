@@ -42,15 +42,22 @@ struct Mode {
 }
 
 impl Mode {
-    fn choose(image: &mut Image) -> Self {
+    fn choose(image: &mut Image) -> Option<Self> {
         let pixels = &mut image.pixels;
         let mut palette = Palette::new(pixels);
         let colors = palette.as_ref().map_or(&pixels[..], |p| &p.colors[..]);
-        let monochrome = colors.iter().all(gray);
-        let mut bits = if (!image.wide || small(&image.bg)) && colors.iter().all(small) { 8 } else { 16 };
+        let monochrome = !(image.wide && image.hdri.color) && colors.iter().all(gray);
+        let mut bits = if !image.hdri.fractional && (!image.wide || small(&image.bg)) && colors.iter().all(small) { 8 } else { 16 };
         if bits == 8 && image.alpha && colors.iter().any(|p| p[3] % 257 != 0) {
             for p in pixels.iter_mut() { p[3] = scale(p[3]) as u16 * 257; }
             palette = Palette::new(pixels);
+        }
+        if bits == 16 && image.alpha {
+            if image.hdri.blend { palette = None; }
+            else if image.hdri.fractional && palette.is_some() && pixels.len() > 256 {
+                // The unrounded palette may exceed 256 colors and retain opaque alpha.
+                return None;
+            }
         }
         image.time |= palette.is_some();
         let mut key = None;
@@ -59,7 +66,7 @@ impl Mode {
             if !monochrome && bits == 8 {
                 p.order();
                 bits = match p.colors.len() { 1..=2 => 1, 3..=4 => 2, 5..=16 => 4, _ => 8 };
-                return Self { bits, kind: 3, key: None, palette: Some(p) };
+                return Some(Self { bits, kind: 3, key: None, palette: Some(p) });
             }
             let mut trans = p.colors.iter().filter(|p| p[3] != 65535);
             alpha = match trans.next() {
@@ -76,7 +83,7 @@ impl Mode {
                 }
             }
         }
-        Self { bits, kind: (!monochrome as u8)*2 + (alpha as u8)*4, key, palette: None }
+        Some(Self { bits, kind: (!monochrome as u8)*2 + (alpha as u8)*4, key, palette: None })
     }
     fn samples(&self, p: Pixel) -> Vec<u8> {
         let n = if self.kind & 2 == 0 { 1 } else { 3 };
@@ -198,7 +205,7 @@ impl Writer {
 
 pub fn png(image: &mut Image, crc: crc::Mode) -> Option<Vec<u8>> {
     let (w,h) = (image.w,image.h);
-    let m = Mode::choose(image);
+    let m = Mode::choose(image)?;
     let mut out = Writer { out: png::SIG.to_vec(), crc };
     let size = |n: usize| (n as u32).to_be_bytes();
     let mut head = [0;13];
@@ -245,7 +252,11 @@ pub fn png(image: &mut Image, crc: crc::Mode) -> Option<Vec<u8>> {
     };
     let start = out.out.len();
     out.out.extend_from_slice(b"\0\0\0\0IDAT\x78\x9c");
-    zip::Encoder::default().deflate(&mut rows, 6, &mut |b| { out.out.extend_from_slice(b); Some(()) })?;
+    zip::Encoder::default().deflate(&mut rows, 6, &mut |b| {
+        out.out.try_reserve(b.len()+20).ok()?;
+        out.out.extend_from_slice(b);
+        Some(())
+    })?;
     out.out.extend(rows.sum.to_be_bytes());
     let len = out.out.len()-start-8;
     out.out[start..start+4].copy_from_slice(&size(len));

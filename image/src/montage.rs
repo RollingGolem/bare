@@ -65,19 +65,22 @@ pub fn render(args: Args, crc: crc::Mode) -> Option<Image> {
         h += height + 2*dy;
         w = w.max(x);
     }
-    let mut pixels = transform::allocate(w,h,bg)?;
+    let mut image = Image {
+        w,h,pixels: transform::allocate(w,h,bg)?, hdri: Default::default(), alpha: bg[3] != 65535,
+        bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, wide: true, time: false, strip: false,
+    };
     for ((p,(tw,th)),(x,y)) in inputs.into_iter().zip(dims).zip(positions) {
-        let dest = &mut pixels[y*w+x..];
         if (tw,th) != (p.w,p.h) {
-            resize::tile(&p,(tw,th),dest,w,bg,thumb)?;
+            resize::tile(&p,(tw,th),&mut image,y*w+x,thumb)?;
         } else {
+            let dest = &mut image.pixels[y*w+x..];
             p.decode([0,0,tw,th],dest,w)?;
             if p.alpha {
                 for row in dest.chunks_mut(w).take(th) {
-                    for v in &mut row[..tw] { *v = resize::over(v.map(f32::from),bg); }
+                    for v in &mut row[..tw] { *v = image.hdri.over(v.map(f32::from),bg); }
                 }
             }
         }
     }
-    Some(Image { w,h,pixels, alpha: bg[3] != 65535, bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, wide: true, time: false, strip: false })
+    Some(image)
 }

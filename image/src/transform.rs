@@ -4,6 +4,7 @@ use bare::path;
 
 pub struct Image {
     pub w: usize, pub h: usize, pub pixels: Vec<Pixel>,
+    pub hdri: resize::Hdri,
     pub alpha: bool, pub bg: Pixel, pub chrm: bool,
     pub page: [usize; 4], pub phys: Option<[u8;9]>, pub dates: Option<(i64,i64)>,
     pub wide: bool, pub time: bool, pub strip: bool,
@@ -123,7 +124,7 @@ fn render(mut args: Args, quality: Option<usize>, crc: crc::Mode) -> Option<Vec<
     let wide = inputs.iter().any(|p| p.bits == 16);
     let fill = if wide { bg } else { bg.map(|v| encode::scale(v) as u16*257) };
     let mut image = Image {
-        w,h, pixels: allocate(w,h,fill)?, alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
+        w,h, pixels: allocate(w,h,fill)?, hdri: Default::default(), alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
         bg, chrm: first.chrm || !encode::gray(&bg) || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
         dates: Some((first.file.ctime,first.file.mtime)), wide, time: first.time || changed || rect.is_some() || files.len()>1, strip,
     };
