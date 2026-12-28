@@ -83,6 +83,7 @@ fn run(args: &[Arg]) -> Option<i32> {
 }
 
 fn finish(opts: Options, paths: Paths, out: Report, missed: bool) -> i32 {
+    let _ = sys::write_all(2, &paths.warnings);
     let _ = sys::write_all(2, &paths.errors);
     if paths.failed { return 1; }
     out.print();

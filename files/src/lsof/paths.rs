@@ -8,7 +8,7 @@ struct Target {
 pub(super) struct Paths {
     files: BTreeMap<Key, usize>, devices: BTreeMap<Device, usize>,
     sockets: BTreeMap<Vec<u8>, usize>,
-    targets: Vec<Target>, found: usize, pub errors: Vec<u8>, pub failed: bool,
+    targets: Vec<Target>, found: usize, pub warnings: Vec<u8>, pub errors: Vec<u8>, pub failed: bool,
 }
 
 // lsof substitutes link targets but keeps the operand's relative spelling, including "." and "..".
@@ -37,11 +37,21 @@ fn expand(arg: &[u8], dir: bool) -> Option<Vec<u8>> {
 impl Paths {
     pub fn new(opts: &Options, fmt: &Format, mounts: &[fs::Mount]) -> Option<Self> {
         let mut points = BTreeSet::new();
+        let mut paths = Paths::default();
         for m in mounts {
-            if !fmt.silent { sys::do_stat(&m.point, true)?; }
+            if m.kind == b"autofs" { continue; }
+            // A namespace can hide a mount below a newer /dev or /tmp.
+            if !fmt.silent && sys::do_stat(&m.point, true).is_none() {
+                if !matches!(sys::errno(), sys::ENOENT | 20) { return None; }
+                paths.warnings.extend(b"lsof: WARNING: can't stat() ");
+                print::escape(&mut paths.warnings, m.kind);
+                paths.warnings.extend(b" file system ");
+                print::escape(&mut paths.warnings, &m.point);
+                paths.warnings.extend(b"\n      Output information may be incomplete.\n");
+                continue;
+            }
             if !opts.operands.is_empty() && opts.filesystem != Some(false) { points.insert(m.point.as_ref()); }
         }
-        let mut paths = Paths::default();
         for &(arg, recurse) in &opts.dirs { paths.tree(expand(arg, true)?, recurse)?; }
         let count = paths.targets.len();
         for &arg in &opts.operands {
