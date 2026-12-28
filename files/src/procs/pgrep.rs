@@ -93,11 +93,6 @@ fn split(s: Arg) -> impl Iterator<Item = Arg> {
     if s.is_empty() { usage(); }
     s.split(|&c| c == b',')
 }
-fn atoi(s: &[u8]) -> i32 {
-    let (neg, s) = match s.trim_ascii_start() { [b'-', r @ ..] => (true, r), [b'+', r @ ..] => (false, r), s => (false, s) };
-    let n = number(&s[..s.iter().take_while(|c| c.is_ascii_digit()).count()]).unwrap_or(0);
-    if neg { n.min(1 << 63).wrapping_neg() as i32 } else { n.min(i64::MAX as u64) as i32 }
-}
 fn numbers(a: Arg, kind: u8, args: Args) -> Vec<u32> {
     let mut v = Vec::new();
     for word in split(a) {

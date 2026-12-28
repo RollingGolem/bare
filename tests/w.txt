@@ -1,0 +1,7 @@
+w -h bare-no-such-user
+w -huosifp bare-no-such-user
+w --short --from --no-header --pids bare-no-such-user
+PROCPS_USERLEN=7 PROCPS_FROMLEN=512 w -h bare-no-such-user
+w --help
+w --no
+w -Q

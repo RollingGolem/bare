@@ -108,20 +108,12 @@ pub(super) fn nproc(args: Args) -> i32 {
 }
 
 fn users() -> usize {
-    let dir = b"/run/systemd/sessions";
-    if let Some(list) = directory(dir) {
-        let (mut seen, mut n) = (false, 0);
-        for (_, kind, name) in sys::entries(&list) {
-            if kind != 8 || name[0] == b'.' { continue; }
-            seen = true;
-            if let Ok(session) = sys::read_file(&[&dir[..], b"/", name].concat()) {
-                if field(&session, b"CLASS=").is_some_and(|v| v.starts_with(b"user")) { n += 1; }
-            }
-        }
-        if seen { return n; }
+    use crate::login::*;
+    if let Some(list) = directory(SESSIONS) {
+        let mut ids = sessions(&list).peekable();
+        if ids.peek().is_some() { return ids.filter_map(Session::read).filter(Session::user).count(); }
     }
-    // Linux utmp, USER_PROCESS with a name.
-    sys::read_file(b"/var/run/utmp").map_or(0, |t| t.as_chunks::<384>().0.iter().filter(|r| r[..2] == [7, 0] && r[44] != 0).count())
+    sys::read_file(UTMP).map_or(0, |t| t.as_chunks::<384>().0.iter().filter(|r| r[..2] == [7, 0] && r[44] != 0).count())
 }
 
 // /proc/uptime, in hundredths of a second.
@@ -147,7 +139,7 @@ pub(super) fn uptime_ns(container: bool) -> u64 {
     }
 }
 
-pub(super) fn summary(out: &mut Vec<u8>, now: i64, ns: u64, mode: u8) -> Result<(), i32> {
+pub(super) fn summary(out: &mut Vec<u8>, now: i64, ns: u64, mode: u8, logged_in: Option<usize>) -> Result<(), i32> {
     if mode == b'r' {
         num(out, now as u64);
         out.push(b' ');
@@ -161,7 +153,7 @@ pub(super) fn summary(out: &mut Vec<u8>, now: i64, ns: u64, mode: u8) -> Result<
         duration(out, ns, mode == b'p');
     }
     if mode != b'p' {
-        let n = users();
+        let n = logged_in.unwrap_or_else(users);
         if mode != b'r' { out.extend(b", "); if n < 10 { out.push(b' '); } }
         num(out, n as u64);
         if mode != b'r' {
@@ -247,7 +239,7 @@ pub(super) fn uptime(args: Args) -> i32 {
         let boot = now.sec - (ns / SECOND) as i64 - i64::from(now.nsec < (ns % SECOND) as i64);
         time::strftime(b"%F %T", &time::local(boot), false, &mut out);
     } else {
-        summary(&mut out, now.sec, ns, mode).unwrap_or_else(|e| die(1, &[b"procps_loadavg: ", &sys::strerr(e)]));
+        summary(&mut out, now.sec, ns, mode, None).unwrap_or_else(|e| die(1, &[b"procps_loadavg: ", &sys::strerr(e)]));
     }
     out.push(b'\n');
     cli::write(&out);

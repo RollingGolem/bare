@@ -1,6 +1,6 @@
 // Process selection and system reports.
 use bare::{cli::{self, Long, Options}, ids, locale, prelude::*, rt, sys, time};
-use crate::{die, say, Buf};
+use crate::{directory, die, say, Buf};
 
 mod host;
 mod pgrep;
@@ -8,6 +8,7 @@ mod pidof;
 mod ps;
 mod top;
 mod vmstat;
+mod w;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
@@ -22,6 +23,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"ps" => ps::run(args),
         b"top" => top::run(args),
         b"vmstat" => vmstat::run(args),
+        b"w" => w::run(args),
         _ => 127,
     }
 }
@@ -36,6 +38,12 @@ fn number(s: &[u8]) -> Option<u64> {
     s.iter().try_fold(0u64, |v, &b| b.is_ascii_digit().then(|| v.saturating_mul(10).saturating_add((b - b'0') as u64)))
 }
 
+fn atoi(s: &[u8]) -> i32 {
+    let (neg, s) = match s.trim_ascii_start() { [b'-', r @ ..] => (true, r), [b'+', r @ ..] => (false, r), s => (false, s) };
+    let n = number(&s[..s.iter().take_while(|c| c.is_ascii_digit()).count()]).unwrap_or(0);
+    if neg { n.min(1 << 63).wrapping_neg() as i32 } else { n.min(i64::MAX as u64) as i32 }
+}
+
 use bare::num::digits as decimal;
 fn num(out: &mut Vec<u8>, n: u64) { out.extend_from_slice(decimal(n, &mut [0; 20])); }
 fn two(out: &mut Vec<u8>, n: u64) { out.extend([b'0' + (n / 10) as u8, b'0' + (n % 10) as u8]); }
@@ -46,14 +54,6 @@ fn field<'a>(buf: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     buf.split(|&c| c == b'\n').find_map(|line| line.strip_prefix(name).map(<[u8]>::trim_ascii))
 }
 fn value(s: &[u8]) -> u64 { words(s).next().and_then(number).unwrap_or(0) }
-
-fn directory(path: &[u8]) -> Option<Vec<u8>> {
-    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC | 0o200000, 0) };
-    if fd < 0 { return None; }
-    let entries = sys::list(fd);
-    unsafe { sys::close(fd); }
-    entries.ok()
-}
 
 // Linux exports start and CPU times at USER_HZ (100 on x86-64).
 const HZ: u64 = 100;

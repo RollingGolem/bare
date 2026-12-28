@@ -154,6 +154,7 @@ static TOOLS: &[Tool] = &[
     ("users", "coreutils", files::sessions::main),
     ("vdir", "coreutils", files::ls::main),
     ("vmstat", "procps-ng", files::procs::main),
+    ("w", "procps-ng", files::procs::main),
     ("wc", "coreutils", files::wc::main),
     ("which", "which", files::which::main),
     ("who", "coreutils", files::sessions::main),

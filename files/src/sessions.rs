@@ -7,14 +7,8 @@ const WHO: &[Long] = &[
     Long("process", 112, 0), Long("runlevel", 114, 0), Long("short", 115, 0), Long("time", 116, 0),
     Long("users", 117, 0), Long("writable", 84, 0), Long("lookup", 258, 0), Long("help", 256, 0), Long("version", 257, 0),
 ];
-const UTMP: &[u8] = b"/var/run/utmp";
-const SESSIONS: &[u8] = b"/run/systemd/sessions/";
-#[derive(Default)]
-struct Login {
-    kind: u8, pid: i32, at: i64, name: Vec<u8>, line: Vec<u8>, host: Vec<u8>, id: Vec<u8>, term: i16, exit: i16,
-}
+use crate::login::{self, Login, Session, SESSIONS, UTMP};
 impl Login {
-    fn user(&self) -> bool { self.kind == 7 && !self.name.is_empty() }
     fn when(&self) -> Vec<u8> {
         let mut result = vec![];
         time::strftime(if locale::cur(2).utf8 { b"%Y-%m-%d %H:%M" } else { b"%b %e %H:%M" }, &time::local(self.at), false, &mut result);
@@ -34,56 +28,23 @@ impl Login {
         (mark, idle)
     }
 }
-fn field(s: &[u8]) -> Vec<u8> { s[..rt::memchr(s, 0).unwrap_or(s.len())].to_vec() }
-fn number(s: &[u8]) -> Option<i64> { core::str::from_utf8(s).ok()?.parse().ok() }
 fn read_entries(file: &[u8], check: bool) -> Option<Vec<Login>> {
-    let mut entries = vec![];
-    if file == UTMP && sys::is_dir(SESSIONS) {
-        let b = sys::read_file(UTMP).ok()?;
-        let boot = b.chunks_exact(384).find(|b| b[..2] == [2, 0])?;
-        entries.push(Login { kind: 2, at: u32::from_ne_bytes(boot[340..344].try_into().unwrap()) as i64, ..Login::default() });
-        let mut names = vec![];
-        unsafe {
-            let d = sys::opendir(sys::cstr(SESSIONS).as_ptr());
-            if d.is_null() { return None; }
-            loop {
-                let e = sys::readdir(d);
-                if e.is_null() { break; }
-                let id = sys::from_c((*e).name.as_ptr());
-                if !id.starts_with(b".") && !id.ends_with(b".ref") { names.push(id); }
-            }
-            sys::closedir(d);
-        }
-        names.sort_unstable_by(|a, b| crate::ls::version(a, b));
-        for id in names {
-            let data = sys::read_file(&[SESSIONS, &id].concat()).ok()?;
-            let get = |k: &[u8]| data.split(|&c| c == b'\n').find_map(|l| l.strip_prefix(k)).unwrap_or_default();
-            let (seat, tty) = (get(b"SEAT="), get(b"TTY="));
-            if seat.is_empty() && tty.is_empty() { continue; }
-            let pid = number(get(b"LEADER=")).unwrap_or(0) as i32;
-            let kind = if get(b"CLASS=").starts_with(b"user") { 7 } else { 6 };
-            if check && kind == 7 && pid > 0 && unsafe { sys::kill(pid, 0) } < 0 && sys::errno() == 3 { continue; }
-            let at = number(get(b"REALTIME="))? / 1_000_000;
-            let name = get(b"USER=");
-            let mut host = get(b"REMOTE_HOST=");
-            if host.is_empty() && get(b"TYPE=") == b"x11" { host = get(b"DISPLAY="); }
-            for line in [seat, tty] {
-                if !line.is_empty() {
-                    entries.push(Login { kind, pid, at, name: name.to_vec(), line: line.to_vec(), host: host.to_vec(), id: id.clone(), ..Login::default() });
-                }
-            }
-        }
-    } else if file != b"/dev/null" {
-        let Some(st) = sys::do_stat(file, true) else { return Some(entries) };
-        if st.mode & sys::S_IFMT != sys::S_IFREG || st.size > 16 << 20 { return None; }
-        let bytes = sys::read_file(file).ok()?;
-        for b in bytes.chunks_exact(384) {
-            if b[1] != 0 || b[0] > 8 { continue; }
-            let i = |k| i32::from_ne_bytes(b[k..k+4].try_into().unwrap());
-            let name = field(&b[44..76]);
-            entries.push(Login { kind: b[0], pid: i(4), at: i(340) as u32 as i64, name,
-                line: field(&b[8..40]), host: field(&b[76..332]), id: field(&b[40..44]), term: i(332) as i16, exit: (i(332) >> 16) as i16 });
-        }
+    if file == b"/dev/null" { return Some(vec![]); }
+    if file != UTMP || !sys::is_dir(SESSIONS) { return login::utmp(file); }
+    let boot = login::utmp(file)?.into_iter().find(|l| l.kind == 2)?;
+    let mut entries = vec![boot];
+    let list = directory(SESSIONS)?;
+    let mut names: Vec<_> = login::sessions(&list).collect();
+    names.sort_unstable_by(|a, b| crate::ls::version(a, b));
+    for id in names {
+        let data = Session::read(id)?;
+        let seat = data.get(b"SEAT=");
+        if seat.is_empty() && data.get(b"TTY=").is_empty() { continue; }
+        let mut row = data.login(id)?;
+        if check && row.kind == 7 && row.pid > 0 && unsafe { sys::kill(row.pid, 0) } < 0 && sys::errno() == 3 { continue; }
+        if row.host.is_empty() && data.get(b"TYPE=") == b"x11" { row.host.extend(data.get(b"DISPLAY=")); }
+        if !seat.is_empty() { entries.push(Login { line: seat.to_vec(), ..row.clone() }); }
+        if !row.line.is_empty() { entries.push(row); }
     }
     Some(entries)
 }

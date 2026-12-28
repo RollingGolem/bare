@@ -14,7 +14,7 @@ fn fixed(out: &mut Vec<u8>, f: f32, tenth: bool) {
 fn load(out: &mut Vec<u8>) {
     out.extend(b"top -");
     let ns = host::upticks().unwrap_or(0) * (host::SECOND / HZ);
-    let _ = host::summary(out, sys::now(0).sec, ns, 0);
+    let _ = host::summary(out, sys::now(0).sec, ns, 0, None);
 }
 
 fn task_time(out: &mut Vec<u8>, ticks: u64) {

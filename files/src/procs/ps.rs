@@ -3,7 +3,7 @@ use core::cell::OnceCell;
 use core::cmp::Ordering;
 mod format;
 mod print;
-mod systemd;
+pub(super) mod systemd;
 use format::{column, fields, Column, Key::{self, *}};
 use print::Output;
 

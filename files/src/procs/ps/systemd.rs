@@ -6,7 +6,7 @@ fn path(data: &[u8]) -> Option<&[u8]> {
     Some(s.strip_suffix(b" (deleted)").unwrap_or(s))
 }
 
-pub(super) fn root() -> Option<Vec<u8>> {
+pub(in crate::procs) fn root() -> Option<Vec<u8>> {
     let file = sys::read_file(b"/proc/1/cgroup").ok()?;
     let s = path(&file)?;
     Some(s.strip_suffix(b"/init.scope").unwrap_or(s).to_vec())
@@ -36,7 +36,7 @@ fn manager<'a>(parts: &mut impl Iterator<Item = &'a [u8]>) -> (&'a [u8], &'a [u8
     (slice, b"")
 }
 
-pub(super) fn show(out: &mut Vec<u8>, name: &[u8], data: &[u8], root: &[u8]) {
+pub(in crate::procs) fn show(out: &mut Vec<u8>, name: &[u8], data: &[u8], root: &[u8]) {
     let Some(raw) = path(data) else { return; };
     let path = raw.strip_prefix(root).filter(|s| s.starts_with(b"/")).unwrap_or(raw);
     let mut parts = path.split(|&c| c == b'/').filter(|s| !s.is_empty());

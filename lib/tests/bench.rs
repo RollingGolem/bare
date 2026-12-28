@@ -226,7 +226,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         let scripts = matches!(tool, "gunzip" | "zcat" | "tar");
         let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
-        let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
+        let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "w" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
         if status[0] != status[1] || status[0] > 1 && !(tool == "yes" && status[0] == 141) ||
             !varying && !same("out0", "out1") || !same("err0", "err1") {
             cli::say(&[format!("mismatch {case} {status:?} ").as_bytes(), &sys::read_file(b"err0").unwrap()]);

@@ -2,6 +2,7 @@
 #![no_std]
 #[macro_use]
 extern crate alloc;
+mod login;
 pub mod cat;
 pub mod checksum;
 pub mod column;
@@ -50,6 +51,14 @@ pub mod xxd;
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 
 use cli::quote as quoted;
+
+fn directory(path: &[u8]) -> Option<Vec<u8>> {
+    let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC | 0o200000, 0) };
+    if fd < 0 { return None; }
+    let entries = sys::list(fd);
+    unsafe { sys::close(fd); }
+    entries.ok()
+}
 
 fn category(k: &[u8]) -> &'static [u8] {
     [b"LC_ALL".as_slice(), k, b"LANG"].iter().find_map(|n| rt::getenv(n).filter(|s| !s.is_empty())).unwrap_or(b"C")

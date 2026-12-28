@@ -162,6 +162,8 @@ uptime
 users
 vdir text
 vmstat
+w
+w -h bare-no-such-user
 wc -l small
 wc -l big
 wc big
