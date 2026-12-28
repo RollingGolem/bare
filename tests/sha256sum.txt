@@ -1,0 +1,14 @@
+printf abc | sha256sum
+sha256sum -b t empty long odd/* 'dir/a b'
+sha256sum -z --tag odd/* bin
+sha256sum -t nonl - - < bin
+sha256sum --tag nonl odd/* | sha256sum -c
+printf 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855 *empty\r\n' | sha256sum --check --quiet
+{ sha256sum empty; printf 'junk\n%064d  t\n%064d  missing\n' 0 0; } | sha256sum -cw --strict
+{ sha256sum t; printf '%064d  missing\n' 0; } | sha256sum -c --ignore-missing
+printf '%064d  missing\n' 0 | sha256sum -c --ignore-missing
+printf '%064d  t\n' 0 | sha256sum -c --status
+sha256sum -cz t
+sha256sum -c dir missing
+sha256sum t dir missing
+sha256sum t >/dev/full

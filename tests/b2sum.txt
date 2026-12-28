@@ -1,0 +1,5 @@
+printf abc | b2sum
+b2sum -l8 --tag empty long
+b2sum -l256 bin odd/* | b2sum -c
+b2sum -l9 t
+b2sum -l520 t

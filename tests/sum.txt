@@ -1,0 +1,4 @@
+printf abc | sum
+sum -r empty t long bin
+sum -s empty t long bin
+sum --sysv -r - t < bin

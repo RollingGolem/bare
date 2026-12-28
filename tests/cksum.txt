@@ -1,0 +1,20 @@
+printf 123456789 | cksum
+cksum empty t bin long 'dir/a b'
+cksum -a crc32b --raw bin
+cksum -a sysv --raw t
+cksum -a bsd -z bin long
+cksum -a sha2 -l384 --raw long
+cksum -a sha3 -l224 --base64 t bin long
+cksum -a sha3 -l256 --untagged -b odd/* long
+cksum -a sha3 -l384 --raw bin
+cksum -a sha3 -l512 t long
+cksum -a sm3 --base64 empty long
+cksum -a blake2b -l248 --base64 --untagged bin
+{ cksum -a sha2 -l224 bin; cksum -a sm3 --base64 long; cksum -a sha3 -l512 t; cksum -a blake2b -l64 odd/*; } | cksum -cw
+cksum -a sha3 -l256 --untagged --base64 bin | cksum -a sha3 -c
+cksum -a sha3
+cksum -a sha256 -l256
+cksum -a crc -c t
+cksum --raw t bin
+cksum --raw --base64 bin
+cksum --algorithm=sha

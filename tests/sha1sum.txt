@@ -1,0 +1,2 @@
+printf abc | sha1sum
+sha1sum --tag empty bin long
