@@ -47,13 +47,14 @@ pub fn read(files: Args, crc: crc::Mode) -> Option<Vec<Png>> {
     Some(inputs)
 }
 
-fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
+fn render(mut args: Args, jpeg: bool, crc: crc::Mode) -> Option<Image> {
     let strip = args.last().copied() == Some(b"-strip");
     if strip { args = &args[..args.len()-1]; }
     let reset = args.last().copied() == Some(b"+repage");
     if reset { args = &args[..args.len()-1]; }
     let mut resize = None;
     let (files, rect, side) = match args {
+        [path] if jpeg && filename(path) => (args,None,false),
         [path, b"-resize", geo] if filename(path) => { resize = Some(*geo); (&args[..1], None, false) }
         [path, b"-crop", geo] if filename(path) => (&args[..1], Some(crop(geo)?), false),
         [files @ .., op @ (b"+append" | b"-append")] if files.len() >= 2 => (files, None, op == b"+append"),
@@ -72,9 +73,10 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         page = [first.w,first.h,x,y];
     }
     if reset { page = [w,h,0,0]; }
+    let bg = if jpeg && files.len() == 1 { WHITE } else { first.bg? };
     let mut image = Image {
-        w,h, pixels: allocate(w,h,first.bg?)?, alpha: inputs.iter().any(|p| p.alpha),
-        bg: first.bg?, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
+        w,h, pixels: allocate(w,h,bg)?, alpha: inputs.iter().any(|p| p.alpha),
+        bg, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
         dates: Some((first.file.ctime,first.file.mtime)), strip,
     };
     let indexed = first.indexed();
@@ -92,13 +94,22 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
 // Keep output unnamed until the complete operation succeeds. Never replace a name.
 pub fn run(words: Args, montage: bool, crc: crc::Mode) -> Option<()> {
     let (&dest,args) = words.split_last()?;
-    if !filename(dest) || !dest[dest.len().checked_sub(4)?..].eq_ignore_ascii_case(b".png") { return None; }
+    if !filename(dest) { return None; }
+    let ext = &dest[dest.iter().rposition(|&c| c == b'.')?..];
+    let jpeg = ext.eq_ignore_ascii_case(b".jpg") || ext.eq_ignore_ascii_case(b".jpeg");
+    if !jpeg && !ext.eq_ignore_ascii_case(b".png") || jpeg && montage { return None; }
+    let (args,quality) = match args {
+        [a @ .., b"-quality", n] if jpeg => (a,number(n)?),
+        [b"-quality", n, a @ ..] if jpeg => (a,number(n)?),
+        _ => (args,92),
+    };
+    if !(1..=100).contains(&quality) { return None; }
     let (dir,leaf) = (path::dir(dest),cli::base(dest));
     let base = fs::root(&[if dir.starts_with(b"/") { b"/" } else { b"." }]).ok()?;
     let dir = if matches!(dir,b"/" | b".") { base } else { base.source_dir(dir.strip_prefix(b"/").unwrap_or(dir),fs::PATH).ok()? };
     if !matches!(sys::stat_at(dir.0,&sys::cstr(leaf),false), Err(sys::ENOENT)) { return None; }
-    let mut image = if montage { montage::render(args,crc)? } else { render(args,crc)? };
-    let data = encode::png(&mut image,crc)?;
+    let mut image = if montage { montage::render(args,crc)? } else { render(args,jpeg,crc)? };
+    let data = if jpeg { jpeg::encode(image,quality)? } else { encode::png(&mut image,crc)? };
     if !limits(1, data.len() as u64) { return None; }
     let tmp = fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_RDWR, 0o666).ok()?;
     sys::write_all(tmp.0,&data).ok()?;

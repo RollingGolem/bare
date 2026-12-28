@@ -10,6 +10,7 @@ mod transform;
 mod encode;
 mod resize;
 mod montage;
+mod jpeg;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
