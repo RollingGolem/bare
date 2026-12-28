@@ -272,8 +272,8 @@ pub(super) unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
                     ($($i:expr),*) => { $({
                         let ab: u64;
                         core::arch::asm!(
-                            "add {h}, [{p} + {off}]", "andn {y}, {e}, {g}", "mov {x}, {f}", "and {x}, {e}",
-                            "add {h}, {y}", "add {h}, {x}",
+                            "mov {x}, {f}", "xor {x}, {g}", "add {h}, [{p} + {off}]", "and {x}, {e}",
+                            "xor {x}, {g}", "add {h}, {x}",
                             "rorx {x}, {e}, 14", "rorx {y}, {e}, 18", "xor {x}, {y}", "rorx {y}, {e}, 41", "xor {x}, {y}",
                             "add {h}, {x}",
                             "rorx {x}, {a}, 28", "rorx {y}, {a}, 34", "xor {x}, {y}", "rorx {y}, {a}, 39", "xor {x}, {y}",
