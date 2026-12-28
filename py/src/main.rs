@@ -9,6 +9,7 @@ extern crate alloc;
 use bare::prelude;
 use bare::{cli, rt, sys};
 use prelude::*;
+mod asm;
 mod builtin;
 mod code;
 mod files;

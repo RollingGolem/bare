@@ -13,7 +13,10 @@ impl<T> Rc<T> {
     #[allow(clippy::mut_from_ref)] #[inline(always)] pub fn m(&self) -> &mut T { unsafe { &mut *self.0.as_ref().v.get() } }
     pub fn is(&self, o: &Rc<T>) -> bool { self.0 == o.0 }
     pub fn alone(&self) -> bool { unsafe { self.0.as_ref().n.get() == 1 } }
+    pub fn addr(&self) -> usize { self.0.as_ptr() as usize }
 }
+/// Where the shared value is, from its count.
+pub const BODY: usize = 8;
 impl<T> core::ops::Deref for Rc<T> { type Target = T; #[inline(always)] fn deref(&self) -> &T { self.m() } }
 impl<T> Clone for Rc<T> { #[inline(always)] fn clone(&self) -> Rc<T> { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() + 1); Rc(self.0, PhantomData) } }
 impl<T> Drop for Rc<T> { #[inline(always)] fn drop(&mut self) { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() - 1); if n.get() == 0 { unsafe { drop(Box::from_raw(self.0.as_ptr())) } } } }
@@ -87,7 +90,7 @@ impl Class { pub fn find(&self, n: u32) -> Option<&V> { self.own.iter().find(|x|
 pub const ANY: u8 = 0; pub const INT: u8 = 1; pub const FLOAT: u8 = 2; pub const BOOL: u8 = 3; const EMPTY: u8 = 4;
 /// All ints, all floats or all bools are kept as such, without tags. The JIT knows these places.
 #[repr(C)]
-pub struct List { pub kind: u8, len: u32, cap: u32, p: *mut u8 }
+pub struct List { pub kind: u8, pub len: u32, pub cap: u32, pub p: *mut u8 }
 fn wide(kind: u8) -> usize { match kind { ANY => 16, BOOL => 1, _ => 8 } }
 fn fit(v: &V) -> u8 { match v { V::Int(_) => INT, V::Float(_) => FLOAT, V::Bool(_) => BOOL, _ => ANY } }
 impl List {

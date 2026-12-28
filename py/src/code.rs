@@ -10,8 +10,8 @@ pub enum O {
     /** a += b, where text and lists grow in place */ Grow, Neg, Pos, Not,
     /** a = b */ Move, /** a = global b */ Get, /** global a = b */ Set, /** The same for a variable shared with inner functions: b is where its cell is. */ CellGet, CellSet, /** and for one of an outer function: b is which. */ FreeGet, FreeSet, /** Makes a shared one of register a. */ Share, /** Over if a isn't set. */ Check, CheckGlobal, Unset, UnsetGlobal,
     Attr, SetAttr, Item, SetItem, DelItem, /** a = b[from c on: start, end, step] */ Slice, SetSlice,
-    /** Of c things from b on */ List, Tuple, Dict, SetOf, Push, PushAll, Put, PutAll, Join, Freeze,
-    /** Registers a to a+2 go through b: what it is, and where. */ Iter, /** a = the next of b, or past c. */ Next, /** Into the x registers from a on. */ NextAll, /** Lets go of an unfinished one. */ Done, /** The c things of b into the registers from a on; */ Unpack, /** or with a list in the middle: c before, x after. */ Spread,
+    /** Of c things from b on */ List, Tuple, Dict, SetOf, Push, /** a.append(b) */ Append, PushAll, Put, PutAll, Join, Freeze,
+    /** Registers a to a+2 go through b: what it is, and where. */ Iter, /** The same for range(the c numbers from b on). */ Range, /** a = the next of b, or past c. */ Next, /** Into the x registers from a on. */ NextAll, /** Lets go of an unfinished one. */ Done, /** The c things of b into the registers from a on; */ Unpack, /** or with a list in the middle: c before, x after. */ Spread,
     /** a = b(c arguments after b) */ Call, /** x: which names they have */ CallNamed, /** b(*b+1, **b+2) */ CallAll, /** a = b.x(c arguments after b); w: an iterator will do */ Method, MethodNamed,
     Fun, Class, Format, /** Sums up in a and a+1. */ Sum, /** Keeps the least (c is 0) or most in a. */ Best, IsFile, Fail,
     Jump, /** Past, if a is false or true. */ Unless, When, Return, Yield, YieldAll, /** The start of a loop, and how often it ran. */ Loop,
@@ -94,6 +94,7 @@ impl<'a> C<'a> {
         let base = self.top;
         match x {
             S::Expr(E::Const(_)) => {}
+            S::Expr(E::Call(f, a, k)) if k.is_empty() && matches!((&**f, &a[..]), (E::Attr(_, n), [e]) if *n == N::append as u32 && !matches!(e, E::Star(_) | E::Comp(3, ..))) => { let E::Attr(o, _) = &**f else { return }; let o = self.left(o, &a[0]); let v = self.ex(&a[0], None); self.op(O::Append, o, v, 0); }
             S::Expr(e) => { let r = self.ex(e, None); if r & LAST != 0 { self.op(O::Unset, r & !LAST, 0, 0); } }
             S::Assign(t, e) => self.assign(t, e),
             S::Aug(t, op, e) => self.aug(t, *op, e),
@@ -169,8 +170,10 @@ impl<'a> C<'a> {
     // ---- loops ----
     fn each(&mut self, t: &E, i: &E, body: &mut dyn FnMut(&mut C<'a>), last: Option<&[S]>) {
         let base = self.top; let it = self.temp(); self.temp(); self.temp();
-        let v = if let E::Call(f, a, k) = i { if let E::Attr(o, n) = &**f { self.method(o, *n, a, k, None, true) } else { self.ex(i, None) } } else { self.ex(i, None) };
-        self.op(O::Iter, it, v, 0); self.top = it as usize + 3;
+        match i {
+            E::Call(f, a, k) if k.is_empty() && (1..4).contains(&a.len()) && matches!(&**f, E::Name(n) if self.t.at[*n as usize].1 == BUILTIN && self.t.at[*n as usize].2 == N::range as u32) && !a.iter().any(|e| matches!(e, E::Star(_))) => { let b = self.row(a); self.op(O::Range, it, b, a.len() as u16); }
+            _ => { let v = if let E::Call(f, a, k) = i { if let E::Attr(o, n) = &**f { self.method(o, *n, a, k, None, true) } else { self.ex(i, None) } } else { self.ex(i, None) }; self.op(O::Iter, it, v, 0); }
+        } self.top = it as usize + 3;
         let enter = self.jump(None); let head = self.op(O::Loop, 0, 0, 0); let was = self.set.clone();
         // The step is at the end of a round; the first one jumps there.
         self.loops.push(Loop { breaks: vec![], again: head, next: vec![enter], iter: Some(it) });

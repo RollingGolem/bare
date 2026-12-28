@@ -31,6 +31,7 @@ fn pair(a: &V, b: &V) -> u8 { match (a, b) { (V::Int(_), V::Int(_)) => 1, (V::Fl
 fn holder(o: &V, i: &V) -> u8 { match (o, i) { (V::List(l), V::Int(_)) => 1 + l.kind, (V::Tuple(_), V::Int(_)) => 6, _ => 7 } }
 
 const NONE: usize = usize::MAX;
+pub const DEEP: usize = 950;
 /// From pc until it returns, or yields.
 pub fn exec(c: &'static Code, r: *mut V, mut pc: usize) -> V {
     let ops = c.ops.as_ptr() as *mut Op; let top = unsafe { r.add(c.regs) };
@@ -49,31 +50,24 @@ pub fn exec(c: &'static Code, r: *mut V, mut pc: usize) -> V {
                 O::Move => { let v = take(c, r, p.b); put(r, p.a, v); }
                 O::Jump => pc = p.to(),
                 O::Unless | O::When => { let v = see(c, r, p.a); let y = if let V::Bool(b) = v { note(&mut p.t, 1); *b } else { note(&mut p.t, 2); let y = truth(v); done(r, p.a); y }; if y == (p.o == O::When) { pc = p.to(); } }
-                O::Next => {
-                    let i = r.add(p.b as usize); let at = &mut *i.add(1);
-                    let v = match (&*i, at) {
-                        (V::Int(st), V::Int(x)) => { note(&mut p.t, 1); let V::Int(left) = &mut *i.add(2) else { core::hint::unreachable_unchecked() }; if *left == 0 { None } else { *left -= 1; let v = *x; *x = v.wrapping_add(*st); Some(V::Int(v)) } }
-                        (V::List(l), V::Int(x)) => { let k = *x as usize; note(&mut p.t, 2 + l.kind); if k < l.len() { *x += 1; Some(l.at(k)) } else { None } }
-                        (V::Tuple(l), V::Int(x)) => { let k = *x as usize; note(&mut p.t, 7); if k < l.len() { *x += 1; Some(l[k].clone()) } else { None } }
-                        (V::Iter(l), _) => { note(&mut p.t, 8); let v = l.m().next(); g().top = top; v }
-                        _ => over("a lost iterator"),
-                    };
-                    match v { Some(v) => { note(&mut p.u, v.tag()); put(r, p.a, v); } None => { clear(i); pc += p.c as usize - 1; } }
-                }
-                O::NextAll => { if next_all(r, p) { g().top = top; } else { g().top = top; clear(r.add(p.b as usize)); pc += p.c as usize - 1; } }
+                O::Next => if !next(r, p) { pc += p.c as usize - 1; } else if p.t == 8 { g().top = top; },
+                O::NextAll => { let y = next_all(r, p); g().top = top; if !y { clear(r.add(p.b as usize)); pc += p.c as usize - 1; } }
                 O::Loop => {
                     p.x = p.x.wrapping_add(1);
                     if p.x >= jit::LOOPS { pc = jit::loop_at(c, r, pc - 1); g().top = top; }
                 }
                 O::Call => {
                     let b = r.add(p.b as usize);
-                    if let V::Fun(f) = &*b { if f.code.simple(p.c as usize) { let v = enter(f.code, b.add(1)); clear(b); g().top = top; note(&mut p.t, v.tag()); put(r, p.a, v); continue; } }
+                    if let V::Fun(f) = &*b { if f.code.simple(p.c as usize) { if p.t == 0 { c.jit.call(pc - 1, f.code); } let v = enter(f.code, b.add(1)); clear(b); g().top = top; note(&mut p.t, v.tag()); put(r, p.a, v); continue; } }
                     step(c, p, r); g().top = top; let k = (*r.add(p.a as usize)).tag(); note(&mut p.t, k);
                 }
                 O::Item => { let (o, k) = (see(c, r, p.b), see(c, r, p.c)); note(&mut p.t, holder(o, k)); step(c, p, r); let k = (*r.add(p.a as usize)).tag(); note(&mut p.u, k); }
                 O::SetItem => { let (o, k) = (see(c, r, p.a), see(c, r, p.b)); let h = holder(o, k); note(&mut p.t, h); step(c, p, r); }
+                O::SetAttr => { if p.t == 0 { p.t = 1; if let V::Obj(o) = see(c, r, p.a) { c.jit.meet(pc - 1, &o.class); } } step(c, p, r); }
                 O::Get => { let v = (*g().base.add(p.b as usize)).clone(); if let V::Undef = v { over("an unset name") } note(&mut p.t, v.tag()); put(r, p.a, v); }
-                O::Attr | O::Method | O::Push => { step(c, p, r); g().top = top; if p.o != O::Push { let k = (*r.add(p.a as usize)).tag(); note(&mut p.t, k); } }
+                O::Attr | O::Method => {
+                    if p.o == O::Attr && p.t == 0 { if let V::Obj(o) = see(c, r, p.b) { c.jit.meet(pc - 1, &o.class); } }
+                    step(c, p, r); g().top = top; { let k = (*r.add(p.a as usize)).tag(); note(&mut p.t, k); } }
                 O::Return => {
                     let v = if p.b & CONST == 0 && c.def != 0 { let q = r.add((p.b & !LAST) as usize); let v = ptr::read(q); *(q as *mut u8) = 0; v } else { see(c, r, p.b).clone() };
                     if !c.class { for i in 0..c.regs { clear(r.add(i)); } }
@@ -89,9 +83,10 @@ impl Code { #[inline(always)] pub fn simple(&self, n: usize) -> bool { self.para
 /// Runs a function whose arguments are in place, right behind the function itself.
 #[inline(always)]
 pub unsafe fn enter(c: &'static Code, r: *mut V) -> V {
+    if let Some(f) = c.jit.ready() { return core::mem::transmute::<jit::Two, V>(f(r)); }
     for i in &c.unset { ptr::write(r.add(*i as usize), V::Undef); }
-    g().deep += 1; if g().deep > 950 { over("deep recursion") }
-    let v = if let Some(f) = c.jit.ready() { f(r) } else { jit::called(c, r); exec(c, r, 0) }; g().deep -= 1; v
+    g().deep += 1; if g().deep > DEEP { over("deep recursion") }
+    jit::called(c, r); let v = exec(c, r, 0); g().deep -= 1; v
 }
 /// Puts arguments where the function wants them: n by position are there already.
 unsafe fn bind(f: &Fun, r: *mut V, n: usize, kw: Vec<(u32, V)>) {
@@ -135,7 +130,7 @@ pub fn resume(gen: &mut Gen) -> Option<V> {
     if gen.pc == NONE { return None; }
     unsafe {
         let p = g().top; ptr::write(p, gen.fun.clone()); let r = p.add(1); let n = gen.regs.len();
-        ptr::copy_nonoverlapping(gen.regs.as_ptr(), r, n); gen.regs.set_len(0); g().pause = NONE; g().deep += 1; if g().deep > 950 { over("deep recursion") }
+        ptr::copy_nonoverlapping(gen.regs.as_ptr(), r, n); gen.regs.set_len(0); g().pause = NONE; g().deep += 1; if g().deep > DEEP { over("deep recursion") }
         let pc = core::mem::replace(&mut gen.pc, NONE); let v = exec(gen.code, r, pc);
         g().deep -= 1; let at = core::mem::replace(&mut g().pause, NONE); g().top = p; clear(p);
         if at == NONE { return None; }
@@ -143,8 +138,21 @@ pub fn resume(gen: &mut Gen) -> Option<V> {
         gen.pc = at; Some(v)
     }
 }
+/// The next one into a register. If there is none, the iterator is let go.
+#[inline(always)]
+pub unsafe fn next(r: *mut V, p: &mut Op) -> bool {
+    let i = r.add(p.b as usize);
+    let v = match (&*i, &mut *i.add(1)) {
+        (V::Int(st), V::Int(x)) => { note(&mut p.t, 1); let V::Int(left) = &mut *i.add(2) else { core::hint::unreachable_unchecked() }; if *left == 0 { None } else { *left -= 1; let v = *x; *x = v.wrapping_add(*st); Some(V::Int(v)) } }
+        (V::List(l), V::Int(x)) => { let k = *x as usize; note(&mut p.t, 2 + l.kind); if k < l.len() { *x += 1; Some(l.at(k)) } else { None } }
+        (V::Tuple(l), V::Int(x)) => { let k = *x as usize; note(&mut p.t, 7); if k < l.len() { *x += 1; Some(l[k].clone()) } else { None } }
+        (V::Iter(l), _) => { note(&mut p.t, 8); l.m().next() }
+        _ => over("a lost iterator"),
+    };
+    match v { Some(v) => { note(&mut p.u, v.tag()); put(r, p.a, v); true } None => { clear(i); false } }
+}
 /// Several variables at once, without a tuple if that's only made for them.
-unsafe fn next_all(r: *mut V, p: &Op) -> bool {
+pub unsafe fn next_all(r: *mut V, p: &Op) -> bool {
     let i = r.add(p.b as usize); let n = p.x as usize;
     if let V::Iter(l) = &*i { match l.m() {
         It::Enum(l, k) if n == 2 => { let Some(x) = l.next() else { return false }; put(r, p.a, V::Int(*k)); *k += 1; put(r, p.a + 1, x); return true; }
@@ -206,6 +214,7 @@ pub unsafe fn step(c: &'static Code, p: &mut Op, r: *mut V) {
         O::Dict => { let mut d = Dict::new(); for i in 0..p.c as usize { let q = r.add(p.b as usize + i * 2); d.put(ptr::replace(q, V::Undef), ptr::replace(q.add(1), V::Undef)); } V::Dict(Rc::new(d)) }
         O::SetOf => { let mut d = Dict::set(); for k in of(p.b, p.c as usize) { d.join(k); } V::Set(Rc::new(d)) }
         O::Push => { let v = take(c, r, p.b); note(&mut p.t, v.tag()); if let V::List(l) = &*r.add(p.a as usize) { l.m().push(v); } return; }
+        O::Append => { let v = take(c, r, p.b); note(&mut p.t, v.tag()); if let V::List(l) = see(c, r, p.a) { l.m().push(v); } else { method(see(c, r, p.a), N::append as u32, vec![v], vec![], false); } done(r, p.a); return; }
         O::PushAll => { let v = take(c, r, p.b); if let V::List(l) = &*r.add(p.a as usize) { each(&v, &mut |x| { l.m().push(x); true }); } return; }
         O::Join => { let v = take(c, r, p.b); if let V::Set(l) = &*r.add(p.a as usize) { l.m().join(v); } return; }
         O::Put => { let k = take(c, r, p.b); let v = take(c, r, p.c); if let V::Dict(d) = &*r.add(p.a as usize) { d.m().put(k, v); } return; }
@@ -214,7 +223,11 @@ pub unsafe fn step(c: &'static Code, p: &mut Op, r: *mut V) {
         O::Iter => {
             let v = take(c, r, p.b); let q = r.add(p.a as usize);
             let (a, x, n) = match v { V::Range(ref w) => (V::Int(w.2), V::Int(w.0), V::Int(len(&v) as i64)), V::List(_) | V::Tuple(_) => (v, V::Int(0), V::Undef), V::Iter(_) => (v, V::Undef, V::Undef), v => (V::Iter(Rc::new(It::new(&v))), V::Undef, V::Undef) };
-            put(q, 0, a); put(q, 1, x); put(q, 2, n); return;
+            note(&mut p.t, a.tag()); put(q, 0, a); put(q, 1, x); put(q, 2, n); return;
+        }
+        O::Range => {
+            let v = of(p.b, p.c as usize); let i = |k: usize| if let V::Int(i) = v[k] { i } else { over("such a range") }; let w = match p.c { 1 => (0, i(0), 1), 2 => (i(0), i(1), 1), _ => (i(0), i(1), i(2)) }; if w.2 == 0 { over("such a range") }
+            put(r, p.a, V::Int(w.2)); put(r, p.a + 1, V::Int(w.0)); put(r, p.a + 2, V::Int(len(&V::Range(Rc::new(w))) as i64)); return;
         }
         O::Done => { clear(r.add(p.a as usize)); return; }
         O::Unpack => { let v = take(c, r, p.b); unpack(r, p.a, &v, p.c as usize); return; }
