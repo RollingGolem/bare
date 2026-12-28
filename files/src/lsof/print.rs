@@ -92,6 +92,33 @@ fn fd(out: &mut Vec<u8>, fd: Fd) {
     }
 }
 
+fn socket_name(out: &mut Vec<u8>, s: &sockets::Socket, fmt: &Format) {
+    let end = if fmt.field(b'0') { 0 } else { b'\n' };
+    if fmt.table() { s.name(out); }
+    else if fmt.field(b'n') { out.push(b'n'); s.name(out); out.push(end); }
+    if !s.transport() || !(fmt.states || fmt.queues) || !fmt.table() && !fmt.field(b'T') { return; }
+    let state = if fmt.states { s.state() } else { b"" };
+    let queues = match s { sockets::Socket::Inet { queues, .. } if fmt.queues => Some(*queues), _ => None };
+    if fmt.table() {
+        out.push(b' ');
+        if state.is_empty() && queues.is_none() { return; }
+        out.push(b'(');
+        out.extend(state);
+        if let Some([rx, tx]) = queues {
+            if !state.is_empty() { out.push(b' '); }
+            out.extend(b"QR="); num(out, rx as u64);
+            out.extend(b" QS="); num(out, tx as u64);
+        }
+        out.push(b')');
+    } else {
+        if !state.is_empty() { out.extend(b"TST="); out.extend(state); out.push(end); }
+        if let Some([rx, tx]) = queues {
+            out.extend(b"TQR="); num(out, rx as u64); out.push(end);
+            out.extend(b"TQS="); num(out, tx as u64); out.push(end);
+        }
+    }
+}
+
 pub(super) struct Report {
     pub fmt: Format, users: ids::Names,
     data: Vec<u8>, prefix: Vec<u8>, last: (u32, u32), tasks: bool,
@@ -166,6 +193,7 @@ impl Report {
         self.process(p)?;
         if self.fmt.terse { return Some(()); }
         let known = !matches!(f.kind, b"" | b"unknown");
+        let protocol = f.socket.and_then(sockets::Socket::protocol);
         if self.fmt.table() {
             if self.unknown { self.warn_user(p.uid); }
             let b = &mut self.data;
@@ -174,16 +202,20 @@ impl Report {
             b.extend(if f.kind.is_empty() { b"0000" } else { f.kind }); b.push(0);
             if let Some(n) = f.flags.filter(|_| self.fmt.flags != 0) { flags(b, n, self.fmt.flags); }
             b.push(0);
-            if known { device(b, f.raw.unwrap_or(f.key.0)); }
+            if let Some(s) = f.socket { s.device(b, f.key.1); }
+            else if known { device(b, f.raw.unwrap_or(f.key.0)); }
             b.push(0);
             if let Some(n) = f.size.filter(|_| !self.fmt.offset) { size(b, n, self.fmt.human); }
             else if let Some(n) = f.offset.filter(|_| !self.fmt.size) { offset(b, n, self.fmt.digits); }
             b.push(0);
             if let Some(n) = f.links.filter(|_| self.fmt.links) { num(b, n as u64); }
             b.push(0);
-            if known { num(b, f.key.1); }
+            if let Some(proto) = protocol { b.extend(proto); }
+            else if known { num(b, f.key.1); }
             b.push(0);
-            escape(b, f.name); b.push(0);
+            if let Some(s) = f.socket { socket_name(b, s, &self.fmt); }
+            else { escape(b, f.name); }
+            b.push(0);
         } else {
             let start = self.data.len();
             if self.fmt.field(b'f') { self.data.push(b'f'); fd(&mut self.data, f.fd); self.end(); }
@@ -193,17 +225,22 @@ impl Report {
             if let Some(n) = f.flags.filter(|&n| self.fmt.field(b'G') && self.fmt.flags != 0 && (n != 0 || self.fmt.flags != b'g')) {
                 self.data.push(b'G'); flags(&mut self.data, n, self.fmt.flags); self.end();
             }
-            for (key, dev) in [(b'D', known.then_some(f.key.0)), (b'r', f.raw)] {
+            if let Some(s) = f.socket.filter(|s| s.transport() && self.fmt.field(b'd')) {
+                self.data.push(b'd'); s.device(&mut self.data, f.key.1); self.end();
+            }
+            for (key, dev) in [(b'D', (known && f.socket.is_none()).then_some(f.key.0)), (b'r', f.raw)] {
                 if let Some(d) = dev.filter(|_| self.fmt.field(key)) { self.data.push(key); hex(&mut self.data, fs::device(d)); self.end(); }
             }
             if let Some(n) = f.size { self.numeric(b's', n); }
             if let Some(n) = f.offset.filter(|_| self.fmt.field(b'o')) {
                 self.data.push(b'o'); offset(&mut self.data, n, self.fmt.digits); self.end();
             }
-            if known { self.numeric(b'i', f.key.1); }
+            if let Some(proto) = protocol { self.text(b'P', proto); }
+            else if known { self.numeric(b'i', f.key.1); }
             if let Some(n) = f.links { self.numeric(b'k', n as u64); }
-            self.text(b'n', f.name);
-            if self.fmt.field(b'0') && self.data.len() > start { self.data.push(b'\n'); }
+            if let Some(s) = f.socket { socket_name(&mut self.data, s, &self.fmt); }
+            else { self.text(b'n', f.name); }
+            if self.fmt.field(b'0') && (self.data.len() > start || self.fmt.field(b'T') && f.socket.is_some_and(sockets::Socket::transport)) { self.data.push(b'\n'); }
         }
         Some(())
     }

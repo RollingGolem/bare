@@ -5,11 +5,13 @@ use bare::regex::{Mode, Regex, Syn, Whole};
 pub(super) struct Format {
     pub terse: bool, pub silent: bool, pub numeric: bool, pub parent: bool, pub group: bool,
     pub links: bool, pub flags: u8, pub size: bool, pub offset: bool, pub human: bool,
+    pub states: bool, pub queues: bool, no_inet: bool, addresses: bool, ports: bool,
     pub width: usize, pub digits: usize, pub fields: u128,
 }
 impl Format {
     pub fn field(&self, c: u8) -> bool { self.fields & (1 << c) != 0 }
     pub fn table(&self) -> bool { !self.terse && self.fields == 0 }
+    pub fn inet(&self) -> bool { !self.no_inet && (self.addresses && self.ports || !self.table() && !self.field(b'n')) }
     pub fn labels_only(&self) -> bool {
         self.terse || !self.table() && !b"adDGiklnorPsStT".iter().any(|&c| self.field(c))
     }
@@ -22,6 +24,7 @@ impl Format {
             if !ALL.contains(&c) && !matches!(c, b'0' | b'r') { return None; }
             self.fields |= 1 << c;
             if c == b'G' { self.flags = b'G'; }
+            if c == b'T' { self.states = true; self.queues = true; }
             if c == b'o' && !all { self.offset = true; }
         }
         Some(())
@@ -142,18 +145,10 @@ impl Descriptors {
         }
         Some(())
     }
-    fn finish(&mut self) {
-        self.ranges.sort_unstable();
-        self.ranges.dedup_by(|r, prev| {
-            if r.0 > prev.1 { return false; }
-            prev.1 = prev.1.max(r.1);
-            true
-        });
-    }
     fn matches(&self, fd: Fd) -> bool {
         let yes = match fd {
             Fd::Named(n) => self.named.contains(&n),
-            Fd::Number(n) => self.ranges.get(self.ranges.partition_point(|&(_, b)| b < n)).is_some_and(|&(a, _)| a <= n),
+            Fd::Number(n) => in_ranges(&self.ranges, n),
         };
         self.exclude == Some(!yes)
     }
@@ -162,6 +157,7 @@ impl Descriptors {
 #[derive(Default)]
 pub(super) struct Options {
     pid: Ids, pgid: Ids, uid: Ids, cmd: Commands, fds: Descriptors,
+    pub net: sockets::Selection,
     pub operands: Vec<Arg>, pub dirs: Vec<(Arg, bool)>, pub filesystem: Option<bool>,
     pub links: Option<u32>, pub and: bool, pub quiet: bool, pub verbose: bool,
     pub tasks: bool, pub select_tasks: bool, found_tasks: bool,
@@ -170,7 +166,7 @@ pub(super) struct Options {
 impl Options {
     pub fn parse(args: &[Arg], users: &mut ids::Names) -> Option<(Self, Format)> {
         let mut o = Self::default();
-        let mut f = Format { width: 9, digits: 8, ..Format::default() };
+        let mut f = Format { width: 9, digits: 8, states: true, ..Format::default() };
         let mut skip_tasks = false;
         let mut i = 1;
         while let Some(&word) = args.get(i) {
@@ -197,7 +193,18 @@ impl Options {
                     b'R' => f.parent = true,
                     b'l' => f.numeric = true,
                     b'H' => f.human = true,
-                    b'n' | b'P' | b'O' | b'X' => (),
+                    b'n' => f.addresses = true,
+                    b'P' => f.ports = true,
+                    b'X' => f.no_inet = true,
+                    b'O' => (),
+                    b'i' if !plus => o.net.internet(if value.is_some() { take()? } else { b"" })?,
+                    b'U' if !plus => o.net.unix = true,
+                    b'T' if !plus => {
+                        let flags = if value.is_some() { take()? } else { b"" };
+                        if !matches!(flags, b"" | b"s" | b"q" | b"qs" | b"sq") { return None; }
+                        f.states = flags.contains(&b's');
+                        f.queues = flags.contains(&b'q');
+                    }
                     b'w' => f.silent = !plus,
                     b'K' => {
                         skip_tasks = value.is_some();
@@ -226,6 +233,7 @@ impl Options {
                         } else if let Some(n) = n { f.digits = i32::try_from(n).ok()? as usize; } else { f.offset = true; }
                     }
                     b's' if value.is_none() => f.size = true,
+                    b's' if !plus => o.net.states(take()?)?,
                     b'f' => if value.is_none() { o.filesystem = Some(plus); } else {
                         for &flag in take()? {
                             if !matches!(flag, b'g' | b'G') { return None; }
@@ -240,7 +248,10 @@ impl Options {
         if f.terse && f.fields != 0 || f.size && f.offset { return None; }
         if (!f.numeric && (f.table() || f.field(b'L')) || o.uid.named) && !local_accounts() { return None; }
         o.operands.extend_from_slice(&args[i..]);
-        o.fds.finish();
+        if o.net.inet() && !f.inet() { return None; }
+        if o.net.state_filter() && (!o.net.inet() || !o.and && (o.process_filters() || o.select_tasks ||
+            o.links.is_some() || o.fds.exclude.is_some() || o.net.unix || o.path_filter())) { return None; }
+        merge_ranges(&mut o.fds.ranges);
         let all = !o.process_filters() && !o.file_filters() && !o.select_tasks;
         if o.and && all { return None; }
         o.tasks = o.select_tasks || all && !skip_tasks;
@@ -250,7 +261,7 @@ impl Options {
     pub fn missing(&self, paths: &Paths) -> Option<bool> {
         let regex = self.cmd.patterns.iter().any(|(_, seen)| !seen);
         if regex && self.verbose { return None; }
-        Some(regex || !paths.complete() || self.select_tasks && !self.found_tasks ||
+        Some(regex || !paths.complete() || self.net.missing() || self.select_tasks && !self.found_tasks ||
             self.cmd.names.iter().any(|t| !t.2) || self.pid.missing() || self.other_ids_missing())
     }
     pub fn diagnostics(&self, paths: &Paths) {
@@ -259,6 +270,7 @@ impl Options {
             if !seen { out.put(b"lsof: command not located: "); out.put(name); out.put(b"\n"); }
         }
         paths.missing(&mut out);
+        self.net.diagnostics(&mut out);
         self.pid.diagnostics(&mut out, b"process ID");
         if self.select_tasks && !self.found_tasks { out.put(b"lsof: no tasks located\n"); }
         self.pgid.diagnostics(&mut out, b"process group ID");
@@ -268,11 +280,13 @@ impl Options {
     pub fn proc_only(&self, fmt: &Format) -> bool { fmt.process_only() && !self.file_filters() }
     pub fn no_targets(&self) -> bool {
         self.quiet && !self.verbose && !self.operands.is_empty() &&
-            (self.and || !self.process_filters() && !self.select_tasks && self.links.is_none() && self.fds.exclude.is_none())
+            (self.and || !self.process_filters() && !self.select_tasks && !self.net.active() && self.links.is_none() && self.fds.exclude.is_none())
     }
     pub fn path_filter(&self) -> bool { !self.operands.is_empty() || !self.dirs.is_empty() }
-    fn file_filters(&self) -> bool {
-        self.fds.exclude.is_some() || self.links.is_some() || self.path_filter()
+    fn local_filters(&self) -> bool { self.fds.exclude.is_some() || self.links.is_some() || self.path_filter() }
+    fn file_filters(&self) -> bool { self.net.active() || self.local_filters() }
+    pub fn sockets_only(&self, all: bool) -> bool {
+        !all && self.net.active() && (self.and || !self.local_filters())
     }
     fn process_filters(&self) -> bool { self.pid.any() || self.pgid.any() || self.uid.any() || self.cmd.include }
     pub fn direct(&self) -> Option<Vec<u32>> {
@@ -302,7 +316,7 @@ impl Options {
     }
     // Small descriptor sets can be looked up without walking the process's entire fd directory.
     pub fn direct_fds(&self, all: bool) -> Option<impl Iterator<Item = u32> + '_> {
-        if all || !self.and && (self.links.is_some() || self.path_filter()) { return None; }
+        if all || self.net.missing() || !self.and && (self.net.active() || self.links.is_some() || self.path_filter()) { return None; }
         let ranges = &self.fds.ranges;
         let direct = match self.fds.exclude? {
             true if ranges == &[(0, u32::MAX)] => &ranges[..0],
@@ -312,13 +326,15 @@ impl Options {
         Some(direct.iter().flat_map(|&(a, b)| a..=b))
     }
     pub fn fd(&self, fd: Fd, all: bool) -> bool {
-        all || self.fds.matches(fd) || if self.and { self.fds.exclude.is_none() }
-            else { self.path_filter() || self.links.is_some() }
+        let socket = self.net.active() && matches!(fd, Fd::Number(_));
+        all || if self.and { (!self.net.active() || socket) && (self.fds.exclude.is_none() || self.fds.matches(fd)) }
+            else { socket || self.fds.matches(fd) || self.path_filter() || self.links.is_some() }
     }
-    pub fn file(&self, f: &File, all: bool, matched: bool) -> bool {
+    pub fn file(&self, f: &File, all: bool, matched: bool, network: bool) -> bool {
         let links = self.links.is_some_and(|n| f.links.is_some_and(|k| k < n));
         let path = self.path_filter();
-        all || if self.and { (!path || matched) && (self.links.is_none() || links) && self.fd(f.fd, false) }
-            else { matched || links || self.fds.matches(f.fd) }
+        all || if self.and { (!path || matched) && (self.links.is_none() || links) &&
+            (!self.net.active() || network && !(self.net.unix && self.net.inet())) && self.fd(f.fd, false) }
+            else { network || matched || links || self.fds.matches(f.fd) }
     }
 }

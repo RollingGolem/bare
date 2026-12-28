@@ -8,6 +8,7 @@ mod options;
 mod paths;
 mod print;
 mod scan;
+mod sockets;
 use options::{Options, Format};
 use paths::Paths;
 use print::Report;
@@ -16,12 +17,27 @@ type Arg = &'static [u8];
 type Device = [u32; 2];
 type Key = (Device, u64);
 
+fn words(s: &[u8]) -> impl Iterator<Item = &[u8]> { s.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) }
+fn decimal(s: &[u8]) -> Option<u64> { core::str::from_utf8(s).ok()?.parse().ok() }
 fn number(s: &[u8]) -> Option<u32> {
     if !s.first()?.is_ascii_digit() { return None; }
     core::str::from_utf8(s).ok()?.parse().ok()
 }
 fn num(out: &mut Vec<u8>, n: u64) { out.extend_from_slice(digits(n, &mut [0; 20])); }
 fn device(out: &mut Vec<u8>, [a, b]: Device) { num(out, a as u64); out.push(b','); num(out, b as u64); }
+
+fn merge_ranges(ranges: &mut Vec<(u32, u32)>) {
+    ranges.sort_unstable();
+    ranges.dedup_by(|r, prev| {
+        if r.0 > prev.1 { return false; }
+        prev.1 = prev.1.max(r.1);
+        true
+    });
+}
+
+fn in_ranges(ranges: &[(u32, u32)], n: u32) -> bool {
+    ranges.get(ranges.partition_point(|&(_, b)| b < n)).is_some_and(|&(a, _)| a <= n)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fd { Named(Arg), Number(u32) }
@@ -34,7 +50,7 @@ struct Process<'a> {
 struct File<'a> {
     fd: Fd, kind: Arg, key: Key, raw: Option<Device>,
     size: Option<u64>, links: Option<u32>, offset: Option<u64>, flags: Option<u32>,
-    access: u8, lock: u8, name: &'a [u8],
+    access: u8, lock: u8, name: &'a [u8], socket: Option<&'a sockets::Socket>,
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {

@@ -7,6 +7,7 @@ struct Target {
 #[derive(Default)]
 pub(super) struct Paths {
     files: BTreeMap<Key, usize>, devices: BTreeMap<Device, usize>,
+    sockets: BTreeMap<Vec<u8>, usize>,
     targets: Vec<Target>, found: usize, pub errors: Vec<u8>, pub failed: bool,
 }
 
@@ -71,8 +72,12 @@ impl Paths {
     }
 
     fn add(&mut self, name: Vec<u8>, st: &fs::File, original: Option<Arg>, filesystem: bool) -> Option<()> {
-        if matches!(st.mode as u32 & sys::S_IFMT, 0o140000 | 0o060000) { return None; }
         let i = self.targets.len();
+        match st.mode as u32 & sys::S_IFMT {
+            0o060000 => return None,
+            0o140000 => { self.sockets.insert(original.unwrap_or(&name).to_vec(), i); }
+            _ => (),
+        }
         if filesystem { self.devices.insert(st.dev, i); } else { self.files.insert((st.dev, st.ino), i); }
         self.targets.push(Target { name, original, filesystem, found: false });
         Some(())
@@ -106,8 +111,16 @@ impl Paths {
 
     pub fn empty(&self) -> bool { self.targets.is_empty() }
     pub fn complete(&self) -> bool { self.found == self.targets.len() }
-    pub fn select(&mut self, key: Key) -> Option<&[u8]> {
-        let &i = self.files.get(&key).or_else(|| self.devices.get(&key.0))?;
+    pub fn sockets(&self) -> bool { !self.sockets.is_empty() }
+    pub fn select(&mut self, key: Key, socket: Option<&sockets::Socket>) -> Option<&[u8]> {
+        // Only absolute UNIX bind names can be matched by their filesystem inode.
+        let &i = if let Some(sockets::Socket::Unix { path, .. }) = socket {
+            if self.sockets.is_empty() { return None; }
+            if path.starts_with(b"/") {
+                let st = metadata(path, true).ok()?;
+                self.files.get(&(st.dev, st.ino))?
+            } else { self.sockets.get(path)? }
+        } else { self.files.get(&key).or_else(|| self.devices.get(&key.0))? };
         let target = &mut self.targets[i];
         if !target.found { self.found += 1; target.found = true; }
         let mut name = target.name.as_slice();

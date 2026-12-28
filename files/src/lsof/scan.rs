@@ -1,8 +1,6 @@
 use super::*;
 use crate::Buf;
 
-fn words(s: &[u8]) -> impl Iterator<Item = &[u8]> { s.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) }
-fn decimal(s: &[u8]) -> Option<u64> { core::str::from_utf8(s).ok()?.parse().ok() }
 fn dev(s: &[u8]) -> Option<Device> {
     let mut values = s.split(|&c| c == b':');
     let mut next = || u32::from_str_radix(core::str::from_utf8(values.next()?).ok()?, 16).ok();
@@ -57,7 +55,8 @@ fn stat(s: &[u8]) -> Option<(&[u8], u32, u32)> {
 }
 
 pub(super) fn run(opts: &mut Options, paths: &mut Paths, out: &mut Report, worker: u32) -> Option<()> {
-    let mut scan = Scan { paths, out, worker, locks: None, info: Buf::new(4096) };
+    let sockets = sockets::Tables::new(&opts.net, paths, &out.fmt);
+    let mut scan = Scan { paths, out, worker, locks: None, sockets, info: Buf::new(4096) };
     let direct = opts.direct();
     if let Some(pids) = &direct {
         inspect(&mut scan, opts, pids, true)?;
@@ -90,7 +89,7 @@ fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> O
         let has_tasks = tasks.as_deref().is_some_and(|list| ids(list).any(|tid| tid != pid));
         let Some((main, all)) = opts.process(&p, has_tasks) else { continue };
         if main { scan.process(opts, &p, &base, all)?; }
-        if scan.out.fmt.terse && scan.out.seen(&p) && scan.paths.complete() { continue; }
+        if scan.out.fmt.terse && scan.done(opts, &p) { continue; }
         if let Some(tasks) = tasks {
             base.extend(b"/task/");
             let n = base.len();
@@ -110,12 +109,13 @@ fn inspect(scan: &mut Scan, opts: &mut Options, pids: &[u32], direct: bool) -> O
 
 struct Scan<'a> {
     paths: &'a mut Paths, out: &'a mut Report, worker: u32, locks: Option<Locks>, info: Buf,
+    sockets: sockets::Tables,
 }
 
 impl File<'_> {
     fn new(fd: Fd, key: Key) -> Self {
         Self { fd, key, kind: b"REG", raw: None, size: None, links: None, offset: None, flags: None,
-            access: b' ', lock: b' ', name: b"" }
+            access: b' ', lock: b' ', name: b"", socket: None }
     }
 
     fn metadata(&mut self, st: &fs::File) {
@@ -126,7 +126,8 @@ impl File<'_> {
             _ => b"a_inode",
         };
         if matches!(self.kind, b"CHR" | b"BLK") { self.raw = Some(st.rdev); }
-        else if !matches!(self.kind, b"FIFO" | b"sock") { self.size = Some(st.size); }
+        else if self.kind == b"sock" { self.links = None; }
+        else if self.kind != b"FIFO" { self.size = Some(st.size); }
     }
 
     fn info(&mut self, data: &[u8]) -> Option<()> {
@@ -164,13 +165,13 @@ fn special(name: &mut Vec<u8>, data: &[u8]) {
 }
 
 impl Scan<'_> {
-    fn done(&self, p: &Process) -> bool {
-        self.out.fmt.process_only() && self.out.seen(p) && self.paths.complete()
+    fn done(&self, opts: &Options, p: &Process) -> bool {
+        self.out.fmt.process_only() && self.out.seen(p) && self.paths.complete() && !opts.net.missing()
     }
 
     fn denied(&mut self, opts: &Options, p: &Process, all: bool, fd: Fd, link: &[u8]) -> Option<()> {
         let mut f = File::new(fd, ([0; 2], 0));
-        if self.out.fmt.silent || !opts.file(&f, all, false) { return Some(()); }
+        if self.out.fmt.silent || !opts.file(&f, all, false, false) { return Some(()); }
         let directory = fd == Fd::Named(b"NOFD");
         f.kind = if directory { b"" } else { b"unknown" };
         let op = if directory { &b"opendir"[..] } else { b"readlink" };
@@ -179,10 +180,12 @@ impl Scan<'_> {
     }
 
     fn process(&mut self, opts: &Options, p: &Process, base: &[u8], all: bool) -> Option<()> {
-        let maps = !self.paths.complete() || opts.fd(Fd::Named(b"mem"), all) || opts.fd(Fd::Named(b"DEL"), all);
+        let sockets = opts.sockets_only(all);
+        let maps = !sockets && (!self.paths.complete() || opts.fd(Fd::Named(b"mem"), all) || opts.fd(Fd::Named(b"DEL"), all));
         let mut exe = None;
         let mut link = base.to_vec();
         for (label, path) in [(&b"cwd"[..], &b"/cwd"[..]), (b"rtd", b"/root"), (b"txt", b"/exe")] {
+            if sockets { break; }
             let fd = Fd::Named(label);
             if self.paths.complete() && !opts.fd(fd, all) && !(maps && label == b"txt") { continue; }
             link.truncate(base.len()); link.extend(path);
@@ -204,28 +207,40 @@ impl Scan<'_> {
             let mut f = File::new(fd, key);
             f.metadata(&st);
             self.emit(opts, p, all, f, &link, base)?;
-            if self.done(p) { return Some(()); }
+            if self.done(opts, p) { return Some(()); }
         }
         if maps { self.maps(opts, p, base, all, exe)?; }
-        if self.done(p) { return Some(()); }
+        if self.done(opts, p) { return Some(()); }
         link.truncate(base.len()); link.extend(b"/fd");
         let n = link.len();
         let direct = opts.direct_fds(all).filter(|_| self.paths.complete() && !opts.fd(Fd::Named(b"NOFD"), all));
-        let labels = direct.is_none() && !opts.path_filter() && opts.links.is_none() && self.out.fmt.labels_only();
+        let labels = direct.is_none() && !opts.net.active() && !opts.path_filter() && opts.links.is_none() && self.out.fmt.labels_only();
         let mut visit = |scan: &mut Self, id| {
             let fd = Fd::Number(id);
-            if scan.paths.complete() && !opts.fd(fd, all) { return Some(()); }
+            if scan.paths.complete() && !opts.net.missing() && !opts.fd(fd, all) { return Some(()); }
             if labels { return scan.out.file(p, &File::new(fd, ([0; 2], 0))); }
             link.truncate(n);
             link.push(b'/');
             num(&mut link, id as u64);
+            if sockets {
+                // A socket-only search needn't stat unrelated, possibly remote files.
+                let mut name = [0u8; 32];
+                link.push(0);
+                let r = unsafe { rt::call(89, link.as_ptr() as usize, name.as_mut_ptr() as usize, name.len(), 0, 0, 0) };
+                link.pop();
+                if matches!(r, -2 | -3 | -13) { return Some(()); }
+                let Some(ino) = name.get(..r as usize)?.strip_prefix(b"socket:[") else { return Some(()); };
+                let mut f = File::new(fd, ([0; 2], decimal(ino.strip_suffix(b"]")?)?));
+                f.kind = b"sock";
+                return scan.emit(opts, p, all, f, &link, base);
+            }
             let st = match metadata(&link, true) { Ok(s) => s, Err(2 | 3 | 13) => return Some(()), Err(_) => return None };
             let mut f = File::new(fd, (st.dev, st.ino));
             f.metadata(&st);
             scan.emit(opts, p, all, f, &link, base)
         };
         if let Some(selected) = direct {
-            for id in selected { visit(self, id)?; if self.done(p) { break; } }
+            for id in selected { visit(self, id)?; if self.done(opts, p) { break; } }
         } else {
             let dir = [base, b"/fd"].concat();
             let list = match directory(&dir) {
@@ -233,7 +248,7 @@ impl Scan<'_> {
                 Err(13) => return self.denied(opts, p, all, Fd::Named(b"NOFD"), &dir),
                 Err(_) => return None,
             };
-            for id in ids(&list) { visit(self, id)?; if self.done(p) { break; } }
+            for id in ids(&list) { visit(self, id)?; if self.done(opts, p) { break; } }
         }
         Some(())
     }
@@ -262,18 +277,23 @@ impl Scan<'_> {
             let mut f = File::new(fd, key);
             f.name = deleted.unwrap_or(name);
             self.emit(opts, p, all, f, b"", base)?;
-            if self.done(p) { break; }
+            if self.done(opts, p) { break; }
         }
         Some(())
     }
 
     fn emit(&mut self, opts: &Options, p: &Process, all: bool, mut f: File, link: &[u8], base: &[u8]) -> Option<()> {
-        let matched = self.paths.select(f.key);
-        let target = matched.filter(|n| !n.is_empty());
         let fmt = &self.out.fmt;
         let mapped = f.fd == Fd::Named(b"mem");
         let need_links = mapped && opts.links.is_some();
-        if !need_links && !opts.file(&f, all, matched.is_some()) { return Some(()); }
+        let socket = if f.kind == b"sock" {
+            let report = !fmt.labels_only() && opts.file(&f, all, false, false);
+            self.sockets.lookup(link, f.key.1, &opts.net, report)?
+        } else { None };
+        let matched = self.paths.select(f.key, socket);
+        let target = matched.filter(|n| !n.is_empty());
+        let network = socket.is_some_and(|s| opts.net.select(s));
+        if !need_links && !opts.file(&f, all, matched.is_some(), network) { return Some(()); }
         let mut note = Vec::new();
         if mapped && (opts.links.is_some() || !fmt.labels_only()) {
             if !f.name.starts_with(b"/") { return None; }
@@ -290,12 +310,12 @@ impl Scan<'_> {
                     note.push(b')');
                 }
             }
-            if need_links && !opts.file(&f, all, matched.is_some()) { return Some(()); }
+            if need_links && !opts.file(&f, all, matched.is_some(), false) { return Some(()); }
         }
         if fmt.process_only() { return self.out.process(p); }
         if fmt.labels_only() { return self.out.file(p, &f); }
-        if f.kind == b"sock" { return None; }
-        if fmt.table() || fmt.field(b'l') {
+        if f.kind == b"sock" { f.kind = socket?.kind(); }
+        if socket.is_none() && (fmt.table() || fmt.field(b'l')) {
             if self.locks.is_none() { self.locks = Some(locks()?); }
             if let Some(&lock) = self.locks.as_ref()?.get(&(p.pid, f.key)) {
                 f.lock = lock;
@@ -317,11 +337,11 @@ impl Scan<'_> {
         let mut symlink;
         let name = if !note.is_empty() { &note[..] }
         else if let Some(name) = target { name }
-        else if !link.is_empty() && (fmt.table() || fmt.field(b'n')) {
+        else if socket.is_none() && !link.is_empty() && (fmt.table() || fmt.field(b'n')) {
             symlink = match path::readlink(link) { Ok(b) => b, Err(2 | 3) => return Some(()), Err(_) => return None };
             special(&mut symlink, info);
             &symlink
         } else { f.name };
-        self.out.file(p, &File { name, ..f })
+        self.out.file(p, &File { name, socket, ..f })
     }
 }
