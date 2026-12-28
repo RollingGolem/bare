@@ -1,7 +1,7 @@
 // agentsh: a bash-compatible shell for agent commands, with failure reports. See NOTES.md.
 #![no_std]
 #![no_main]
-#![allow(clippy::missing_safety_doc)]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 mod arith;
@@ -161,6 +161,9 @@ fn read_line(t: &mut B) -> bool {
     }
 }
 
+/// # Safety
+/// argv points to argc kernel-provided, NUL-terminated strings.
+#[expect(unsafe_code, reason = "read the initial Linux argument vector without a C runtime")]
 pub unsafe fn main(argc: i32, argv: *const *const u8, _envp: *const *const u8) -> i32 {
     let args: Vec<B> = (0..argc as usize).map(|i| sys::from_c(*argv.add(i))).collect();
     let here = 0u8;

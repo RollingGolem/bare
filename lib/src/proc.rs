@@ -72,18 +72,105 @@ pub fn exec(path: &[u8], args: &[&[u8]]) -> i32 {
     unsafe { sys::execve(sys::cstr(path).as_ptr(), argv.ptrs.as_ptr(), rt::envp()) }
 }
 
+/// The parent keeps the argument, stack and all buffers alive through execve
+/// or exit. Only the allocation-free child routines in this module run here.
+fn launch_child<F: FnMut() -> i32>(f: &mut F) -> Io<i32> {
+    extern "C" fn enter<F: FnMut() -> i32>(ctx: *mut c_void) -> i32 {
+        (unsafe { &mut *ctx.cast::<F>() })()
+    }
+    let mut stack = Vec::<u128>::with_capacity(4096);
+    let top = stack.as_mut_ptr().wrapping_add(stack.capacity());
+    // CLONE_VM | CLONE_VFORK. The calling thread is suspended.
+    let pid = unsafe { sys::clone(enter::<F>, top.cast(), 0x4100 | sys::SIGCHLD, (f as *mut F).cast()) };
+    if pid < 0 { Err(sys::errno()) } else { Ok(pid) }
+}
+
+/// A CLOEXEC pipe can land directly on a closed standard descriptor.
+pub fn redirect(from: i32, to: i32) -> Io<()> {
+    loop {
+        let r = if from == to { sys::fcntl(from, sys::F_SETFD, 0) } else { sys::dup2(from, to) };
+        if r >= 0 { return Ok(()); }
+        if sys::errno() != sys::EINTR { return Err(sys::errno()); }
+    }
+}
+
+/// Prepared shell execution. The fallback for executable text runs this
+/// shell with the script path in argv[1].
+pub struct ShellExec<'a> {
+    path: alloc::borrow::Cow<'a, [u8]>,
+    args: Words<'a>,
+    env: Words<'a>,
+}
+impl<'a> ShellExec<'a> {
+    pub fn new(path: &'a [u8], args: &'a [Vec<u8>], env: &'a [Vec<u8>]) -> Self {
+        let args = Words::new(core::iter::once(b"agentsh\0".as_slice()).chain(args.iter().map(Vec::as_slice)));
+        Self { path: sys::terminated(path), args, env: Words::new(env.iter().map(Vec::as_slice)) }
+    }
+    /// Only returns on failure, with errno. No allocation after clone.
+    pub fn run(&mut self) -> i32 {
+        let env = self.env.ptrs.as_ptr();
+        let argv = &mut self.args.ptrs;
+        if argv.len() < 3 { return 22; }
+        // All strings are terminated, and both pointer lists end in null.
+        let e = -unsafe { rt::call(59, self.path.as_ptr() as usize, argv[1..].as_ptr() as usize, env as usize, 0, 0, 0) } as i32;
+        if e != sys::ENOEXEC { return e; }
+        // Read only the part used to distinguish a binary from a script.
+        let mut head = [0; 80];
+        let fd = sys::open(&self.path, sys::O_CLOEXEC | 0o4400, 0);
+        if fd >= 0 {
+            let n = fs::read_some(fd, None, &mut head).unwrap_or(0);
+            sys::close(fd);
+            if head[..n].iter().take_while(|&&b| b != b'\n').any(|&b| b == 0) { return e; }
+        }
+        let old = core::mem::replace(&mut argv[1], self.path.as_ptr());
+        unsafe { sys::execve(c"/proc/self/exe".as_ptr().cast(), argv.as_ptr(), env); }
+        argv[1] = old;
+        e
+    }
+    /// The parent reports errors on inherited stderr. Complex redirections
+    /// that can change stderr are handled by the shell in a separate process.
+    pub fn spawn(mut self, pipes: &[(i32, i32)], open: Option<(i32, &[u8], i32)>, bg: bool) -> Io<(i32, Option<ExecError>)> {
+        let open = open.map(|(to, name, flags)| (to, sys::terminated(name), flags));
+        let mut error = None;
+        let pid = launch_child(&mut || {
+            let setup = || -> Io<()> {
+                for &(from, to) in pipes { redirect(from, to)?; }
+                if bg { sys::set_signal(sys::SIGINT, 1); sys::set_signal(sys::SIGQUIT, 1); }
+                if let Some((to, ref name, flags)) = open {
+                    let fd = loop {
+                        let fd = sys::open(name, flags | sys::O_CLOEXEC, 0o666);
+                        if fd >= 0 { break fd; }
+                        if sys::errno() != sys::EINTR { return Err(sys::errno()); }
+                    };
+                    redirect(fd, to)?;
+                    if fd != to { sys::close(fd); }
+                }
+                Ok(())
+            };
+            let e = match setup() { Ok(()) => ExecError::Program(self.run()), Err(e) => ExecError::Redirect(e) };
+            error = Some(e);
+            e.status()
+        })?;
+        Ok((pid, error))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum ExecError { Program(i32), Redirect(i32) }
+impl ExecError {
+    pub fn status(self) -> i32 {
+        match self { Self::Redirect(_) => 1, Self::Program(sys::ENOENT) => 127, Self::Program(_) => 126 }
+    }
+}
+
 struct Start<'a> { search: bool, paths: &'a [Vec<u8>], argv: &'a mut [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
-/// CLONE_VFORK suspends the owner of Start until execve or exit. Do not allocate here.
-extern "C" fn child(s: *mut c_void) -> i32 {
-    let s = unsafe { &mut *s.cast::<Start>() };
+fn child(s: &mut Start) -> i32 {
     if s.dir >= 0 {
         if let Err(e) = sys::fchdir(s.dir) { s.error = e; return 127; }
     }
     for (k, &fd) in s.io.iter().enumerate() {
         if fd < 0 { continue; }
-        // A CLOEXEC pipe can land directly on a closed standard descriptor.
-        let r = if fd == k as i32 { sys::fcntl(fd, sys::F_SETFD, 0) } else { sys::dup2(fd, k as i32) };
-        if r < 0 { s.error = sys::errno(); return 127; }
+        if let Err(e) = redirect(fd, k as i32) { s.error = e; return 127; }
     }
     let mut why = sys::ENOENT;
     let run = |p: *const u8, v: &[*const u8]| {
@@ -131,11 +218,7 @@ fn launch<'a>(paths: &[Vec<u8>], search: bool, args: impl Iterator<Item = &'a [u
     let vars = env.map(|v| Words::new(v.iter().map(Vec::as_slice)));
     let envp = vars.as_ref().map_or_else(rt::envp, |v| v.ptrs.as_ptr());
     let mut s = Start { search, paths, argv: &mut argv.ptrs, envp, dir, io, error: 0 };
-    let mut stack = Vec::<u128>::with_capacity(4096);
-    let top = stack.as_mut_ptr().wrapping_add(stack.capacity());
-    // A separate, 16-byte aligned stack. CLONE_VM | CLONE_VFORK keeps the borrows valid.
-    let pid = unsafe { sys::clone(child, top.cast(), 0x4100 | sys::SIGCHLD, (&mut s as *mut Start).cast()) };
-    if pid < 0 { return Err(sys::errno()); }
+    let pid = launch_child(&mut || child(&mut s))?;
     if s.error != 0 { wait(pid); return Err(s.error); }
     Ok(pid)
 }

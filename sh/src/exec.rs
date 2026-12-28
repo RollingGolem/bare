@@ -7,7 +7,7 @@ use crate::print;
 use crate::shell::*;
 use crate::sys;
 use crate::vars::*;
-use core::ffi::c_void;
+use bare::{fs::Fd, proc::{self, ExecError, ShellExec}};
 use alloc::rc::Rc;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -19,15 +19,13 @@ const DEBUG_ON: u8 = 1 << (T_DEBUG - T_ERR);
 pub extern "C" fn on_signal(sig: i32) { PENDING.fetch_or(1 << (sig as u64 & 63), Relaxed); }
 
 /// One step of a redirection, with every word already expanded.
-pub enum RA { Open(i32, B, i32), Both(B, i32), Dup(i32, i32), Move(i32, i32), Close(i32), Here(i32, i32), Var(Assignee, Box<RA>) }
+pub enum RA { Open(i32, B, i32), Both(B, i32), Dup(i32, i32), Move(i32, i32), Close(i32), Here(B, i32), Var(Assignee, Box<RA>) }
 /// Builtins that treat their arguments, redirections or status in a special way.
 pub const ODD: [&str; 11] = ["command", "builtin", "exec", "declare", "typeset", "local", "export", "readonly", "eval", "source", "."];
 pub type Saved = Vec<(i32, i32)>;
 /// A fully evaluated assignment value.
 pub enum AV { S(B), A(Vec<(Option<Subscript>, bool, B)>) }
 enum Proc { Pid(i32), Done(i32) }
-
-struct SpawnCtx<'a> { sh: *mut Shell, plan: &'a [RA], argv: Vec<*const u8>, envp: Vec<*const u8>, path: &'a [u8], pre: &'a [(i32, i32)], bg: bool }
 
 impl Shell {
     // ---- failure bookkeeping ----
@@ -715,7 +713,7 @@ impl Shell {
         let mut saved = Saved::new();
         // A lone output redirection of echo/printf needs no descriptor shuffling.
         let direct = match (&plan[..], b.is_some() && matches!(&args[0][..], b"echo" | b"printf")) {
-            ([RA::Open(1, p, fl)], true) => { if !self.shared { self.flush(); } else { self.flush(); } match self.open_file(p, *fl) { Ok(fd) => Some(fd), Err(_) => return self.expansion_failed(c, np) } }
+            ([RA::Open(1, p, fl)], true) => { self.flush(); match self.open_file(p, *fl) { Ok(fd) => Some(fd), Err(_) => return self.expansion_failed(c, np) } }
             _ => None,
         };
         if let Some(fd) = direct { self.out_fd = fd; }
@@ -728,6 +726,7 @@ impl Shell {
         let st;
         if self.temp_env(&sc.assigns, &mut old).is_err() {
             self.restore_env(old);
+            if let Some(fd) = direct { self.out_fd = 1; sys::close(fd); }
             self.undo(saved);
             return self.expansion_failed(c, np);
         }
@@ -934,7 +933,6 @@ impl Shell {
             self.exec_now(&path, args, false);
         }
         let pid = self.spawn(&path, args, &plan, &[], false);
-        self.close_plan(&plan);
         if !old.is_empty() { self.restore_env(old); }
         if pid < 0 { return 126; }
         let st = self.wait_fg(pid, Some(c));
@@ -954,62 +952,55 @@ impl Shell {
         self.write_reports(None);
         self.build_env();
         self.env[0] = [b"_=", path].concat();
-        let mut a: Vec<B> = args.iter().map(|a| sys::cstr(a)).collect();
-        if login { a[0].insert(0, b'-'); }
-        let argv: Vec<*const u8> = a.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
-        let envp: Vec<*const u8> = self.env.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
-        let st = self.do_exec(path, &argv, &envp);
-        sys::_exit(st)
+        let mut words;
+        let args = if login {
+            words = args.to_vec();
+            words[0].insert(0, b'-');
+            &words
+        } else { args };
+        let e = ExecError::Program(ShellExec::new(path, args, &self.env).run());
+        self.exec_error(path, e);
+        sys::_exit(e.status())
     }
-    fn do_exec(&mut self, path: &[u8], argv: &[*const u8], envp: &[*const u8]) -> i32 {
-        unsafe {
-            sys::execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr());
-            let e = sys::errno();
-            let name = &path[..path.len() - 1];
-            if e == sys::ENOEXEC {
-                // A script without #!: run it with this shell.
-                let head = sys::read_file(name).unwrap_or_default();
-                let first = &head[..head.len().min(80)];
-                let first = &first[..sys::find_byte(first, b'\n').unwrap_or(first.len())];
-                if first.contains(&0) { self.errf(&[name, b": cannot execute binary file: Exec format error"]); return 126; }
-                let mut v = vec![b"agentsh\0".as_ptr(), path.as_ptr()];
-                v.extend_from_slice(&argv[1..]);
-                sys::execve(b"/proc/self/exe\0".as_ptr(), v.as_ptr(), envp.as_ptr());
-            }
-            if sys::is_dir(name) { self.errf(&[name, b": Is a directory"]); return 126; }
-            self.errf(&[name, b": ", &sys::strerr(e)]);
-            if e == sys::ENOENT { 127 } else { 126 }
+    fn exec_error(&mut self, path: &[u8], err: ExecError) {
+        let name = path.strip_suffix(&[0]).unwrap_or(path);
+        match err {
+            ExecError::Redirect(e) => self.errf(&[name, b": ", &sys::strerr(e)]),
+            ExecError::Program(sys::ENOEXEC) => self.errf(&[name, b": cannot execute binary file: Exec format error"]),
+            ExecError::Program(_) if sys::is_dir(name) => self.errf(&[name, b": Is a directory"]),
+            ExecError::Program(e) => self.errf(&[name, b": ", &sys::strerr(e)]),
         }
     }
-    /// Starts a program with a vfork-style clone; the child applies the plan and execs.
     fn spawn(&mut self, path: &[u8], args: &[B], plan: &[RA], pre: &[(i32, i32)], bg: bool) -> i32 {
+        // The suspended parent must never lend a mutable shell to a child.
+        let open = match plan {
+            [] => None,
+            [RA::Open(to @ (0 | 1), p, flags)] if flags & sys::O_EXCL == 0 &&
+                !p.starts_with(b"/dev/tcp/") && !p.starts_with(b"/dev/udp/") &&
+                (pre.is_empty() && !bg || !sys::do_stat(p, true).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFIFO)) =>
+                Some((*to, p.as_slice(), *flags)),
+            _ => {
+                let pid = self.fork_child(bg);
+                if pid != 0 { return pid; }
+                for &(a, b) in pre { if proc::redirect(a, b).is_err() { sys::_exit(1); } }
+                if bg { self.background_io(false); }
+                if self.apply(plan, None).is_err() { sys::_exit(1); }
+                self.exec_now(path, args, false);
+            }
+        };
         self.sync_read();
         self.flush();
         self.build_env();
         self.env[0] = [b"_=", path].concat();
-        let a: Vec<B> = args.iter().map(|a| sys::cstr(a)).collect();
-        let argv: Vec<*const u8> = a.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
-        let envp: Vec<*const u8> = self.env.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
-        let mut ctx = SpawnCtx { sh: self, plan, argv, envp, path, pre, bg };
-        extern "C" fn child(p: *mut c_void) -> i32 {
-            // Shares the parent's memory while the parent is suspended: must not unwind or leave state changed.
-            let x = unsafe { &mut *(p as *mut SpawnCtx) };
-            let sh = unsafe { &mut *x.sh };
-            let seq = (sh.defer, sh.line);
-            for &(a, b) in x.pre { sys::dup2(a, b); }
-            if x.bg { sys::set_signal(sys::SIGINT, 1); sys::set_signal(sys::SIGQUIT, 1); }
-            let st = if sh.apply(x.plan, None).is_err() { 1 } else { sh.do_exec(x.path, &x.argv, &x.envp) };
-            sh.defer = seq.0;
-            sys::_exit(st)
-        }
-        const STACK: usize = 256 << 10;
-        static mut STK: *mut u8 = core::ptr::null_mut();
-        unsafe {
-            if STK.is_null() { STK = alloc::alloc::alloc(alloc::alloc::Layout::from_size_align_unchecked(STACK, 16)); }
-            // CLONE_VM | CLONE_VFORK | SIGCHLD
-            let pid = sys::clone(child, STK.add(STACK) as *mut c_void, 0x100 | 0x4000 | sys::SIGCHLD, &mut ctx as *mut _ as *mut c_void);
-            if pid < 0 { let e = sys::strerr(sys::errno()); self.errf(&[b"fork: ", &e]); }
-            pid
+        match ShellExec::new(path, args, &self.env).spawn(pre, open, bg) {
+            Ok((pid, error)) => {
+                if let Some(e) = error {
+                    let file = if matches!(e, ExecError::Redirect(_)) { open.map_or(path, |o| o.1) } else { path };
+                    self.exec_error(file, e);
+                }
+                pid
+            }
+            Err(e) => { self.errf(&[b"fork: ", &sys::strerr(e)]); -1 }
         }
     }
     fn exec_builtin(&mut self, args: &[B]) -> i32 {
@@ -1038,6 +1029,8 @@ impl Shell {
     pub fn fork_child(&mut self, bg: bool) -> i32 {
         self.sync_read();
         self.flush();
+        // agentsh is single-threaded. This path executes arbitrary shell code.
+        #[expect(unsafe_code, reason = "fork isolates mutable subshell state and blocking redirects")]
         let pid = unsafe { sys::fork() };
         if pid < 0 { let e = sys::strerr(sys::errno()); self.errf(&[b"fork: ", &e]); return pid; }
         if pid == 0 {
@@ -1142,16 +1135,7 @@ impl Shell {
         let known = if sk.out[0].contains(&b'/') { None } else { self.slot(intern(&sk.out[0])).hash.as_ref().map(|h| h.0.clone()) };
         let Some(p) = known.or_else(|| self.resolve(&sk.out[0])) else { return -1 };
         let Ok(plan) = self.plan(&c.redirs) else { return -1 };
-        // Opening these can block, and a vfork-style child would block this shell with it.
-        let slow = plan.iter().any(|a| matches!(a, RA::Open(_, f, _) | RA::Both(f, _) if f.starts_with(b"/dev/tcp/") || sys::do_stat(f, true).map_or(false, |s| s.mode & sys::S_IFMT == sys::S_IFIFO)));
-        let pid = if slow { self.fork_child(bg) } else { self.spawn(&p, &sk.out, &plan, pre, bg) };
-        if slow && pid == 0 {
-            for &(a, b) in pre { sys::dup2(a, b); }
-            if bg { self.background_io(false); }
-            if self.apply(&plan, None).is_err() { sys::_exit(1) }
-            self.exec_now(&p, &sk.out, false);
-        }
-        self.close_plan(&plan);
+        let pid = self.spawn(&p, &sk.out, &plan, pre, bg);
         pid
     }
     /// Starts every stage of a pipeline. `out` replaces the last stage's stdout.
@@ -1182,7 +1166,7 @@ impl Shell {
                 let pid = if self.fast_ok(c, false) { if bg && i == 0 && self.stdin_set == 0 { let nul = Self::devnull(); let mut p2 = vec![(nul, 0)]; p2.extend(&pre[..k]); let p = self.fast_spawn(c, &p2, true); sys::close(nul); p } else { self.fast_spawn(c, &pre[..k], bg) } } else {
                     let pid = self.fork_child(bg);
                     if pid == 0 {
-                        for &(a, b) in &pre[..k] { sys::dup2(a, b); sys::close(a); }
+                        for &(a, b) in &pre[..k] { if self.redirect(a, b).is_err() { sys::_exit(1); } sys::close(a); }
                         if rd >= 0 { sys::close(rd); }
                         if input >= 0 { self.stdin_set += 1; }
                         self.defer = 0;
@@ -1207,7 +1191,7 @@ impl Shell {
         self.bg_ign = true;
         sys::set_signal(sys::SIGINT, 1);
         sys::set_signal(sys::SIGQUIT, 1);
-        if stdin && self.stdin_set == 0 { let n = Self::devnull(); sys::dup2(n, 0); sys::close(n); }
+        if stdin && self.stdin_set == 0 { let n = Self::devnull(); if self.redirect(n, 0).is_err() { sys::_exit(1); } sys::close(n); }
     }
     fn collect(&mut self, procs: Vec<Proc>, v: &[Cmd]) -> Vec<i32> {
         let mut r = Vec::with_capacity(procs.len());
@@ -1236,13 +1220,14 @@ impl Shell {
         let mut sts;
         if lp {
             self.sync_read();
-            let save = sys::dup_high(0);
-            sys::dup2(input, 0); sys::close(input);
+            let mut saved = Saved::new();
+            let ready = self.save_fd(0, &mut Some(&mut saved)).is_ok() && self.redirect(input, 0).is_ok();
+            sys::close(input);
             self.stdin_set += 1;
-            let st = self.run(v.last().unwrap());
+            let st = if ready { self.run(v.last().unwrap()) } else { 1 };
             self.sync_read();
             self.stdin_set -= 1;
-            if save >= 0 { sys::dup2(save, 0); sys::close(save); } else { sys::close(0); }
+            self.undo(saved);
             sts = self.collect(procs, v);
             sts.push(st);
             if self.uw != Uw::None { return self.status; }
@@ -1307,10 +1292,12 @@ impl Shell {
         }
     }
     fn coproc(&mut self, b: &Rc<(B, Cmd)>) -> i32 {
-        let (Some((r1, w1)), Some((r2, w2))) = (sys::pipe(), sys::pipe()) else { return 1 };
+        let Some((r1, w1)) = sys::pipe() else { return 1 };
+        let Some((r2, w2)) = sys::pipe() else { sys::close(r1); sys::close(w1); return 1 };
         let pid = self.fork_child(true);
         if pid == 0 {
-            sys::dup2(r1, 0); sys::dup2(w2, 1); for f in [r1, w1, r2, w2] { sys::close(f); }
+            if self.redirect(r1, 0).is_err() || self.redirect(w2, 1).is_err() { sys::_exit(1); }
+            for f in [r1, w1, r2, w2] { sys::close(f); }
             self.defer = 0;
             self.noerr = true;
             self.tail = true;
@@ -1319,6 +1306,7 @@ impl Shell {
         }
         // User-visible descriptors sit at 63 and below, like process substitution.
         sys::close(r1); sys::close(w2);
+        if pid < 0 { sys::close(r2); sys::close(w1); return 1; }
         // bash holds all four ends when it picks these, so the numbers come out as the 1st and 4th free ones.
         let free: Vec<i32> = Self::visible_fds().filter(|&n| sys::fcntl(n, sys::F_GETFD, 0) < 0).take(4).collect();
         let put = |fd: i32, k: usize| match free.get(k) {
@@ -1353,7 +1341,7 @@ impl Shell {
         let (mine, theirs, tfd) = if b.0 { (w, r, 0) } else { (r, w, 1) };
         let pid = self.fork_child(true);
         if pid == 0 {
-            sys::dup2(theirs, tfd); sys::close(theirs); sys::close(mine);
+            if self.redirect(theirs, tfd).is_err() { sys::_exit(1); } sys::close(theirs); sys::close(mine);
             self.defer = 0;
             self.loops = 0;
             self.noerr = false;
@@ -1432,7 +1420,7 @@ impl Shell {
         } else {
             let pid = self.fork_child(false);
             if pid == 0 {
-                sys::dup2(w, 1); sys::close(w); sys::close(r);
+                if self.redirect(w, 1).is_err() { sys::_exit(1); } sys::close(w); sys::close(r);
                 self.defer = 0;
                 self.loops = 0;
                 self.in_sub = true;
@@ -1467,18 +1455,22 @@ impl Shell {
             out = self.get_str(s::REPLY);
         } else {
             self.flush();
-            let m = sys::high(sys::memfd_create(c"sub", 1));
-            let save = sys::dup_high(1);
-            sys::dup2(m, 1);
-            self.defer = 0;
+            let m = Fd(sys::high(sys::memfd_create(c"sub", 1)));
+            let mut saved = Saved::new();
+            if m.0 < 0 || self.save_fd(1, &mut Some(&mut saved)).is_err() || self.redirect(m.0, 1).is_err() {
+                if m.0 < 0 { self.fd_error(1, sys::errno()); }
+                self.undo(saved);
+                self.pop_frame();
+                self.status = 1;
+                return Err(());
+            }
             self.run(&b.1);
-            self.flush();
-            sys::dup2(save, 1);
-            sys::close(save);
-            self.defer = 0;
-            sys::lseek(m, 0, 0);
-            let _ = sys::read_all(m, &mut out);
-            sys::close(m);
+            self.undo(saved);
+            if sys::lseek(m.0, 0, 0) < 0 || sys::read_all(m.0, &mut out).is_err() {
+                self.pop_frame();
+                self.status = 1;
+                return Err(());
+            }
             self.trim_sub(&mut out);
         }
         self.pop_frame();
@@ -1491,7 +1483,7 @@ impl Shell {
     // ---- redirections ----
     fn plan(&mut self, rs: &[Redir]) -> Result<Vec<RA>, ()> {
         let mut v = Vec::with_capacity(rs.len());
-        for r in rs { match self.plan1(r) { Ok(a) => v.push(a), Err(_) => { self.close_plan(&v); return Err(()); } } }
+        for r in rs { v.push(self.plan1(r)?); }
         Ok(v)
     }
     fn plan1(&mut self, r: &Redir) -> Result<RA, ()> {
@@ -1500,15 +1492,7 @@ impl Shell {
         let wrap = |a: RA| if let RFd::Var(v) = &r.fd { RA::Var(v.clone(), Box::new(a)) } else { a };
         if matches!(r.op, ROp::Here | ROp::HereStrip | ROp::HereStr) {
             let body = match &r.here { Some(h) => self.heredoc_body(h)?, None => { let mut b = self.expand_str(&r.word)?; b.push(b'\n'); b } };
-            let h = if body.len() <= 4096 {
-                let (rd, wr) = sys::pipe().ok_or(())?;
-                let _ = sys::write_all(wr, &body);
-                sys::close(wr);
-                rd
-            } else {
-                { let m = sys::high(sys::memfd_create(c"heredoc", 1)); let _ = sys::write_all(m, &body); sys::lseek(m, 0, 0); m }
-            };
-            return Ok(wrap(RA::Here(h, fd)));
+            return Ok(wrap(RA::Here(body, fd)));
         }
         let t = if let [Part::Lit(l)] = &r.word.parts[..] { if r.word.fl & (W_GLOB | W_BRACE) == 0 { l.to_vec() } else { self.one_field(r)? } } else { self.one_field(r)? };
         Ok(wrap(match r.op {
@@ -1538,15 +1522,34 @@ impl Shell {
         if v.len() != 1 { self.errf(&[r.word.text(), b": ambiguous redirect"]); return Err(()); }
         Ok(v.pop().unwrap())
     }
-    /// Closes descriptors a plan owns; used after a child has taken its own copy.
-    fn close_plan(&self, plan: &[RA]) {
-        for a in plan { match a { RA::Here(h, _) => { sys::close(*h); } RA::Var(_, b) => if let RA::Here(h, _) = **b { sys::close(h); }, _ => {} } }
+    // Create each here-document only when applying it. A later redirect
+    // can then reuse the temporary descriptor without aliasing it.
+    fn open_redirect(&mut self, a: &RA) -> Result<Fd, ()> {
+        let (body, fd) = match a {
+            RA::Open(_, p, fl) | RA::Both(p, fl) => return self.open_file(p, *fl).map(Fd),
+            RA::Here(b, f) => (b, *f),
+            _ => return Err(()),
+        };
+        if body.len() <= 4096 {
+            let (rd, wr) = sys::pipe().ok_or_else(|| self.fd_error(fd, sys::errno()))?;
+            let rd = Fd(rd);
+            let result = sys::write_all(wr, body);
+            sys::close(wr);
+            result.map_err(|e| self.fd_error(fd, e))?;
+            Ok(rd)
+        } else {
+            let m = Fd(sys::high(sys::memfd_create(c"heredoc", 1)));
+            if m.0 < 0 { return Err(self.fd_error(fd, sys::errno())); }
+            sys::write_all(m.0, body).map_err(|e| self.fd_error(fd, e))?;
+            if sys::lseek(m.0, 0, 0) < 0 { return Err(self.fd_error(fd, sys::errno())); }
+            Ok(m)
+        }
     }
     pub fn open_file(&mut self, p: &[u8], fl: i32) -> Result<i32, ()> {
         if p.starts_with(b"/dev/tcp/") || p.starts_with(b"/dev/udp/") {
             let mut it = p[9..].splitn(2, |&c| c == b'/');
             let (h, port) = (sys::cstr(it.next().unwrap_or(b"")), sys::cstr(it.next().unwrap_or(b"")));
-            return match sys::connect_to(&h, &port, p[5] == b't') { Ok(fd) => Ok(sys::high(fd)), Err(m) => { self.errf(&[b"connect: ", &m]); self.errf(&[p, b": ", &m]); Err(()) } };
+            return match sys::connect_to(&h, &port, p[5] == b't') { Ok(fd) => { let n = sys::high(fd); if n >= 0 { Ok(n) } else { Err(self.fd_error(fd, sys::errno())) } }, Err(m) => { self.errf(&[b"connect: ", &m]); self.errf(&[p, b": ", &m]); Err(()) } };
         }
         let c = sys::cstr(p);
         let mut fl2 = fl;
@@ -1559,25 +1562,57 @@ impl Shell {
         }
         loop {
             let fd = sys::open(&c, fl2 | sys::O_CLOEXEC, 0o666);
-            if fd >= 0 { return Ok(sys::high(fd)); }
+            if fd >= 0 {
+                let moved = sys::high(fd);
+                if moved >= 0 { return Ok(moved); }
+            }
             let e = sys::errno();
             if e == sys::EINTR { continue; }
             self.errf(&[p, b": ", &sys::strerr(e)]);
             return Err(());
         }
     }
-    fn save_fd(&mut self, fd: i32, save: &mut Option<&mut Saved>) {
+    fn fd_error(&mut self, fd: i32, e: i32) {
+        self.errf(&[fd.to_string().as_bytes(), b": ", &sys::strerr(e)]);
+    }
+    fn save_fd(&mut self, fd: i32, save: &mut Option<&mut Saved>) -> Result<(), ()> {
         if fd == 1 { self.defer = 0; }
-        if self.rep.on && fd == self.rep.fd { self.rep.fd = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, fd + 1); sys::close(fd); }
-        if let Some(s) = save {
-            if s.iter().any(|e| e.0 == fd) { return; }
-            s.push((fd, sys::dup_high(fd)));
+        if self.rep.on && fd == self.rep.fd {
+            let n = sys::dup_high(fd);
+            if n < 0 { return Err(self.fd_error(fd, sys::errno())); }
+            self.rep.fd = n;
+            sys::close(fd);
         }
+        if let Some(s) = save {
+            if s.iter().any(|e| e.0 == fd) { return Ok(()); }
+            // A script may choose the descriptor holding an earlier backup.
+            if let Some((_, backup)) = s.iter_mut().find(|e| e.1 == fd && fd >= 0) {
+                let n = sys::dup_high(fd);
+                if n < 0 { return Err(self.fd_error(fd, sys::errno())); }
+                *backup = n;
+                sys::close(fd);
+            }
+            let old = sys::dup_high(fd);
+            if old < 0 && sys::errno() != 9 { return Err(self.fd_error(fd, sys::errno())); }
+            s.push((fd, old));
+        }
+        Ok(())
+    }
+    fn redirect(&mut self, from: i32, to: i32) -> Result<(), ()> {
+        proc::redirect(from, to).map_err(|e| self.fd_error(to, e))
     }
     pub fn apply(&mut self, plan: &[RA], mut save: Option<&mut Saved>) -> Result<(), ()> {
         if save.is_some() { self.flush(); }
-        for (i, a) in plan.iter().enumerate() {
-            if self.apply1(a, &mut save).is_err() { if save.is_some() { self.close_plan(&plan[i + 1..]); } return Err(()); }
+        for a in plan { self.apply1(a, &mut save)?; }
+        Ok(())
+    }
+    fn check_source(&mut self, fd: i32) -> Result<(), ()> {
+        let flags = sys::fcntl(fd, sys::F_GETFD, 0);
+        let coproc = self.coproc.is_some_and(|(_, r, w, _)| fd == r || fd == w);
+        if flags < 0 || flags != 0 && !coproc || self.rep.on && fd == self.rep.fd {
+            let n = if self.dup_text.is_empty() { fd.to_string().into_bytes() } else { self.dup_text.clone() };
+            self.errf(&[&n, b": Bad file descriptor"]);
+            return Err(());
         }
         Ok(())
     }
@@ -1585,15 +1620,29 @@ impl Shell {
         let to = match a { RA::Open(f, ..) | RA::Dup(_, f) | RA::Move(_, f) | RA::Close(f) | RA::Here(_, f) => *f, _ => 1 };
         if self.rd.fd == to || self.rd.fd >= 0 && matches!(a, RA::Dup(..) | RA::Move(..)) { self.sync_read(); }
         match a {
-            RA::Open(to, p, fl) => { let fd = self.open_file(p, *fl)?; self.save_fd(*to, save); sys::dup2(fd, *to); sys::close(fd); }
-            RA::Both(p, fl) => { let fd = self.open_file(p, *fl)?; self.save_fd(1, save); self.save_fd(2, save); sys::dup2(fd, 1); sys::dup2(fd, 2); sys::close(fd); }
-            RA::Dup(from, to) | RA::Move(from, to) => {
-                if sys::fcntl(*from, sys::F_GETFD, 0) < 0 || *from >= 300 || *from == self.rep.fd && self.rep.on { let n = if self.dup_text.is_empty() { from.to_string().into_bytes() } else { self.dup_text.clone() }; self.errf(&[&n, b": Bad file descriptor"]); return Err(()); }
-                if from != to { self.save_fd(*to, save); sys::dup2(*from, *to); if let RA::Move(..) = a { self.save_fd(*from, save); sys::close(*from); } }
-                else { sys::fcntl(*from, sys::F_SETFD, 0); }
+            RA::Open(to, ..) | RA::Here(_, to) => {
+                self.save_fd(*to, save)?;
+                let fd = self.open_redirect(a)?;
+                self.redirect(fd.0, *to)?;
+                if fd.0 == *to { core::mem::forget(fd); }
             }
-            RA::Close(fd) => { self.save_fd(*fd, save); sys::close(*fd); }
-            RA::Here(h, to) => { self.save_fd(*to, save); sys::dup2(*h, *to); if save.is_some() { sys::close(*h); } }
+            RA::Both(..) => {
+                self.save_fd(1, save)?;
+                self.save_fd(2, save)?;
+                let fd = self.open_redirect(a)?;
+                self.redirect(fd.0, 1)?;
+                self.redirect(fd.0, 2)?;
+            }
+            RA::Dup(from, to) | RA::Move(from, to) => {
+                self.check_source(*from)?;
+                if from != to {
+                    self.save_fd(*to, save)?;
+                    if matches!(a, RA::Move(..)) { self.save_fd(*from, save)?; }
+                }
+                self.redirect(*from, *to)?;
+                if from != to && matches!(a, RA::Move(..)) { sys::close(*from); }
+            }
+            RA::Close(fd) => { self.save_fd(*fd, save)?; sys::close(*fd); }
             RA::Var(v, b) => {
                 let name = v.0;
                 let set = |me: &mut Shell, fd: i32| -> Result<(), ()> { let av = AV::S(crate::arith::itoa(fd as i64)); me.assign_av(name, &v.1, false, av) };
@@ -1602,10 +1651,21 @@ impl Shell {
                     match crate::arith::atoi(&x) { Some(n) => { sys::close(n as i32); } None => { self.errf(&[name.name(), b": Bad file descriptor"]); return Err(()); } }
                     return Ok(());
                 }
-                let fd = match &**b { RA::Open(_, p, fl) => self.open_file(p, *fl)?, RA::Dup(f, _) | RA::Move(f, _) => *f, RA::Here(h, _) => *h, _ => return Err(()) };
-                let n = sys::fcntl(fd, sys::F_DUPFD, 10);
-                if n < 0 { self.err(&format!("{}: Bad file descriptor", fd)); return Err(()); }
-                if !matches!(**b, RA::Dup(..)) { sys::close(fd); }
+                let (fd, owned) = match **b {
+                    RA::Dup(f, _) | RA::Move(f, _) => { self.check_source(f)?; (f, None) }
+                    _ => { let f = self.open_redirect(b)?; (f.0, Some(f)) }
+                };
+                let n = if fd == 10 && owned.is_some() {
+                    self.redirect(fd, fd)?;
+                    // The open already picked the first user descriptor.
+                    core::mem::forget(owned);
+                    fd
+                } else {
+                    let n = sys::fcntl(fd, sys::F_DUPFD, 10);
+                    if n < 0 { return Err(self.fd_error(fd, sys::errno())); }
+                    if matches!(**b, RA::Move(..)) { sys::close(fd); }
+                    n
+                };
                 if set(self, n).is_err() { sys::close(n); return Err(()); }
             }
         }
@@ -1615,11 +1675,14 @@ impl Shell {
         for (fd, old) in saved.into_iter().rev() {
             if fd == self.rd.fd { self.sync_read(); }
             if fd == 1 { self.flush(); self.defer = 0; }
-            if old < 0 { sys::close(fd); } else { sys::dup2(old, fd); sys::close(old); }
+            if old < 0 { sys::close(fd); } else {
+                if self.redirect(old, fd).is_err() { sys::close(fd); }
+                sys::close(old);
+            }
         }
     }
     fn redirect_forever(&mut self, rs: &[Redir]) -> bool {
         if rs.is_empty() { return true; }
-        match self.plan(rs) { Ok(p) => { if p.iter().any(|a| matches!(a, RA::Open(0, ..) | RA::Dup(_, 0) | RA::Move(_, 0) | RA::Here(_, 0))) { self.stdin_set += 1; } let r = self.apply(&p, None).is_ok(); self.close_plan(&p); self.defer = 0; r } Err(_) => false }
+        match self.plan(rs) { Ok(p) => { if p.iter().any(|a| matches!(a, RA::Open(0, ..) | RA::Dup(_, 0) | RA::Move(_, 0) | RA::Here(_, 0))) { self.stdin_set += 1; } let r = self.apply(&p, None).is_ok(); self.defer = 0; r } Err(_) => false }
     }
 }

@@ -286,18 +286,33 @@ pub fn pipe() -> Option<(i32, i32)> {
     let mut p = [0i32; 2];
     if pipe2(&mut p, O_CLOEXEC) < 0 { return None; }
     // Keep shell-internal descriptors out of the low range scripts use.
-    Some((high(p[0]), high(p[1])))
+    let (r, w) = (high(p[0]), high(p[1]));
+    if r < 0 || w < 0 {
+        if r >= 0 { close(r); }
+        if w >= 0 { close(w); }
+        return None;
+    }
+    Some((r, w))
 }
 /// Duplicates out of the script's way, at 300 or above unless the descriptor limit is too low.
 pub fn dup_high(fd: i32) -> i32 {
-    let n = fcntl(fd, F_DUPFD_CLOEXEC, 300);
-    if n >= 0 || errno() != 22 { n } else { fcntl(fd, F_DUPFD_CLOEXEC, 10) }
+    for floor in [300, 10] {
+        let n = fcntl(fd, F_DUPFD_CLOEXEC, floor);
+        if n >= 0 || !matches!(errno(), 22 | 24) { return n; }
+    }
+    fcntl(fd, F_DUPFD_CLOEXEC, 3)
 }
-/// Moves a descriptor to 300 or above, close-on-exec.
+/// Keep internal descriptors out of stdio even under a tight RLIMIT_NOFILE.
 pub fn high(fd: i32) -> i32 {
     if fd >= 300 || fd < 0 { return fd; }
     let n = dup_high(fd);
-    if n < 0 { return fd; }
+    if n < 0 {
+        if fd >= 3 { return fd; }
+        let e = errno();
+        close(fd);
+        set_errno(e);
+        return -1;
+    }
     close(fd);
     n
 }
