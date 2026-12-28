@@ -1,0 +1,10 @@
+!chmod -v u=rw,g=u,o-rwx t dir/good dir/bad missing
+!umask 027; chmod -v +rwX t dir dir/run.sh
+!chmod 0666 t && chmod -v -w t
+!chmod 6755 dir && chmod -v 755 dir && chmod -v 00755 dir
+!chmod -Rc u+rwX,go-rwx dir
+!chmod -Rhv --reference=dir/run.sh dir/tosub dir/good
+!chmod -RLv a+rX dir
+!chmod -RP --dereference +x dir
+!chmod --reference=dir/bad t
+!chmod -v u+777 t

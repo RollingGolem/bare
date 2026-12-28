@@ -1,0 +1,5 @@
+!chgrp -Rv "+$(id -g)" dir
+!chgrp -RLhv --preserve-root --reference=dir/good dir/tosub
+!chgrp -vc --from=":+$(id -g)" --reference=dir/good t dir/run.sh
+!chgrp -v "$(id -gn)" dir/good missing
+!chgrp -h --reference=dir/bad dir/good

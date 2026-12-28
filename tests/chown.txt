@@ -1,0 +1,6 @@
+!chown -v "+$(id -u):+$(id -g)" t dir/good missing
+!chown -hRv --from="+$(id -u)" --reference=dir/good dir
+!chmod 4755 t && chown -v --from=+65534 "+$(id -u)" t
+!chown -Rcv ":$(id -gn)" dir/tosub dir/good
+!chown -R --dereference "+$(id -u)" dir
+!chown -v : t dir/good
