@@ -1,0 +1,16 @@
+readelf -h /usr/bin/true
+readelf --wide --program-headers --section-headers /usr/bin/bash
+readelf -eW /usr/lib64/crt1.o /usr/lib64/libc.so.6
+readelf -d -n /usr/bin/true /usr/lib64/libm.so.6
+readelf -Wsr /usr/lib64/crt1.o /usr/lib64/crti.o
+readelf --dyn-syms --version-info /usr/lib64/libz.so.1
+readelf --use-dynamic -rsW /usr/bin/true
+readelf -sX --sym-base=16 /usr/lib64/crt1.o
+readelf -a /usr/bin/true
+readelf --all -W /usr/lib64/crt1.o
+readelf -x .interp -p .dynstr --hex-dump=1 /usr/bin/true
+readelf --got-contents -p1 -x .missing /usr/lib64/libc.so.6
+readelf -p .missing -x .bss -x 999 /usr/bin/true
+readelf -h t empty nonl bin missing dir dir/pipe /dev/null
+readelf -W /usr/bin/true -h -- /usr/lib64/crt1.o
+!printf '\177ELF\002\001\001\000' >short; readelf -h /usr/bin/true short
