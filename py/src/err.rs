@@ -35,17 +35,15 @@ pub fn fail_with(k: N, a: Vec<V>) -> ! { let Some(V::Class(c)) = class(k) else {
 pub fn os(e: i32, file: &[u8]) -> ! { fail_with(os_kind(e), os_args(e, file)) }
 fn os_kind(e: i32) -> N { match e { 2 => N::FileNotFoundError, 17 => N::FileExistsError, 13 | 1 => N::PermissionError, 21 => N::IsADirectoryError, 20 => N::NotADirectoryError, 32 => N::BrokenPipeError, 110 => N::TimeoutError, _ => N::OSError } }
 fn os_args(e: i32, file: &[u8]) -> Vec<V> { let mut v = vec![V::Int(e as i64), s(sys::strerr(e))]; if !file.is_empty() { v.push(s(file)); } v }
-/// The same in a function that the original has in Python: again gets there once more, with xs, for the report.
+/// A traceback through a library function needs CPython's frames.
 #[cold]
-pub fn os_inside(e: i32, file: &[u8], again: &str, xs: Vec<V>) -> ! { g().soon = Some((s(again), xs)); os(e, file) }
-#[cold]
-pub fn inside(k: N, a: Vec<V>, again: &str, xs: Vec<V>) -> ! { g().soon = Some((s(again), xs)); fail_with(k, a) }
+pub fn inside(k: N, a: Vec<V>) -> ! { g().in_library = true; fail_with(k, a) }
 /// The first bytes of b that aren't text.
 #[cold]
-pub fn no_text(b: &[u8], again: &str, xs: Vec<V>) -> ! {
+pub fn no_text(b: &[u8]) -> ! {
     let e = core::str::from_utf8(b).unwrap_err(); let (i, n) = (e.valid_up_to(), e.error_len()); let c = b[i]; let why = if n.is_none() { "unexpected end of data" } else if (0xC2..0xF5).contains(&c) { "invalid continuation byte" } else { "invalid start byte" };
     let n = n.unwrap_or(b.len() - i); let m = if n == 1 { format!("'utf-8' codec can't decode byte 0x{c:02x} in position {i}: {why}") } else { format!("'utf-8' codec can't decode bytes in position {i}-{}: {why}", i + n - 1) };
-    if !again.is_empty() { g().soon = Some((s(again), xs)); } failed(N::UnicodeDecodeError, m)
+    failed(N::UnicodeDecodeError, m)
 }
 /// A function that the original has in Python runs f. Way: which one, as tell.py numbers them.
 pub fn via<R>(way: usize, f: impl FnOnce() -> R) -> R { let g = g(); let at = g.at; g.calls[g.deep] = at; g.deep += 1; g.at = way; let r = f(); g.deep -= 1; g.at = at; r }
@@ -102,7 +100,7 @@ pub unsafe fn guard(f: extern "C" fn(*mut u8), x: *mut u8, keep: *mut V) -> bool
 pub fn throw(e: V, again: bool) -> ! {
     let V::Obj(o) = &e else { over("raising such a thing") }; let g = g(); let base = g.guards.last().map_or(0, |b| unsafe { (**b).deep });
     if g.gen > base && class(N::StopIteration).is_some_and(|k| fits(&e, &k)) { over("the end of something in a generator") }
-    if let Some((a, xs)) = g.soon.take() { g.again = Some((o.clone(), list(core::iter::once(a).chain(xs).collect()))); } if let Some(h) = g.hint.take() { g.near = Some((o.clone(), h)); }
+    if core::mem::take(&mut g.in_library) { g.library = Some(o.clone()); } if let Some(h) = g.hint.take() { g.near = Some((o.clone(), h)); }
     if let (false, Some(V::Obj(h))) = (again, g.handled.last()) { if !h.is(o) && !matches!(o.v().get(CONTEXT), Some(V::Obj(_))) { o.set(CONTEXT, V::Obj(h.clone())); } }
     // The calls between the one that catches it and here, then those it came through before.
     let mut way: Vec<V> = (base..g.deep).map(|i| V::Int(g.calls[i] as i64)).collect(); if !again { way.push(V::Int(g.at as i64)); g.piece = usize::MAX; }
@@ -120,15 +118,19 @@ fn alone(e: V) -> ! {
     let V::Obj(o) = &e else { over("raising such a thing") };
     if let Some(c) = o.field(N::code as u32) { crate::quit(&c.clone()) }
     // The original says it best, if it needs no time to get there again.
-    if out::cheap() { over("an exception") }
+    if g().out.cheap() { over("an exception") }
     let d = Rc::new(Dict::new()); let put = |k: &str, v: V| d.m().put(s(k), v);
-    put("src", V::Str(Str::new(g().src))); put("file", s(&g().file)); put("exc", told(o)); put("out", s(out::rest()));
+    put("src", V::Str(Str::new(g().src))); put("file", s(&g().file)); put("exc", told(o)); put("out", s(g().out.take_stdout()));
     let mut t = vec![]; crate::json::write_plain(&V::Dict(d.clone()), &mut t);
-    out::flush_files();
-    unsafe {
-        let fd = sys::memfd_create(b"exc\0".as_ptr(), 0); let _ = sys::write_all(fd, &t); sys::lseek(fd, 0, 0); sys::dup2(fd, 0);
-        let a = [b"python3\0".as_ptr(), b"-ISc\0".as_ptr(), concat!(include_str!("tell.py"), "\0").as_ptr(), ptr::null()]; for f in crate::ORIGINALS { sys::execve(f.as_ptr(), a.as_ptr(), rt::ENVP); } sys::_exit(1)
-    }
+    // The helper formats a traceback from data. It never runs the script.
+    let fd = unsafe { sys::memfd_create(c"exc".as_ptr().cast(), 9) }; // CLOEXEC | NOEXEC_SEAL
+    if fd < 3 || t.len() as u64 > sys::limit(1).unwrap_or(0) || sys::write_all(fd, &t).is_err() ||
+        unsafe { sys::lseek(fd, 0, 0) } != 0 { over("no traceback buffer") }
+    out::commit();
+    if unsafe { sys::dup2(fd, 0) } != 0 { bare::cli::die(1, &[b"cannot deliver traceback"]); }
+    let a = [b"python3\0".as_ptr(), b"-ISc\0".as_ptr(), concat!(include_str!("tell.py"), "\0").as_ptr(), ptr::null()];
+    for f in crate::ORIGINALS { unsafe { sys::execve(f.as_ptr(), a.as_ptr(), rt::ENVP); } }
+    bare::cli::die(1, &[b"cannot start traceback formatter"])
 }
 /// All that's to be told of an exception: its kind, text, way, and what led to it.
 fn told(o: &Obj) -> V {
@@ -136,14 +138,14 @@ fn told(o: &Obj) -> V {
     put("type", s(if o.class.name == N::JSONDecodeError as u32 { [b"json.decoder.", name].concat() } else { name.to_vec() })); put("text", s(show(o)));
     let mut f = vec![]; if let Some(V::Tuple(t)) = o.v().get(WAY) { for p in t.iter() { if let V::Int(p) = p { frames(*p as *const Op, &mut f); } } } put("frames", list(f));
     for (k, i) in [("cause", CAUSE), ("context", CONTEXT)] { match o.v().get(i) { Some(V::Obj(x)) => put(k, told(x)), Some(V::Bool(_)) => put("quiet", V::Bool(true)), _ => {} } }
-    if let Some(r) = &g().again { if r.0.is(o) { put("again", r.1.clone()); } }
+    if g().library.as_ref().is_some_and(|r| r.is(o)) { over("a library traceback") }
     if let Some((x, names)) = &g().near { if x.is(o) { put("near", names.clone()); } }
     V::Dict(d)
 }
 /// Where an instruction is: lines, places in them, and the function's name.
 fn frames(p: *const Op, f: &mut Vec<V>) {
     if (p as usize) < 64 { return f.push(V::Int(p as i64)); }
-    let Some(c) = g().codes.iter().find(|c| c.ops.as_ptr_range().contains(&p)) else { return }; let pc = unsafe { p.offset_from(c.ops.as_ptr()) } as usize; let src = g().src;
+    let Some(c) = g().codes.iter().find(|c| c.ops.as_ptr_range().contains(&p)) else { return }; let pc = (p.addr() - c.ops.as_ptr().addr()) / size_of::<Op>(); let src = g().src;
     let mut one = |at: (u32, u32), n: V| { let (a, b) = (at.0 as usize, (at.1 as usize).min(src.len())); let line = |i: usize| src[..i].iter().filter(|c| **c == b'\n').count() as i64 + 1; let col = |i: usize| (i - src[..i].iter().rposition(|c| *c == b'\n').map_or(0, |k| k + 1)) as i64; f.push(list(vec![V::Int(line(a)), V::Int(line(b)), V::Int(col(a)), V::Int(col(b)), n])); };
     let name = if c.def == 0 { s("<module>") } else if c.name >= u32::MAX - 1 { s(c.full.rsplit('.').next().unwrap()) } else { s(g().syms[c.name as usize]) };
     let mut at = c.pos[pc]; let o = &c.ops[pc]; if g().dot == p as usize { if let Some(d) = c.dots.iter().find(|d| d.0 as usize == pc) { at = d.1; } } if o.o == O::Format { if let Some(x) = c.formats[o.c as usize].get(g().piece) { at = x.3; } }

@@ -372,7 +372,6 @@ impl<'a> C<'a> {
             E::Text(v) => { let (b, n) = self.text(v); done!(Emit(|c: &mut C, r| { c.op(O::Format, r, b, n); })) }
             E::Star(_) | E::Not(_) => over("a star"),
             E::Put(t, x) => { let r = self.temp(); self.into(x, r); self.store(t, r); r | LAST }
-            E::File(x) if matches!(**x, E::Const(V::None)) => { self.opx(O::IsFile, 0, 0, 0, 1); self.konst(V::None) }
             E::File(x) => { let r = self.temp(); self.into(x, r); self.op(O::IsFile, r, 0, 0); r | LAST }
             E::Yield(x, all, at) => {
                 let v = match x { Some(x) => self.ex(x, None), None => self.konst(V::None) };

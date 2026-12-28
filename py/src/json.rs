@@ -2,7 +2,7 @@
 use crate::prelude::*;
 use crate::{big::Big, err::{self, fail, kind}, g, over, text::{arg, only, float}, val::*, vm::*};
 
-struct In<'a> { s: &'a [u8], i: usize, deep: usize, /** Whether it came from a file. */ file: bool }
+struct In<'a> { s: &'a [u8], i: usize, deep: usize }
 impl In<'_> {
     fn space(&mut self) { while matches!(self.s.get(self.i), Some(b' ' | b'\n' | b'\t' | b'\r')) { self.i += 1; } }
     /// What's wrong at a place.
@@ -10,8 +10,8 @@ impl In<'_> {
     fn wrong(&self, m: &str, at: usize) -> ! {
         let b = &self.s[..at.min(self.s.len())]; let line = b.iter().filter(|c| **c == b'\n').count() + 1; let col = chars(&b[b.iter().rposition(|c| *c == b'\n').map_or(0, |k| k + 1)..]) + 1; let pos = chars(b); let doc = s(self.s);
         let Some(V::Class(k)) = err::class(N::JSONDecodeError) else { over("wrong JSON") }; let V::Obj(o) = err::make(&k, vec![s(format!("{m}: line {line} column {col} (char {pos})"))]) else { over("wrong JSON") };
-        let i = k.fields.iter().position(|f| *f == N::msg as u32).unwrap(); for (j, v) in [s(m), doc.clone(), V::Int(pos as i64), V::Int(line as i64), V::Int(col as i64)].into_iter().enumerate() { o.set(i + j, v); }
-        g().soon = Some((s(if self.file { "import json, io; json.load(io.StringIO(a[0]))" } else { "import json; json.loads(a[0])" }), vec![doc])); err::throw(V::Obj(o), false)
+        let i = k.fields.iter().position(|f| *f == N::msg as u32).unwrap(); for (j, v) in [s(m), doc, V::Int(pos as i64), V::Int(line as i64), V::Int(col as i64)].into_iter().enumerate() { o.set(i + j, v); }
+        g().in_library = true; err::throw(V::Obj(o), false)
     }
     fn peek(&self) -> u8 { self.s.get(self.i).copied().unwrap_or(0) }
     fn value(&mut self) -> V {
@@ -95,8 +95,8 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
     match n {
         N::load | N::loads => {
             only(&a, 1, &kw, &[]); let t = match (n, a.first()) { (N::load, Some(f @ V::File(_))) => run_read(f), (N::loads, Some(v)) => v.clone(), _ => over("such an argument") };
-            let b = match &t { V::Bytes(b) if core::str::from_utf8(b.b()).is_ok() => b.b(), _ => t.bytes().unwrap_or_else(|| if n == N::load { over("such an argument") } else { g().soon = Some((s("import json; json.loads(a[0])"), vec![V::None])); fail!(TypeError, "the JSON object must be str, bytes or bytearray, not {}", kind(&t)) }) };
-            if b.starts_with(b"\xEF\xBB\xBF") { over("a byte order mark") } let mut p = In { s: b, i: 0, deep: 0, file: n == N::load }; let v = p.value(); p.space(); if p.i != b.len() { p.wrong("Extra data", p.i) } v
+            let b = match &t { V::Bytes(b) if core::str::from_utf8(b.b()).is_ok() => b.b(), _ => t.bytes().unwrap_or_else(|| if n == N::load { over("such an argument") } else { g().in_library = true; fail!(TypeError, "the JSON object must be str, bytes or bytearray, not {}", kind(&t)) }) };
+            if b.starts_with(b"\xEF\xBB\xBF") { over("a byte order mark") } let mut p = In { s: b, i: 0, deep: 0 }; let v = p.value(); p.space(); if p.i != b.len() { p.wrong("Extra data", p.i) } v
         }
         _ => {
             let k = if n == N::dump { 2 } else { 1 }; only(&a, k, &kw, &[N::indent, N::ensure_ascii, N::separators, N::sort_keys]); if a.len() < k { over("a missing argument") }

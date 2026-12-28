@@ -2,7 +2,9 @@
 
 Python 3.15 for scripts, on `lib` alone, with its own JIT. What it knows it runs itself; everything else runs in the original (`/usr/libexec/bare/python3`, a link to `python3.15`), which stays installed.
 
-It decides before it runs anything: unknown modules, names, attributes, syntax and options go to the original, 0.3 ms late. Rarely it only finds out on the way. Then files are put back, the original runs the script from the start, and what was shown already isn't shown twice.
+The VM stages batch input, stdout and file writes until it finishes. A handoff discards pending bytes and execs CPython with the original stdin. Once the first effect is committed, even an I/O failure or panic cannot restart the script. Writes to multiple files can still fail partway through.
+
+Live streams, sleeps, explicit flushes, privileged execution and unsupported operations go to CPython. Limits are 64 MiB of stdin or pending files and 128 KiB of stdout.
 
 | File | Role |
 |---|---|
@@ -11,12 +13,12 @@ It decides before it runs anything: unknown modules, names, attributes, syntax a
 | `jit.rs`, `asm.rs` | Machine code for loops after 60 rounds and functions after 40 calls, for the kinds seen so far. If another kind comes by, the interpreter goes on from that instruction |
 | `val.rs`, `big.rs`, `math.rs` | Values of 16 bytes, with text up to 14 bytes inside. Lists of only ints, floats or bools keep them without tags. Whole numbers of any size, and powers and logarithms rounded as glibc does |
 | `err.rs`, `tell.py` | Exceptions. Of one that nobody catches, the original's own `traceback` writes the report, from what we know of it |
-| `out.rs` | When output and files leave: nothing in the first 0.1 s, then as Python's buffers would. Files are written when they're closed, in scripts of less than a second at the end |
+| `out.rs` | Staged output and the point where handoff becomes impossible |
 | `text.rs`, `json.rs`, `re.rs`, `files.rs` | What scripts use most |
 
 With `BARE_PY_ONLY=1` it says why it would leave a script to the original, and exits with 125.
 
-`compare.py FILE` runs a JSON list of scripts with both, in a sandbox. `fuzz.py [N] [SEED]` makes programs whose variables change kind in hot loops, with exceptions.
+After building, `cargo test --offline -p py --test handoff` checks that a handoff leaves files and input untouched. `compare.py FILE` runs a JSON list of scripts with both, in a sandbox. `fuzz.py [N] [SEED]` makes programs whose variables change kind in hot loops, with exceptions.
 
 ## Times
 
@@ -46,11 +48,11 @@ Leaving out every check of a value's kind, size or place changes times by 0 to 2
 
 ## The same results
 
-The 10,440 basic scripts that agents wrote, each run with both, gave the same output, errors, status and files, but for 4 that print the time. 98% of those that work run entirely in ours. About 430 mistakes are reported word for word, 3,400 random patterns of `re` match alike, and of 13,000 broken scripts it accepted none.
+The comparison covers stdout, stderr, status and file contents for 10,440 agent scripts. Time, random numbers, live inputs and interpreter paths can differ. About 430 mistakes are reported word for word, 3,400 random patterns of `re` match alike, and of 13,000 broken scripts it accepted none.
 
 ## What differs
 
-- Output shows up to 0.1 s late at first, and a killed script may lose what it wrote to files in its first second.
+- Batch writes become visible at exit. Killing the process earlier discards staged output.
 - `import` of most modules, `sin` and the like, special methods, `async` and `match` belong to the original.
 - Objects that refer to each other in a circle are never freed.
 - Where iterating over a set of numbers shows its order, the original starts over.

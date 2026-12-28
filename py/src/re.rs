@@ -136,7 +136,7 @@ pub fn of(n: N, mut a: Vec<V>, mut kw: Kw) -> V {
     let r = compile(&a.remove(0), f);
     if n == N::compile { only(&a, 0, &kw, &[]); return V::Re(r); }
     // The original's own functions are on the way there.
-    let at = matches!(n, N::sub | N::subn) as usize; if kw.is_empty() && f == 0 { if let Some(V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_)) = a.get(at) { g().soon = Some((s(format!("import re; re.{}(*a)", String::from_utf8_lossy(g().syms[n as usize]))), [vec![s(&r.src)], a.clone()].concat())); } }
+    let at = matches!(n, N::sub | N::subn) as usize; if kw.is_empty() && f == 0 { if let Some(V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_)) = a.get(at) { g().in_library = true; } }
     if let (N::sub | N::subn, Some(V::Fun(_))) = (n, a.first()) { return crate::err::via(3 + (n == N::subn) as usize, || method(&r, n, &a, &kw)); }
     method(&r, n, &a, &kw)
 }

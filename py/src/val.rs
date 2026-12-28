@@ -95,10 +95,7 @@ impl Clone for V {
     fn clone(&self) -> V { unsafe { if self.tag() >= HEAP { let n = *(self as *const V as *const *mut u32).add(1); *n += 1; } ptr::read(self) } }
 }
 pub struct Fun { pub code: &'static Code, pub defaults: Vec<V>, pub free: Vec<V> }
-pub enum File { /** Text, where it's read next, and whether it's bytes (1) or else certainly text (2). */ In(Str, usize, u8), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(Writer, bool), Shut, Stdin, Stdout, Stderr }
-/// The new text of a file. When nobody writes to it any more, it's closed.
-pub struct Writer(pub Rc<Vec<u8>>);
-impl Drop for Writer { fn drop(&mut self) { crate::out::closed(); } }
+pub enum File { /** Text, where it's read next, and whether it's bytes (1) or else certainly text (2). */ In(Str, usize, u8), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(usize, bool), Shut, Stdin, Stdout, Stderr }
 /// Objects keep their fields in the order of a list that all of a class share.
 pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: Vec<u32>, /** Whether it's a kind of exception. */ pub exc: bool }
 /// In one block: count, how many fields are set, their class, where they are, room for as many as others of the class had. If

@@ -74,7 +74,9 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
             let t = |n, d: &[u8]| match named(n) { None | Some(V::None) => d.to_vec(), Some(t) => t.bytes().unwrap_or_else(|| over("such an argument")).to_vec() };
             let (sp, fin) = (t(sep, b" "), t(end, b"\n")); let v: Vec<Vec<u8>> = a.iter().map(|x| if x.text().is_some() { vec![] } else { text::string(x) }).collect();
             let mut o: Vec<&[u8]> = Vec::with_capacity(2 * a.len() + 1); for (i, (x, y)) in a.iter().zip(&v).enumerate() { if i > 0 { o.push(&sp); } o.push(x.bytes().unwrap_or(y)); } o.push(&fin);
-            match named(file) { None | Some(V::None) => crate::out::pieces(&o), Some(f) => { method_of(f, write, vec![s(o.concat())]); } } if named(flush).is_some_and(truth) { match named(file) { None | Some(V::None) => crate::out::flush(), Some(f) => { method_of(f, flush, vec![]); } } } V::None
+            if named(flush).is_some_and(truth) { over("an explicit flush") }
+            match named(file) { None | Some(V::None) => crate::out::pieces(&o), Some(f) => { method_of(f, write, vec![s(o.concat())]); } }
+            V::None
         }
         open => files::open(&a, &kw),
         N::len => V::Int(crate::vm::len(one()) as i64),
@@ -144,11 +146,6 @@ pub fn of(m: Mo, n: N, a: Vec<V>, kw: Kw) -> V {
         (Mo::Math, N::pow) => { let (x, y) = (f().f(), a.get(1).and_then(num).unwrap_or_else(|| over("such arguments")).f()); if a.len() > 2 || !x.is_finite() || !y.is_finite() || x == 0.0 && y < 0.0 || x < 0.0 && text::floor(y) != y { over("such a power") } let r = crate::math::pow(x, y); if r.is_infinite() { fail!(OverflowError, "math range error") } V::Float(r) }
         (Mo::Math, N::radians) => V::Float(f().f() * (core::f64::consts::PI / 180.0)), (Mo::Math, N::degrees) => V::Float(f().f() * (180.0 / core::f64::consts::PI)), (Mo::Math, N::fabs) => V::Float(f().f().abs()), (Mo::Math, N::isnan) => V::Bool(f().f().is_nan()),
         (Mo::Math, N::gcd) => match &a[..] { [V::Int(x), V::Int(y)] => { let (mut x, mut y) = (x.unsigned_abs(), y.unsigned_abs()); while y > 0 { (x, y) = (y, x % y); } V::Int(x as i64) } _ => over("such arguments") },
-        (Mo::Time, N::sleep) => {
-            let t = f().f(); if t < 0.0 { fail!(ValueError, "sleep length must be non-negative") } if a.len() > 1 || t.is_nan() || t > 1e9 { over("such a time") }
-            // Whoever is waited for may look at the files.
-            crate::out::flush_files(); let mut t = [t as i64, ((t - t as i64 as f64) * 1e9) as i64]; while unsafe { bare::rt::call(35, t.as_ptr() as usize, t.as_mut_ptr() as usize, 0, 0, 0, 0) } == -4 {} V::None // nanosleep
-        }
         (Mo::Time, _) => { let t = bare::sys::now((n != N::time) as i32); V::Float(t.sec as f64 + t.nsec as f64 / 1e9) }
         (Mo::Statistics, N::median) => { let v = err::via(5, || sorted(all(&a[0]), None, false)); let n = v.len(); if n == 0 { over("the middle of nothing") } if n % 2 == 1 { v[n / 2].clone() } else { bin(Op::Div, &bin(Op::Add, &v[n / 2 - 1], &v[n / 2]), &V::Int(2)) } }
         _ => over("a function of a module"),
@@ -194,7 +191,7 @@ pub fn method(o: &V, n: N, a: Vec<V>, kw: Kw) -> V {
             let b = b.b();
             let arg = |i: usize| match a.get(i) { Some(V::Bytes(b)) if !b.b().is_empty() || i > 0 => b.b(), _ => over("such arguments") };
             match n {
-                decode => { only(&a, 1, &kw, &[encoding, errors]); files::plain(text::arg(&a, &kw, 0, encoding)); let how = files::soft(text::arg(&a, &kw, 1, errors)); if how == 0 && core::str::from_utf8(b).is_err() { err::no_text(b, "", vec![]) } s(files::decoded(b, how)) }
+                decode => { only(&a, 1, &kw, &[encoding, errors]); files::plain(text::arg(&a, &kw, 0, encoding)); let how = files::soft(text::arg(&a, &kw, 1, errors)); if how == 0 && core::str::from_utf8(b).is_err() { err::no_text(b) } s(files::decoded(b, how)) }
                 count if a.len() == 1 => V::Int(text::count(b, arg(0)) as i64), replace if a.len() == 2 => raw(&text::replace(b, arg(0), arg(1), usize::MAX)),
                 find | index if a.len() == 1 => match bare::sys::find(b, arg(0)) { Some(i) => V::Int(i as i64), None if n == find => V::Int(-1), _ => fail!(ValueError, "subsection not found") },
                 startswith if a.len() == 1 => V::Bool(b.starts_with(arg(0))), endswith if a.len() == 1 => V::Bool(b.ends_with(arg(0))),

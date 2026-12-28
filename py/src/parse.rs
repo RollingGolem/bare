@@ -6,7 +6,7 @@ use alloc::rc::Rc as Arc;
 pub enum E {
     Const(V), /** Which use of a name: see Parser::uses. */ Name(u32), Tuple(Vec<E>), List(Vec<E>), Set(Vec<E>, P), Dict(Vec<(Option<E>, E)>, P), /** What can fail also knows where it is. */ Bin(Op, Box<E>, Box<E>, P), /** -, + or ~ */ Neg(Box<E>, u8, P), Not(Box<E>), And(Box<E>, Box<E>), Or(Box<E>, Box<E>),
     Cmp(Box<E>, Vec<(Op, E)>, P), If(Box<E>, Box<E>, Box<E>), Attr(Box<E>, u32, P), Sub(Box<E>, Box<E>, P), Slice(Box<[Option<E>; 3]>), Call(Box<E>, Vec<E>, Vec<(Option<u32>, E)>, P), Lambda(Arc<Def>),
-    /** What it makes, its parts (a dict has two), where they are, and its loops. 3: what a function goes through at once. */ Comp(u8, Vec<E>, Vec<Loop>, P), /** A generator, as a function of the first thing it goes through. */ Gen(Arc<Def>, Box<E>, P), /** That thing. */ First, Text(Vec<Piece>), Star(Box<E>), Put(Box<E>, Box<E>), Yield(Option<Box<E>>, /** from */ bool, P), /** Has to be a file; None: a block with one ended. */ File(Box<E>),
+    /** What it makes, its parts (a dict has two), where they are, and its loops. 3: what a function goes through at once. */ Comp(u8, Vec<E>, Vec<Loop>, P), /** A generator, as a function of the first thing it goes through. */ Gen(Arc<Def>, Box<E>, P), /** That thing. */ First, Text(Vec<Piece>), Star(Box<E>), Put(Box<E>, Box<E>), Yield(Option<Box<E>>, /** from */ bool, P), /** Has to be a file. */ File(Box<E>),
 }
 pub enum Piece { Lit(Vec<u8>), /** r, s or 0, and a format of its own. */ Val(E, u8, Vec<Piece>, P) }
 /// A place in the script: from one byte to another.
@@ -161,7 +161,7 @@ impl Parser {
                 }
                 let e = if h.is_empty() { vec![] } else { self.rest("else") }; let f = self.rest("finally"); if h.is_empty() && f.is_empty() { self.odd() } v.push(S::Try(b, h, e, f));
             }
-            "with" => { self.next(); let mut b = vec![]; loop { let e = self.expr(); if self.eat("as") { let a = self.at; let t = self.or_expr(); self.target(&t); b.push(S::Assign(vec![(t, self.span(a))], E::File(Box::new(e)))); } else { b.push(S::Expr(E::File(Box::new(e)))); } if !self.eat(",") { break; } } b.extend(self.block()); b.push(S::Expr(E::File(Box::new(E::Const(V::None))))); v.push(S::Block(b)); }
+            "with" => { self.next(); let mut b = vec![]; loop { let e = self.expr(); if self.eat("as") { let a = self.at; let t = self.or_expr(); self.target(&t); b.push(S::Assign(vec![(t, self.span(a))], E::File(Box::new(e)))); } else { b.push(S::Expr(E::File(Box::new(e)))); } if !self.eat(",") { break; } } b.extend(self.block()); v.push(S::Block(b)); }
             "class" => {
                 let from = self.at; self.next(); let n = self.word(); self.bind(self.cur, n); let t = self.name(n);
                 let base = if self.eat("(") { if self.eat(")") { None } else { let e = self.expr(); self.want(")"); if matches!(e, E::Name(u) if self.uses[u as usize].1 == N::object as u32) { None } else { Some(e) } } } else { None };

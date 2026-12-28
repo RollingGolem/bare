@@ -24,7 +24,6 @@ def show(x):
     elif x.get('context') and not x.get('quiet'): o = show(x['context']) + t._context_message
     s = []
     for y in x['frames']: s += tb(WAYS[y], No())[:-1] if isinstance(y, int) else [t.FrameSummary(f, y[0], y[4], lookup_line=False, end_lineno=y[1], colno=y[2], end_colno=y[3])]
-    if 'again' in x: s += tb(x['again'][0], x['again'][1:])
     if s: o += 'Traceback (most recent call last):\n' + ''.join(t.StackSummary.from_list(s).format(colorize=c))
     return o + t._format_final_exc_line(x['type'], x['text'] + (near(x) if 'near' in x else ''), colorize=c)
 sys.stderr.write(show(d['exc'])); sys.stderr.flush(); sys.stdout.buffer.write(d['out'].encode()); sys.exit(1)

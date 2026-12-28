@@ -333,7 +333,7 @@ pub unsafe fn step(c: &'static Code, p: &mut Op, r: *mut V) {
             let v = take(c, r, p.b); note(&mut p.t, pair(q, &v)); crate::builtin::sum_up(q, e, &v); return;
         }
         O::Best => { if p.c > 1 { if let V::Undef = *r.add(p.a as usize) { fail!(ValueError, "{}() iterable argument is empty", if p.c == 2 { "min" } else { "max" }) } return; } let v = take(c, r, p.b); let q = &*r.add(p.a as usize); if !matches!(q, V::Undef) && !compare(if p.c == 0 { B::Lt } else { B::Gt }, &v, q) { return; } v }
-        O::IsFile => { if p.x == 1 { crate::out::closed(); return; } if !matches!(*r.add(p.a as usize), V::File(_)) { over("with such a thing") } return; }
+        O::IsFile => { if !matches!(*r.add(p.a as usize), V::File(_)) { over("with such a thing") } return; }
         O::Caught => { let e = ptr::replace(&mut g().exc, V::None); g().handled.push(e.clone()); e }
         O::Fits => V::Bool(err::fits(see(c, r, p.b), see(c, r, p.c))),
         O::Over => { g().handled.pop(); return; }
@@ -375,7 +375,7 @@ pub fn item(o: &V, k: &V) -> V {
         (V::Range(r), V::Int(i)) => V::Int(r.0 + index(*i, len(o), "range object ") as i64 * r.2),
         (V::Dict(d), _) => match d.get(k) { Some(v) => v.clone(), None => match d.kind { 1 => V::Int(0), 2 => { let v = call(d.make.as_ref().unwrap(), vec![], vec![]); d.m().put(k.clone(), v.clone()); v } _ => err::fail_with(N::KeyError, vec![k.clone()]) } },
         (V::Match(m), _) => m.group(k),
-        (V::Fn(Mo::Environ, _), n) if n.text().is_some() => match bare::rt::getenv(n.bytes().unwrap()) { Some(v) => files::utf8(v.to_vec()), None => err::inside(N::KeyError, vec![n.clone()], "import os; os.environ[a[0]]", vec![n.clone()]) },
+        (V::Fn(Mo::Environ, _), n) if n.text().is_some() => match bare::rt::getenv(n.bytes().unwrap()) { Some(v) => files::utf8(v.to_vec()), None => err::inside(N::KeyError, vec![n.clone()]) },
         (_, V::Bool(b)) => item(o, &V::Int(*b as i64)),
         (V::List(_), _) => not_index("list", k), (V::Tuple(_), _) => not_index("tuple", k), (V::Short(..) | V::Str(_), _) => { if let V::Big(_) = k { over("a huge place") } fail!(TypeError, "string indices must be integers, not '{}'", kind(k)) }
         (V::None | V::Int(_) | V::Float(_) | V::Set(_) | V::Obj(_) | V::Fun(_), _) => fail!(TypeError, "'{}' object is not subscriptable", kind(o)),
@@ -469,7 +469,7 @@ pub fn member(m: Mo, n: u32) -> Option<V> {
     let own: &[N] = match m {
         Mo::Sys => &[exit], Mo::Os => &[getenv, listdir, getcwd], Mo::OsPath => &[join, exists, basename, dirname, isfile, isdir, getsize, getmtime, splitext, expanduser],
         Mo::Re => &[search, match_, fullmatch, findall, finditer, N::sub, subn, N::split, compile, escape], Mo::Json => &[load, loads, dump, dumps], Mo::Math => &[N::sqrt, N::floor, ceil, radians, degrees, isnan, fabs, gcd, exp, log, log2, N::pow],
-        Mo::Collections => &[Counter, defaultdict], Mo::Time => &[time, perf_counter, monotonic, sleep], Mo::Glob => &[glob], Mo::Pathlib => &[N::Path], Mo::Statistics => &[median], _ => &[],
+        Mo::Collections => &[Counter, defaultdict], Mo::Time => &[time, perf_counter, monotonic], Mo::Glob => &[glob], Mo::Pathlib => &[N::Path], Mo::Statistics => &[median], _ => &[],
     };
     if own.contains(&n) { return Some(if matches!(m, Mo::Collections | Mo::Pathlib) { V::Fn(Mo::Builtin, n) } else { V::Fn(m, n) }); }
     Some(match (m, n) {

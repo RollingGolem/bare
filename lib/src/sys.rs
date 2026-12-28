@@ -198,18 +198,31 @@ pub fn write_all(fd: i32, mut b: &[u8]) -> Result<(), i32> {
     }
     Ok(())
 }
+/// Append at most `limit` bytes. The kernel initializes only the prefix it returns.
+#[inline]
+pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
+    out.reserve(limit);
+    loop {
+        let n = unsafe { read(fd, out.spare_capacity_mut().as_mut_ptr().cast(), limit) };
+        if n >= 0 {
+            unsafe { out.set_len(out.len() + n as usize); }
+            return Ok(n as usize);
+        }
+        if errno() != EINTR { return Err(errno()); }
+    }
+}
+pub fn limit(resource: i32) -> Option<u64> {
+    let mut pair = [0; 2];
+    (unsafe { getrlimit(resource, &mut pair) } == 0).then_some(pair[0])
+}
+pub fn check_access(path: &[u8], mode: i32) -> Result<(), i32> {
+    if unsafe { access(cstr(path).as_ptr(), mode) } == 0 { Ok(()) } else { Err(errno()) }
+}
 /// Appends everything readable from fd.
 pub fn read_all(fd: i32, out: &mut Vec<u8>) -> Result<(), i32> {
     loop {
         let want = (out.len() / 2).clamp(4096, 1 << 20);
-        out.reserve(want);
-        let n = unsafe { read(fd, out.as_mut_ptr().add(out.len()), out.capacity() - out.len()) };
-        if n < 0 {
-            if errno() == EINTR { continue; }
-            return Err(errno());
-        }
-        if n == 0 { return Ok(()); }
-        unsafe { out.set_len(out.len() + n as usize) };
+        if read_more(fd, out, want.max(out.capacity() - out.len()))? == 0 { return Ok(()); }
     }
 }
 pub fn read_file(path: &[u8]) -> Result<Vec<u8>, i32> {
@@ -243,6 +256,11 @@ pub struct Fs {
 pub fn statfs(path: &[u8]) -> Result<Fs, i32> {
     let mut s = Fs::default();
     let r = unsafe { rt::call(137, cstr(path).as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) };
+    if r < 0 { Err(-r as i32) } else { Ok(s) }
+}
+pub fn fstatfs(fd: i32) -> Result<Fs, i32> {
+    let mut s = Fs::default();
+    let r = unsafe { rt::call(138, fd as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) };
     if r < 0 { Err(-r as i32) } else { Ok(s) }
 }
 /// libselinux ignores a read-only mount, even if the process still has a label.
