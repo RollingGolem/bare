@@ -11,7 +11,7 @@ bin/bare --list coreutils
 bin/bare wc -l README.md
 ```
 
-Most names share one static executable. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
+The RPM routes 196 names through five static executables. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
 
 | Area | Implementations |
 |---|---|
@@ -40,6 +40,10 @@ N=31 target/release/examples/bench wc sort patch awk jq tar zstd
 The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
 
 ## Speed and memory
+
+On Fedora 45 the five executables total 5.99 MB. The distribution programs total 45.71 MB excluding Python, shared libraries and aliases. Keeping originals for compatibility increases the installed size.
+
+Across 261 native workloads on a Ryzen 7 7800X3D, the median speedup was 2.42× over 31 alternating pairs. All 261 had lower median elapsed time. In a separate 131-pair run pinned to one CPU, Fedora had faster best times for SHA-224 and SHA-256 on 16 MiB. Parallel searches can use more CPU, and some workloads use more peak memory.
 
 Median milliseconds and peak memory on a Ryzen 7 7800X3D, from `tests/bench.py`. The folder has 8,383 files, 972 MB.
 
