@@ -20,6 +20,7 @@ pub mod mode;
 pub mod names;
 pub mod paste;
 pub mod paths;
+pub mod procs;
 pub mod sessions;
 pub mod sleep;
 pub mod sort;

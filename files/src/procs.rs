@@ -10,15 +10,6 @@ type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    // Dates, decimal points, regex classes and diagnostics use different locale categories.
-    let supported = |s: &[u8]| matches!(s, b"" | b"C" | b"POSIX" | b"en_US")
-        || s.strip_prefix(b"C.").or_else(|| s.strip_prefix(b"en_US.")).is_some_and(|c| c.eq_ignore_ascii_case(b"utf-8") || c.eq_ignore_ascii_case(b"utf8"));
-    let local = match rt::getenv(b"LC_ALL").filter(|s| !s.is_empty()) {
-        Some(value) => supported(value),
-        None => [&b"LANG"[..], b"LC_CTYPE", b"LC_COLLATE", b"LC_TIME", b"LC_NUMERIC", b"LC_MESSAGES"]
-            .iter().all(|name| rt::getenv(name).is_none_or(supported)),
-    };
-    if !local || rt::getenv(b"LANGUAGE").is_some_and(|v| !v.is_empty() && !v.starts_with(b"en")) { cli::original(args); }
     match cli::base(args[0]) {
         b"nproc" => host::nproc(args),
         b"free" => host::free(args),
