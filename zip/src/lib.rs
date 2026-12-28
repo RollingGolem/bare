@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::{boxed::Box, vec::Vec};
 use core::mem::MaybeUninit;
 mod deflate;
-pub use deflate::deflate;
+pub use deflate::Encoder;
 
 const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 const FIXED: [u8; 288] = {

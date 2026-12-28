@@ -3,7 +3,8 @@ use super::{codes, Input, Emit, LEN, DIST, FIXED, ORDER};
 use alloc::{vec, vec::Vec};
 
 const W: usize = 32768;
-const MAX_DIST: usize = W - 262;
+const LOOKAHEAD: usize = 262;
+const MAX_DIST: usize = W - LOOKAHEAD;
 const BLOCK: usize = W - 1;
 // A good match shortens the search. Large matches skip lookahead altogether.
 const LEVEL: [(usize, usize, usize, usize); 9] = [
@@ -285,35 +286,49 @@ impl Block {
 }
 
 /// Raw DEFLATE with gzip's search effort, block boundaries and Huffman tie breaking.
+#[derive(Default)]
+pub struct Encoder { window: Vec<u8> }
+impl Encoder {
+    pub fn deflate(&mut self, input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
+        self.window.resize(2 * W + 258, 0);
+        encode(&mut self.window, input, level, emit)
+    }
+}
+
 #[inline(never)]
-pub fn deflate(input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
+fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
     if !(1..=9).contains(&level) { return None; }
     let mut dict = Dictionary::new(level);
     let mut b = Block::new();
     let mut out = Bits::default();
     let (mut p, mut start) = (0usize, 0isize);
     let mut pending = (0, 0);
-    // gzip breaks ties using the preceding window after two zero bytes at EOF.
-    let mut window = vec![0u8; 2 * W + 258];
+    // gzip breaks ties using the preceding window, even across files, after two zeros at EOF.
     let data = input.chunk(0, 2 * W)?;
     let mut used = data.len().min(2 * W);
     window[..used].copy_from_slice(&data[..used]);
     let mut have = used;
+    let mut eof = false;
+    window[have..have + 2].fill(0);
     while p < have {
-        if p >= W + MAX_DIST {
-            window.copy_within(W..2 * W, 0);
-            let data = input.chunk(used, W)?;
-            used = data.len().min(W);
-            window[W..W + used].copy_from_slice(&data[..used]);
-            have = have - W + used;
-            window[have..have + 2].fill(0);
-            p -= W;
-            start -= W as isize;
-            dict.slide();
+        if !eof && have - p < LOOKAHEAD {
+            if p >= W + MAX_DIST {
+                window.copy_within(W..2 * W, 0);
+                let data = input.chunk(used, W)?;
+                used = data.len().min(W);
+                window[W..W + used].copy_from_slice(&data[..used]);
+                have = have - W + used;
+                window[have..have + 2].fill(0);
+                p -= W;
+                start -= W as isize;
+                dict.slide();
+            }
+            eof = have - p < LOOKAHEAD;
         }
         let s = &window[..];
+        let before = p as isize - start;
         let mut best = (1, 0);
-        if p + 2 < have {
+        if p + 2 < have && p <= W + MAX_DIST {
             let q = dict.insert(&s[p..], p);
             if pending.0 < dict.lazy {
                 best = dict.search(s, p, q, pending.0);
@@ -336,12 +351,14 @@ pub fn deflate(input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> 
             p = end;
             pending = (0, 0);
         } else {
-            if pending.0 != 0 { b.literal(s[p - 1]); }
+            let emit = pending.0 != 0;
             pending = best;
             p += 1;
+            if !emit { continue; }
+            b.literal(s[p - 2]);
         }
         let end = p - (pending.0 != 0) as usize;
-        if b.full((end as isize - start) as usize, level) {
+        if b.full(before as usize, level) {
             b.finish(&mut out, s.get(start as usize..end), false);
             emit(&out.buf)?;
             out.buf.clear();
