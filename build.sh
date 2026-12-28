@@ -2,7 +2,7 @@
 # Builds the tools into bin/: static, with no C library. Extra arguments go to cargo, such as `-p grep`.
 set -e
 cd "$(dirname "$0")"
-RUSTFLAGS="-A linker_messages -C target-feature=+crt-static -C relocation-model=static -C force-unwind-tables=no -C link-arg=-nostartfiles -C link-arg=-nostdlib -C link-arg=-Wl,-T,$PWD/no-unwind.ld,-O1,--gc-sections,--no-eh-frame-hdr,--build-id=none,-z,norelro,-z,noseparate-code" \
+RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=pic -C relro-level=full -C force-unwind-tables=no -C link-arg=-nostartfiles -C link-arg=-nostdlib -C link-arg=-Wl,-T,$PWD/no-unwind.ld,-O1,--gc-sections,--no-eh-frame-hdr,--build-id=none,-z,relro,-z,now,-z,separate-code,-z,noexecstack,-z,text,-z,pack-relative-relocs,--no-dynamic-linker" \
   cargo build --release --offline "$@"
 mkdir -p bin
 publish() {

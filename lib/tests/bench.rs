@@ -244,6 +244,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut failed = false;
     let ours = absolute(env(b"OURS").unwrap_or("bin"));
     let reference = absolute(env(b"ORIG").unwrap_or(&format!("{}/.local/share/bare/gnu/usr/bin", env(b"HOME").unwrap())));
+    let baseline = env(b"BASELINE").map(absolute);
     let mut nonce = [0u8; 8];
     assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
@@ -251,9 +252,15 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let config = sys::cstr(format!("XDG_CONFIG_HOME={dir}").as_bytes());
     let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
         c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), home.as_ptr(), config.as_ptr(), ptr::null()];
-    let original_path = sys::cstr(format!("PATH={reference}:/usr/bin:/bin").as_bytes());
-    let mut original_env = envp;
-    original_env[0] = original_path.as_ptr();
+    let roots = [&ours, baseline.as_ref().unwrap_or(&reference)];
+    let helper_paths = [roots[0], roots[1], &reference]
+        .map(|root| sys::cstr(format!("PATH={root}:/usr/bin:/bin").as_bytes()));
+    let helper_env = helper_paths.each_ref().map(|path| {
+        let mut e = envp;
+        e[0] = path.as_ptr();
+        e
+    });
+    let original_env = &helper_env[2];
     mkdir(&dir);
     let path = sys::cstr(dir.as_bytes());
     assert_eq!(sys::chdir(path.as_ptr()), 0);
@@ -279,7 +286,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             else { expanded.split_ascii_whitespace().collect() };
         let tool = words[0];
         if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
-        let paths = [&ours, &reference].map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
+        let paths = roots.map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
         if paths.iter().any(|p| sys::access(p.as_ptr(), 1) != 0) {
             cli::say(&[b"missing ", tool.as_bytes()]);
             failed = true;
@@ -294,29 +301,30 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             assert_eq!(rt::call(88, rpm.as_ptr() as usize, c"core.rpm".as_ptr() as usize, 0, 0, 0, 0), 0);
             rpm_ready = true;
         }
+        let fixture = || sys::cstr(format!("{reference}/{tool}").as_bytes());
         if tool == "tar" && !tar_ready {
             for (flags, name) in [("-cf", "text.tar"), ("-czf", "text.tgz")] {
-                assert_eq!(run(&paths[1], &["tar", flags, name, "text"], &original_env, 1).0, 0);
+                assert_eq!(run(&fixture(), &["tar", flags, name, "text"], original_env, 1).0, 0);
             }
-            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text.tar", "-o", "text.tzst"], &original_env, 1).0, 0);
+            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text.tar", "-o", "text.tzst"], original_env, 1).0, 0);
             tar_ready = true;
         }
         if !zstd_ready && matches!(tool, "zstd" | "zstdcat" | "zstdmt" | "unzstd") {
-            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text"], &original_env, 1).0, 0);
+            assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text"], original_env, 1).0, 0);
             zstd_ready = true;
         }
         if !xz_ready && matches!(tool, "xz" | "xzcat" | "unxz") {
             let xz = sys::cstr(format!("{reference}/xz").as_bytes());
-            assert_eq!(run(&xz, &["xz", "-kT1", "text"], &original_env, 1).0, 0);
+            assert_eq!(run(&xz, &["xz", "-kT1", "text"], original_env, 1).0, 0);
             xz_ready = true;
         }
         if !bzip_ready && matches!(tool, "bzip2" | "bzcat" | "bunzip2") {
             let bzip = sys::cstr(format!("{reference}/bzip2").as_bytes());
-            assert_eq!(run(&bzip, &["bzip2", "-k", "text"], &original_env, 1).0, 0);
+            assert_eq!(run(&bzip, &["bzip2", "-k", "text"], original_env, 1).0, 0);
             bzip_ready = true;
         }
         if tool == "cpio" && !cpio_ready {
-            assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);
+            assert_eq!(run(&fixture(), &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], original_env, 1).0, 0);
             cpio_ready = true;
         }
         if tool == "sqlite3" && !sqlite_ready {
@@ -324,12 +332,12 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
                 WITH RECURSIVE row(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM row WHERE i<8192)
                 INSERT INTO events SELECT i, 'src/file-' || i, i%10 FROM row;
                 CREATE INDEX paths ON events(path COLLATE NOCASE);";
-            assert_eq!(run(&paths[1], &["sqlite3", "test.db", query], &original_env, 1).0, 0);
+            assert_eq!(run(&fixture(), &["sqlite3", "test.db", query], original_env, 1).0, 0);
             sqlite_ready = true;
         }
         // Keep helpers such as diff3's two diff processes on the same side.
         let helpers = matches!(tool, "diff3" | "sdiff" | "gunzip" | "zcat" | "tar" | "egrep" | "fgrep");
-        let test = |side: usize| run(&paths[side], &words, if helpers && side == 1 { &original_env } else { &envp }, side);
+        let test = |side: usize| run(&paths[side], &words, if helpers { &helper_env[side] } else { &envp }, side);
         let status = [test(0).0, test(1).0];
         let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "w" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
         // Compressed frames can differ. Decode each with the other implementation before timing.

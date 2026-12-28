@@ -5,17 +5,54 @@ use core::ffi::c_void;
 pub static mut ENVP: *const *const u8 = core::ptr::null();
 
 global_asm!(
-    ".globl _start", "_start:", "xor ebp, ebp", "mov rdi, rsp", "and rsp, -16", "call {start}", "ud2",
+    ".globl _start", "_start:", "xor ebp, ebp",
+    "lea rdi, [rip + __ehdr_start]", "lea rsi, [rip + __bare_relr]", "lea rdx, [rip + __bare_relr_end]",
+    "lea rcx, [rip + __bare_ro]", "lea r8, [rip + __bare_rw]", "lea r9, [rip + __bare_end]",
+    "call {relocate}", "mov rdi, rsp", "and rsp, -16", "call {start}", "ud2",
     ".globl rt_sigreturn", "rt_sigreturn:", "mov eax, 15", "syscall",
     // rt_clone(f, stack, flags, arg): the child runs f(arg) on its own stack, then exits with its result.
     ".globl rt_clone", "rt_clone:", "and rsi, -16", "sub rsi, 16", "mov [rsi], rdi", "mov [rsi+8], rcx", "mov edi, edx",
     "xor edx, edx", "xor r10d, r10d", "xor r8d, r8d", "mov eax, 56", "syscall", "test rax, rax", "jnz 2f",
     "xor ebp, ebp", "pop rax", "pop rdi", "call rax", "mov edi, eax", "mov eax, 231", "syscall", "2:", "ret",
-    start = sym start);
+    relocate = sym relocate, start = sym start);
 extern "C" {
     pub fn rt_sigreturn();
     pub fn rt_clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> isize;
 }
+// The kernel maps a static PIE without a loader. Only the linker can describe
+// these two spans. _start calls once, before any Rust static or GOT access.
+unsafe extern "C" fn relocate(base: usize, first: usize, last: usize, ro: usize, rw: usize, end: usize) {
+    let relr = core::slice::from_raw_parts(first as *const usize, (last - first) / 8);
+    let data = core::slice::from_raw_parts_mut(ro as *mut usize, (end - ro) / 8);
+    let page = ro & !4095;
+    // Prefault private copies in one syscall. Older kernels can fault on demand.
+    if rw - page >= 4 * 4096 { call(28, page, rw - page, 23, 0, 0, 0); } // MADV_POPULATE_WRITE
+    if apply_relr(relr, data, base, ro - base).is_none() || call(10, page, rw - page, 1, 0, 0, 0) != 0 {
+        // Never start a tool with incomplete relocations or writable RELRO.
+        loop { call(231, 127, 0, 0, 0, 0, 0); }
+    }
+}
+
+// ELF64 RELR alternates byte offsets with bitmaps of up to 63 subsequent words.
+fn apply_relr(relr: &[usize], data: &mut [usize], base: usize, offset: usize) -> Option<()> {
+    let mut at = 0;
+    for &entry in relr {
+        if entry & 1 == 0 {
+            at = entry.checked_sub(offset)? / 8;
+            *data.get_mut(at)? += base;
+            at += 1;
+        } else {
+            let mut bits = entry >> 1;
+            while bits != 0 {
+                *data.get_mut(at + bits.trailing_zeros() as usize)? += base;
+                bits &= bits - 1;
+            }
+            at += 63;
+        }
+    }
+    Some(())
+}
+
 unsafe extern "C" fn start(sp: *const usize) -> ! {
     let argc = *sp;
     let argv = sp.add(1) as *const *const u8;

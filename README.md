@@ -11,7 +11,7 @@ bin/bare --list coreutils
 bin/bare wc -l README.md
 ```
 
-The RPM routes 196 names through five static executables. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
+The RPM routes 196 names through five static PIE executables. The runtime applies packed relative relocations and makes the RELRO pages read-only before dispatch. Code, data and non-executable stacks have separate permissions. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
 
 | Area | Implementations |
 |---|---|
@@ -32,12 +32,13 @@ Native coverage varies by command. For example, Git writes, TLS transfers and vi
 ## Checking a build
 
 ```sh
+cargo test --offline -p bare --test hardening -p py --test handoff
 python3 tests/compare.py cut wc sort cp patch jq tar zstd
 ./build.sh -p bare --example bench
 N=31 target/release/examples/bench wc sort patch awk jq tar zstd
 ```
 
-The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
+The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Set `BASELINE` to a second build’s bin directory to compare builds with the same reference fixtures. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
 
 ## Speed and memory
 
