@@ -34,11 +34,11 @@ impl Out {
 
 pub fn pieces(v: &[&[u8]]) {
     let state = g();
-    let b = &mut state.out.stdout;
+    let b = &mut state.out.borrow_mut().stdout;
     if b.is_empty() && sys::isatty(1) == 1 {
         // A terminal sees each line immediately. Only the module's final call can wait.
-        let end = state.codes.last().unwrap().ops.as_ptr_range().end;
-        if state.at != end.wrapping_sub(2).addr() { over("live terminal output") }
+        let end = state.codes.borrow().last().unwrap().ops.as_ptr_range().end;
+        if state.at.get() != end.wrapping_sub(2).addr() { over("live terminal output") }
     }
     for part in v {
         if part.len() > (128 << 10) - b.len() { over("streaming output") }
@@ -47,7 +47,7 @@ pub fn pieces(v: &[&[u8]]) {
 }
 
 pub fn file(path: Vec<u8>, original: Option<sys::Stat>, append: bool) -> usize {
-    let files = &mut g().out.files;
+    let files = &mut g().out.borrow_mut().files;
     if files.len() >= 1024 { over("many output files") }
     let i = files.len();
     files.push(Pending { path, data: vec![], append, original });
@@ -55,7 +55,7 @@ pub fn file(path: Vec<u8>, original: Option<sys::Stat>, append: bool) -> usize {
 }
 
 pub fn write(i: usize, b: &[u8]) {
-    let out = &mut g().out;
+    let mut out = g().out.borrow_mut();
     if b.len() > (64 << 20) - out.bytes { over("streaming file output") }
     out.bytes += b.len();
     out.files[i].data.extend_from_slice(b);
@@ -81,10 +81,10 @@ impl Pending {
 /// A failed write or panic from here on must never execute the script again.
 pub fn commit() {
     let state = g();
-    if let Some(V::File(f)) = &state.stdin {
-        if matches!(&**f, File::In(text, at, _) if *at != text.b().len()) { over("a partial stdin read") }
+    if let Some(V::File(f)) = state.stdin.get() {
+        if matches!(&*f.r(), File::In(text, at, _) if *at != text.b().len()) { over("a partial stdin read") }
     }
-    let out = &state.out;
+    let out = state.out.borrow();
     if !out.files.is_empty() {
         let limit = sys::limit(1).unwrap_or(0); // RLIMIT_FSIZE
         for f in &out.files {

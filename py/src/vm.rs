@@ -3,8 +3,8 @@ use crate::prelude::*;
 use crate::{big, code::*, err::{self, fail, kind}, files, g, iter::*, jit, over, parse::Op as B, text, val::*};
 use core::{cell::Cell, ptr};
 
-pub fn truth(v: &V) -> bool { match v { V::Bool(b) => *b, V::None => false, V::Int(i) => *i != 0, V::Float(f) => *f != 0.0, V::Short(n, _) => *n > 0, V::Str(_) => true, V::Bytes(s) => !s.b().is_empty(), V::List(l) => l.len() > 0, V::Tuple(l) => !l.is_empty(), V::Dict(d) | V::Set(d) => d.n > 0, V::Range(_) | V::View(_) => len(v) > 0, V::Undef => over("an unset name"), _ => true } }
-pub fn len(v: &V) -> usize { match v { V::Short(..) | V::Str(_) => v.text().unwrap().len(), V::Bytes(s) => s.b().len(), V::List(l) => l.len(), V::Tuple(l) => l.len(), V::Dict(d) | V::Set(d) => d.len(), V::View(d) => d.0.len(), V::Range(r) => { let (a, b, s) = **r; if s > 0 && b > a { ((b - a - 1) / s + 1) as usize } else if s < 0 && a > b { ((a - b - 1) / -s + 1) as usize } else { 0 } } _ => fail!(TypeError, "object of type '{}' has no len()", kind(v)) } }
+pub fn truth(v: &V) -> bool { match v { V::Bool(b) => *b, V::None => false, V::Int(i) => *i != 0, V::Float(f) => *f != 0.0, V::Short(n, _) => *n > 0, V::Str(_) => true, V::Bytes(s) => !s.b().is_empty(), V::List(l) => l.len() > 0, V::Tuple(l) => !l.is_empty(), V::Dict(d) | V::Set(d) => d.r().n > 0, V::Range(_) | V::View(_) => len(v) > 0, V::Undef => over("an unset name"), _ => true } }
+pub fn len(v: &V) -> usize { match v { V::Short(..) | V::Str(_) => v.text().unwrap().len(), V::Bytes(s) => s.b().len(), V::List(l) => l.len(), V::Tuple(l) => l.len(), V::Dict(d) | V::Set(d) => d.r().len(), V::View(d) => d.0.r().len(), V::Range(r) => { let (a, b, s) = **r; if s > 0 && b > a { ((b - a - 1) / s + 1) as usize } else if s < 0 && a > b { ((a - b - 1) / -s + 1) as usize } else { 0 } } _ => fail!(TypeError, "object of type '{}' has no len()", kind(v)) } }
 /// What: of which kind of thing, for when it's beyond the end.
 #[inline(always)]
 pub fn index(i: i64, n: usize, what: &str) -> usize { let j = if i < 0 { i.wrapping_add(n as i64) } else { i }; if j < 0 || j >= n as i64 { beyond(what) } j as usize }
@@ -13,10 +13,10 @@ fn beyond(what: &str) -> ! { fail!(IndexError, "{what}index out of range") }
 
 // ---- registers ----
 #[inline(always)]
-unsafe fn see<'a>(c: &'static Code, r: *mut V, x: u16) -> &'a V { if x & CONST != 0 { &*c.k.as_ptr().add((x & !CONST) as usize) } else { &*r.add((x & !LAST) as usize) } }
+unsafe fn see<'a>(c: &'static Code, r: *mut V, x: u16) -> &'a V { if x & CONST != 0 { &c.k[(x & !CONST) as usize] } else { &*r.add((x & !LAST) as usize) } }
 /// The value itself, out of its register if nobody needs it afterwards.
 #[inline(always)]
-unsafe fn take(c: &'static Code, r: *mut V, x: u16) -> V { if x & CONST == 0 && x & LAST != 0 { let p = r.add((x & !LAST) as usize); let v = ptr::read(p); *(p as *mut u8) = 0; v } else { see(c, r, x).clone() } }
+unsafe fn take(c: &'static Code, r: *mut V, x: u16) -> V { if x & CONST == 0 && x & LAST != 0 { let p = r.add((x & !LAST) as usize); ptr::replace(p, V::Undef) } else { see(c, r, x).clone() } }
 #[inline(always)]
 unsafe fn put(r: *mut V, x: u16, v: V) { let p = r.add(x as usize); let old = ptr::replace(p, v); if old.tag() >= HEAP { drop(old); } else { core::mem::forget(old); } }
 /// Lets go of what nobody needs any more.
@@ -32,17 +32,17 @@ fn note(t: &Cell<u8>, now: u8) { if t.get() != now { t.set(if t.get() == 0 { now
 fn pair(a: &V, b: &V) -> u8 { match (a, b) { (V::Short(..), V::Short(..)) => 6, (V::Int(_), V::Int(_)) => 1, (V::Float(_), V::Float(_)) => 2, (V::Int(_), V::Float(_)) => 3, (V::Float(_), V::Int(_)) => 4, _ => 5 } }
 /// 1 to 4 a list, by its kind; 5 a tuple; 6 other things.
 #[inline(always)]
-fn holder(o: &V, i: &V) -> u8 { match (o, i) { (V::List(l), V::Int(_)) => 1 + l.kind, (V::Tuple(_), V::Int(_)) => 6, (V::Short(..) | V::Str(_), V::Int(_)) => 8, _ => 7 } }
+fn holder(o: &V, i: &V) -> u8 { match (o, i) { (V::List(l), V::Int(_)) => 1 + l.kind(), (V::Tuple(_), V::Int(_)) => 6, (V::Short(..) | V::Str(_), V::Int(_)) => 8, _ => 7 } }
 
 const NONE: usize = usize::MAX;
 pub const DEEP: usize = 999;
 /// From pc until it returns, or yields.
 pub fn exec(c: &'static Code, r: *mut V, mut pc: usize) -> V {
-    let top = if c.gen && c.leaf { g().top } else { unsafe { r.add(c.regs) } };
-    g().top = top;
+    let top = if c.gen && c.leaf { g().top.get() } else { unsafe { r.add(c.regs) } };
+    g().top.set(top);
     unsafe {
         loop {
-            let p = &c.ops[pc]; pc += 1; g().at = p as *const Op as usize;
+            let p = &c.ops[pc]; pc += 1; g().at.set(p as *const Op as usize);
             match p.o {
                 O::Add | O::Sub | O::Mul => {
                     let (a, b) = (see(c, r, p.b), see(c, r, p.c)); let k = pair(a, b); note(&p.t, k);
@@ -54,36 +54,36 @@ pub fn exec(c: &'static Code, r: *mut V, mut pc: usize) -> V {
                 O::Move => { let v = take(c, r, p.b); put(r, p.a, v); }
                 O::Jump => pc = p.to(),
                 O::Unless | O::When => { let v = see(c, r, p.a); let y = if let V::Bool(b) = v { note(&p.t, 1); *b } else { note(&p.t, 2); let y = truth(v); done(r, p.a); y }; if y == (p.o == O::When) { pc = p.to(); } }
-                O::Next => if !next(r, p) { pc += p.c as usize - 1; } else if p.t.get() == 8 { g().top = top; },
-                O::NextAll => { let y = next_all(r, p); g().top = top; if !y { clear(r.add(p.b as usize)); pc += p.c as usize - 1; } }
+                O::Next => if !next(r, p) { pc += p.c as usize - 1; } else if p.t.get() == 8 { g().top.set(top); },
+                O::NextAll => { let y = next_all(r, p); g().top.set(top); if !y { clear(r.add(p.b as usize)); pc += p.c as usize - 1; } }
                 O::Loop => {
                     p.t.set(p.t.get().saturating_add(1));
-                    if p.t.get() >= jit::LOOPS { pc = jit::loop_at(c, r, pc - 1); g().top = top; }
+                    if p.t.get() >= jit::LOOPS { pc = jit::loop_at(c, r, pc - 1); g().top.set(top); }
                 }
                 O::Call => {
                     let b = r.add(p.b as usize);
-                    if let V::Fun(f) = &*b { if f.code.simple(p.c as usize) { if p.t.get() == 0 { c.jit.call(pc - 1, f.code); } let v = enter(f.code, b.add(1)); clear(b); g().top = top; note(&p.t, v.tag()); put(r, p.a, v); continue; } }
+                    if let V::Fun(f) = &*b { if f.code.simple(p.c as usize) { if p.t.get() == 0 { c.jit.call(pc - 1, f.code); } let v = enter(f.code, b.add(1)); clear(b); g().top.set(top); note(&p.t, v.tag()); put(r, p.a, v); continue; } }
                     if p.t.get() == 0 { if let V::Class(k) = &*b { p.w.set(1); c.jit.meet(pc - 1, k); } }
-                    step(c, p, r); g().top = top; let k = (*r.add(p.a as usize)).tag(); note(&p.t, k);
+                    step(c, p, r); g().top.set(top); let k = (*r.add(p.a as usize)).tag(); note(&p.t, k);
                 }
                 O::Item => { let (o, k) = (see(c, r, p.b), see(c, r, p.c)); note(&p.t, holder(o, k)); step(c, p, r); let k = (*r.add(p.a as usize)).tag(); note(&p.u, k); }
                 O::SetItem => { let (o, k) = (see(c, r, p.a), see(c, r, p.b)); let h = holder(o, k); note(&p.t, h); step(c, p, r); }
-                O::Builtin => { if p.c > 0 { let k = (*r.add(p.b as usize)).tag(); note(&p.u, k); } step(c, p, r); g().top = top; let k = (*r.add(p.a as usize)).tag(); note(&p.t, k); }
+                O::Builtin => { if p.c > 0 { let k = (*r.add(p.b as usize)).tag(); note(&p.u, k); } step(c, p, r); g().top.set(top); let k = (*r.add(p.a as usize)).tag(); note(&p.t, k); }
                 O::CellGet | O::FreeGet => { step(c, p, r); let k = (*r.add(p.a as usize)).tag(); note(&p.t, k); }
                 O::SetAttr => { if p.t.get() == 0 { p.t.set(1); if let V::Obj(o) = see(c, r, p.a) { c.jit.meet(pc - 1, &o.class); } } step(c, p, r); }
                 O::Get => { let v = (*g().base.add(p.b as usize)).clone(); if let V::Undef = v { no_global(p.b) } note(&p.t, v.tag()); put(r, p.a, v); }
                 O::Attr | O::Method => {
                     if p.o == O::Attr && p.t.get() == 0 { if let V::Obj(o) = see(c, r, p.b) { c.jit.meet(pc - 1, &o.class); } } else if p.t.get() == 0 { if let V::Obj(o) = &*r.add(p.b as usize) { c.jit.meet(pc - 1, &o.class); } }
-                    step(c, p, r); g().top = top; { let k = (*r.add(p.a as usize)).tag(); note(&p.t, k); } }
+                    step(c, p, r); g().top.set(top); { let k = (*r.add(p.a as usize)).tag(); note(&p.t, k); } }
                 O::Return => {
-                    let v = if p.b & CONST == 0 && c.def != 0 { let q = r.add((p.b & !LAST) as usize); let v = ptr::read(q); *(q as *mut u8) = 0; v } else { see(c, r, p.b).clone() };
+                    let v = if p.b & CONST == 0 && c.def != 0 { let q = r.add((p.b & !LAST) as usize); ptr::replace(q, V::Undef) } else { see(c, r, p.b).clone() };
                     if !c.class { for i in 0..c.regs { clear(r.add(i)); } }
                     return v;
                 }
-                O::Try => { let mut x = (c, r, pc); if err::guard(part_of, &mut x as *mut _ as *mut u8, r.add(p.a as usize)) { pc = g().flow; } else { pc = p.to(); } g().top = top; }
-                O::Tried => { g().flow = pc; return V::None; }
-                O::Yield => { let v = take(c, r, p.b); g().pause = pc; return v; }
-                _ => { step(c, p, r); g().top = top; }
+                O::Try => { let mut x = (c, r, pc); if err::guard(part_of, &mut x as *mut _ as *mut u8, r.add(p.a as usize)) { pc = g().flow.get(); } else { pc = p.to(); } g().top.set(top); }
+                O::Tried => { g().flow.set(pc); return V::None; }
+                O::Yield => { let v = take(c, r, p.b); g().pause.set(pc); return v; }
+                _ => { step(c, p, r); g().top.set(top); }
             }
         }
     }
@@ -94,29 +94,29 @@ impl Code { #[inline(always)] pub fn simple(&self, n: usize) -> bool { self.para
 /// Runs a function whose arguments are in place, right behind the function itself.
 #[inline(always)]
 pub unsafe fn enter(c: &'static Code, r: *mut V) -> V {
-    let at = g().at;
-    if let Some(f) = c.jit.ready() { let v = core::mem::transmute::<jit::Two, V>(f(r, at)); g().at = at; return v; }
+    let at = g().at.get();
+    if let Some(f) = c.jit.ready() { let v = core::mem::transmute::<jit::Two, V>(f(r, at)); g().at.set(at); return v; }
     for i in &c.unset { ptr::write(r.add(*i as usize), V::Undef); }
-    deeper(); jit::called(c, r); let v = exec(c, r, 0); g().deep -= 1; g().at = at; v
+    deeper(); jit::called(c, r); let v = exec(c, r, 0); g().deep.set(g().deep.get() - 1); g().at.set(at); v
 }
 #[inline(always)]
-fn deeper() { let g = g(); if g.deep >= DEEP { too_deep() } g.calls[g.deep] = g.at; g.deep += 1; }
+fn deeper() { let g = g(); if g.deep.get() >= DEEP { too_deep() } g.calls[g.deep.get()].set(g.at.get()); g.deep.set(g.deep.get() + 1); }
 #[cold]
 pub fn too_deep() -> ! { fail!(RecursionError, "maximum recursion depth exceeded") }
 /// Puts arguments where the function wants them: n by position are there already.
 unsafe fn bind(f: &Fun, r: *mut V, n: usize, kw: Vec<(u32, V)>) {
     let c = f.code; let want = c.params.len(); let most = want.min(c.only);
-    g().top = r.add(c.regs.max(n));
+    g().top.set(r.add(c.regs.max(n)));
     let rest: Vec<V> = (most..n).map(|i| ptr::replace(r.add(i), V::Undef)).collect();
     for i in n.min(most)..c.vars { ptr::write(r.add(i), V::Undef); }
-    let name = |i: u32| String::from_utf8_lossy(g().syms[i as usize]);
+    let name = |i: u32| String::from_utf8_lossy(g().name(i as usize));
     let mut more = Dict::new();
-    for (k, x) in kw { match c.params.iter().position(|p| p.0 == k) { Some(i) => { if !matches!(*r.add(i), V::Undef) { fail!(TypeError, "{}() got multiple values for argument '{}'", c.full, name(k)) } ptr::write(r.add(i), x); } None => if c.kw.is_some() { more.put(s(g().syms[k as usize]), x) } else { over("an unknown argument") } } }
+    for (k, x) in kw { match c.params.iter().position(|p| p.0 == k) { Some(i) => { if !matches!(*r.add(i), V::Undef) { fail!(TypeError, "{}() got multiple values for argument '{}'", c.full, name(k)) } ptr::write(r.add(i), x); } None => if c.kw.is_some() { more.put(s(g().name(k as usize)), x) } else { over("an unknown argument") } } }
     if let Some(s) = c.star { ptr::write(r.add(s as usize), tuple(rest)); } else if !rest.is_empty() {
         let least = most - c.params[..most].iter().filter(|p| p.1).count(); let only = (most..want).filter(|i| !matches!(*r.add(*i), V::Undef)).count(); let s = |n: usize| if n == 1 { "" } else { "s" };
         fail!(TypeError, "{}() takes {} positional argument{} but {n}{} {} given", c.full, if least < most { format!("from {least} to {most}") } else { most.to_string() }, if least < most { "s" } else { s(most) }, if only > 0 { format!(" positional argument{} (and {only} keyword-only argument{})", s(n), s(only)) } else { String::new() }, if n == 1 && only == 0 { "was" } else { "were" })
     }
-    if let Some(k) = c.kw { ptr::write(r.add(k as usize), V::Dict(Rc::new(more))); }
+    if let Some(k) = c.kw { ptr::write(r.add(k as usize), V::Dict(Shared::new(more))); }
     for (a, b, what) in [(0, most, "positional"), (most, want, "keyword-only")] {
         let v: Vec<String> = (a..b).filter(|i| !c.params[*i].1 && matches!(*r.add(*i), V::Undef)).map(|i| format!("'{}'", name(c.params[i].0))).collect();
         if let [x @ .., z] = &v[..] { fail!(TypeError, "{}() missing {} required {what} argument{}: {}", c.full, v.len(), if x.is_empty() { "" } else { "s" }, match x { [] => z.clone(), [y] => format!("{y} and {z}"), _ => format!("{}, and {z}", x.join(", ")) }) }
@@ -127,7 +127,7 @@ unsafe fn bind(f: &Fun, r: *mut V, n: usize, kw: Vec<(u32, V)>) {
 unsafe fn call_at(p: *mut V, n: usize, kw: Vec<(u32, V)>) -> V {
     if let V::Fun(f) = &*p {
         let r = p.add(1); if !f.code.simple(n) || !kw.is_empty() { bind(f, r, n, kw); }
-        let v = if f.code.gen { let code = f.code; let v: Vec<V> = (0..=code.regs).map(|i| ptr::replace(p.add(i), V::Undef)).collect(); V::Iter(Rc::new(It::Gen(Box::new(Gen { code, regs: v, pc: 0 })))) } else { enter(f.code, r) };
+        let v = if f.code.gen { let code = f.code; let v: Vec<V> = (0..=code.regs).map(|i| ptr::replace(p.add(i), V::Undef)).collect(); V::Iter(Shared::new(It::Gen(Box::new(Gen { code, regs: v, pc: 0 })))) } else { enter(f.code, r) };
         clear(p); return v;
     }
     if let V::Class(k) = &*p { if let Some(f @ V::Fun(_)) = k.find(N::__init__ as u32) {
@@ -141,14 +141,14 @@ pub fn result_of(v: &V) { if !matches!(v, V::None) { fail!(TypeError, "__init__(
 pub type Kw = Vec<(u32, V)>;
 pub fn call(t: &V, a: Vec<V>, kw: Kw) -> V {
     match t {
-        V::Fun(_) => unsafe { let p = g().top; let n = a.len(); ptr::write(p, t.clone()); for (i, x) in a.into_iter().enumerate() { ptr::write(p.add(1 + i), x); } let v = call_at(p, n, kw); g().top = p; v },
+        V::Fun(_) => unsafe { let p = g().top.get(); let n = a.len(); if n >= LAST as usize { over("many arguments") } ptr::write(p, t.clone()); for (i, x) in a.into_iter().enumerate() { ptr::write(p.add(1 + i), x); } let v = call_at(p, n, kw); g().top.set(p); v },
         V::Fn(Mo::Of, n) => { let mut a = a; if a.is_empty() { over("a missing argument") } let o = a.remove(0); method(&o, *n as u32, a, kw, false) }
         V::Fn(Mo::Builtin, n) => crate::builtin::call(*n, a, kw), V::Fn(m, n) => crate::builtin::of(*m, *n, a, kw),
         V::Bound(b) => method(&b.0, b.1, a, kw, false),
         V::Class(k) => {
             if k.exc && kw.is_empty() && k.find(N::__init__ as u32).is_none() { return err::make(k, a); }
             let o = if k.exc { over("an exception with named parts") } else { V::Obj(Obj::new(k.clone())) };
-            match k.find(N::__init__ as u32) { Some(f) => { let mut a = a; a.insert(0, o.clone()); let f = f.clone(); result_of(&call(&f, a, kw)); } None => if !a.is_empty() || !kw.is_empty() { fail!(TypeError, "{}() takes no arguments", String::from_utf8_lossy(g().syms[k.name as usize])) } } o
+            match k.find(N::__init__ as u32) { Some(f) => { let mut a = a; a.insert(0, o.clone()); let f = f.clone(); result_of(&call(&f, a, kw)); } None => if !a.is_empty() || !kw.is_empty() { fail!(TypeError, "{}() takes no arguments", String::from_utf8_lossy(g().name(k.name as usize))) } } o
         }
         _ => fail!(TypeError, "'{}' object is not callable", kind(t)),
     }
@@ -158,14 +158,14 @@ pub struct Gen { code: &'static Code, /** The function, and its registers. */ re
 pub fn resume(gen: &mut Gen) -> Option<V> {
     if gen.pc == NONE { return None; }
     unsafe {
-        let n = gen.regs.len(); let at = g().at; let out = core::mem::replace(&mut g().gen, g().deep + 1); g().pause = NONE; deeper(); let end = || { g().deep -= 1; g().at = at; g().gen = out; };
-        if gen.code.leaf { let pc = core::mem::replace(&mut gen.pc, NONE); let v = exec(gen.code, gen.regs.as_mut_ptr().add(1), pc); end(); let at = core::mem::replace(&mut g().pause, NONE); if at == NONE { return None; } gen.pc = at; return Some(v); }
-        let p = g().top; let r = p.add(1);
-        for i in 0..n { ptr::write(p.add(i), ptr::read(gen.regs.as_ptr().add(i))); } gen.regs.set_len(0);
+        let n = gen.regs.len(); let at = g().at.get(); let out = g().gen.replace(g().deep.get() + 1); g().pause.set(NONE); deeper(); let end = || { g().deep.set(g().deep.get() - 1); g().at.set(at); g().gen.set(out); };
+        if gen.code.leaf { let pc = core::mem::replace(&mut gen.pc, NONE); let v = exec(gen.code, gen.regs.as_mut_ptr().add(1), pc); end(); let at = g().pause.replace(NONE); if at == NONE { return None; } gen.pc = at; return Some(v); }
+        let p = g().top.get(); let r = p.add(1);
+        for (i, v) in gen.regs.drain(..).enumerate() { ptr::write(p.add(i), v); }
         let pc = core::mem::replace(&mut gen.pc, NONE); let v = exec(gen.code, r, pc);
-        end(); let at = core::mem::replace(&mut g().pause, NONE); g().top = p;
+        end(); let at = g().pause.replace(NONE); g().top.set(p);
         if at == NONE { clear(p); return None; }
-        for i in 0..n { ptr::write(gen.regs.as_mut_ptr().add(i), ptr::read(p.add(i))); *(p.add(i) as *mut u8) = 0; } gen.regs.set_len(n);
+        gen.regs.extend((0..n).map(|i| ptr::replace(p.add(i), V::Undef)));
         gen.pc = at; Some(v)
     }
 }
@@ -175,7 +175,7 @@ pub unsafe fn next(r: *mut V, p: &Op) -> bool {
     let i = r.add(p.b as usize);
     let v = match (&*i, &mut *i.add(1)) {
         (V::Int(st), V::Int(x)) => { note(&p.t, 1); let V::Int(left) = &mut *i.add(2) else { over("an invalid range counter") }; if *left == 0 { None } else { *left -= 1; let v = *x; *x = v.wrapping_add(*st); Some(V::Int(v)) } }
-        (V::List(l), V::Int(x)) => { let k = *x as usize; note(&p.t, 2 + l.kind); if k < l.len() { *x += 1; Some(l.at(k)) } else { None } }
+        (V::List(l), V::Int(x)) => { let k = *x as usize; note(&p.t, 2 + l.kind()); if k < l.len() { *x += 1; Some(l.at(k)) } else { None } }
         (V::Tuple(l), V::Int(x)) => { let k = *x as usize; note(&p.t, 7); if k < l.len() { *x += 1; Some(l[k].clone()) } else { None } }
         (V::Iter(l), _) => { note(&p.t, 8); l.m().next() }
         _ => over("a lost iterator"),
@@ -187,10 +187,10 @@ pub fn changed(d: &Dict) -> ! { fail!(RuntimeError, "{} changed size during iter
 /// Several variables at once, without a tuple if that's only made for them.
 pub unsafe fn next_all(r: *mut V, p: &Op) -> bool {
     let i = r.add(p.b as usize); let n = p.x as usize;
-    if let V::Iter(l) = &*i { match l.m() {
+    if let V::Iter(l) = &*i { match &mut *l.m() {
         It::Enum(l, k) if n == 2 => { let Some(x) = l.next() else { return false }; put(r, p.a, V::Int(*k)); *k += 1; put(r, p.a + 1, x); return true; }
         It::Zip(l) if n == l.len() => { for (j, l) in l.iter_mut().enumerate() { let Some(x) = l.next() else { return false }; put(r, p.a + j as u16, x); } return true; }
-        It::Dict(d, N::items, at, had) if n == 2 => { if d.n != *had { changed(d) } let Some((j, k, v)) = d.next(*at) else { return false }; *at = j; put(r, p.a, k.clone()); put(r, p.a + 1, v.clone()); return true; }
+        It::Dict(d, N::items, at, had) if n == 2 => { let d = d.r(); if d.n != *had { changed(&d) } let Some((j, k, v)) = d.next(*at) else { return false }; *at = j; put(r, p.a, k.clone()); put(r, p.a + 1, v.clone()); return true; }
         _ => {}
     } }
     let v = match (&*i, &mut *i.add(1)) { (V::Iter(l), _) => l.m().next(), (V::List(l), V::Int(x)) => { let k = *x as usize; if k < l.len() { *x += 1; Some(l.at(k)) } else { None } } (V::Tuple(l), V::Int(x)) => { let k = *x as usize; *x += 1; l.get(k).cloned() } (V::Int(_), _) => fail!(TypeError, "cannot unpack non-iterable int object"), _ => over("a lost iterator") };
@@ -212,7 +212,7 @@ unsafe fn unpack(r: *mut V, p: &Op, v: &V, n: usize) {
 fn unpackable(v: &V) { if !iterable(v) { fail!(TypeError, "cannot unpack non-iterable {} object", kind(v)) } }
 /// A name that nothing has been put into, or not any more.
 #[cold]
-fn no_global(slot: u16) -> ! { err::unset(g().codes.last().unwrap(), slot) }
+fn no_global(slot: u16) -> ! { err::unset(g().codes.borrow().last().copied().unwrap(), slot) }
 /// Every instruction but jumps, returns and iterators. The JIT leaves to it what it has no better way for.
 pub unsafe fn step(c: &'static Code, p: &Op, r: *mut V) {
     let of = |x: u16, n: usize| -> Vec<V> { (0..n).map(|i| ptr::replace(r.add(x as usize + i), V::Undef)).collect() };
@@ -222,54 +222,54 @@ pub unsafe fn step(c: &'static Code, p: &Op, r: *mut V) {
         O::Grow => {
             let s = &mut *r.add(p.a as usize); let v = see(c, r, p.b); let op = binary_op(p.w.get()); note(&p.t, pair(s, v));
             if let V::Undef = s { over("an unset name") }
-            if let (V::Set(l), B::And | B::Sub | B::Xor, V::Set(_)) = (&*s, op, v) { if let V::Set(n) = binary(op, s, v, true) { core::mem::swap(l.m(), n.m()); done(r, p.b); return; } }
+            if let (V::Set(l), B::And | B::Sub | B::Xor, V::Set(_)) = (&*s, op, v) { if let V::Set(n) = binary(op, s, v, true) { core::mem::swap(&mut *l.m(), &mut *n.m()); done(r, p.b); return; } }
             match (&mut *s, op) {
                 (V::Str(a), B::Add) if a.alone() => if let Some(t) = v.text() { a.push(t.b); done(r, p.b); return; },
-                (V::List(l), B::Add) => { match v { V::List(o) if !o.is(l) => l.m().add(o), _ => { let o = listed(v); l.m().add(&o); } } done(r, p.b); return; }
-                (V::Set(l), B::Or) => if let V::Set(b) = v { if !b.is(l) { for (k, _) in b.iter() { l.m().join(k.clone()); } } done(r, p.b); return; },
-                (V::Dict(l), B::Or) => if let V::Dict(b) = v { if !b.is(l) { for (k, x) in b.iter() { l.m().put(k.clone(), x.clone()); } } done(r, p.b); return; },
+                (V::List(l), B::Add) => { match v { V::List(o) if !o.is(l) => l.m().add(&o.r()), _ => { let o = listed(v); l.m().add(&o); } } done(r, p.b); return; }
+                (V::Set(l), B::Or) => if let V::Set(b) = v { if !b.is(l) { for (k, _) in b.r().iter() { l.m().join(k.clone()); } } done(r, p.b); return; },
+                (V::Dict(l), B::Or) => if let V::Dict(b) = v { if !b.is(l) { for (k, x) in b.r().iter() { l.m().put(k.clone(), x.clone()); } } done(r, p.b); return; },
                 _ => {}
             }
             let v = binary(op, s, v, true); done(r, p.b); v
         }
         O::Neg => { let x = see(c, r, p.b); let v = match (num(x), p.x) { (Some(Num::I(i)), 0) if i != i64::MIN => V::Int(-i), (Some(Num::F(x)), 0) => V::Float(-x), (Some(_), 1) => if let V::Bool(b) = x { V::Int(*b as i64) } else { x.clone() }, (Some(Num::I(i)), 2) => { if let V::Bool(_) = x { over("a warning") } V::Int(!i) } _ => { if let Some(b) = big::Big::of(x) { match p.x { 0 => big::op(B::Sub, &V::Int(0), x).unwrap(), 1 => b.v(), _ => big::op(B::Sub, &V::Int(-1), x).unwrap() } } else { fail!(TypeError, "bad operand type for unary {}: '{}'", ["-", "+", "~"][p.x as usize], kind(x)) } } }; note(&p.t, v.tag()); v }
-        O::Pos | O::Not => over("an odd instruction"), O::Move => take(c, r, p.b),
+        O::Move => take(c, r, p.b),
         O::Get => { let v = (*g().base.add(p.b as usize)).clone(); if let V::Undef = v { no_global(p.b) } v }
         O::Set => { let v = take(c, r, p.b); put(g().base, p.a, v); return; }
-        O::CellGet => { let V::Cell(x) = &*r.add(p.b as usize) else { over("a lost variable") }; let v = (**x).clone(); if let V::Undef = v { err::unset(c, p.b) } v }
-        O::CellSet => { let v = take(c, r, p.b); let V::Cell(x) = &*r.add(p.a as usize) else { over("a lost variable") }; *x.m() = v; return; }
-        O::FreeGet => { let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; let V::Cell(x) = &f.free[p.b as usize] else { over("a lost variable") }; let v = (**x).clone(); if let V::Undef = v { over("an unset name") } v }
-        O::FreeSet => { let v = take(c, r, p.b); let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; let V::Cell(x) = &f.free[p.a as usize] else { over("a lost variable") }; *x.m() = v; return; }
-        O::Share => { let q = r.add(p.a as usize); let v = if (p.a as usize) < c.params.len() + c.star.is_some() as usize + c.kw.is_some() as usize { ptr::read(q) } else { V::Undef }; ptr::write(q, V::Cell(Rc::new(v))); return; }
+        O::CellGet => { let V::Cell(x) = &*r.add(p.b as usize) else { over("a lost variable") }; let v = copy(x).unwrap_or(V::Undef); if let V::Undef = v { err::unset(c, p.b) } v }
+        O::CellSet => { let v = take(c, r, p.b); let V::Cell(x) = &*r.add(p.a as usize) else { over("a lost variable") }; x.set(v); return; }
+        O::FreeGet => { let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; let V::Cell(x) = &f.free[p.b as usize] else { over("a lost variable") }; let v = copy(x).unwrap_or(V::Undef); if let V::Undef = v { over("an unset name") } v }
+        O::FreeSet => { let v = take(c, r, p.b); let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; let V::Cell(x) = &f.free[p.a as usize] else { over("a lost variable") }; x.set(v); return; }
+        O::Share => { let q = r.add(p.a as usize); let v = if (p.a as usize) < c.params.len() + c.star.is_some() as usize + c.kw.is_some() as usize { ptr::read(q) } else { V::Undef }; ptr::write(q, V::Cell(Rc::new(Cell::new(v)))); return; }
         O::Check => { if let V::Undef = *r.add(p.a as usize) { err::unset(c, p.a) } return; }
-        O::Unset => { let q = r.add(p.a as usize); clear(q); *(q as *mut u8) = 0; return; }
+        O::Unset => { *r.add(p.a as usize) = V::Undef; return; }
         O::Attr => { let o = take(c, r, p.b); attr(&o, p.x as u32) }
-        O::SetAttr => { let v = take(c, r, p.b); let V::Obj(o) = see(c, r, p.a) else { let o = see(c, r, p.a); if matches!(o, V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Short(..) | V::Str(_) | V::List(_) | V::Tuple(_) | V::Set(_)) && err::lacks(o, p.x as u32) { fail!(AttributeError, "'{}' object has no attribute '{}' and no __dict__ for setting new attributes", kind(o), String::from_utf8_lossy(g().syms[p.x as usize])) } over("setting such a thing's attribute") }; let k = o.class.m();
+        O::SetAttr => { let v = take(c, r, p.b); let V::Obj(o) = see(c, r, p.a) else { let o = see(c, r, p.a); if matches!(o, V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Short(..) | V::Str(_) | V::List(_) | V::Tuple(_) | V::Set(_)) && err::lacks(o, p.x as u32) { fail!(AttributeError, "'{}' object has no attribute '{}' and no __dict__ for setting new attributes", kind(o), String::from_utf8_lossy(g().name(p.x as usize))) } over("setting such a thing's attribute") }; let k = &o.class;
             // A field in place of a method: the JIT counts on there being none.
-            let i = k.fields.iter().position(|f| *f == p.x as u32).unwrap_or_else(|| { if let Some(V::Fun(_)) = k.find(p.x as u32) { over("a method of one object") } k.fields.push(p.x as u32); k.fields.len() - 1 }); o.set(i, v); done(r, p.a); return; }
+            let mut fields = k.fields.borrow_mut(); let i = fields.iter().position(|f| *f == p.x as u32).unwrap_or_else(|| { if let Some(V::Fun(_)) = k.find(p.x as u32) { over("a method of one object") } fields.push(p.x as u32); fields.len() - 1 }); drop(fields); o.set(i, v); done(r, p.a); return; }
         O::Item => { let v = item(see(c, r, p.b), see(c, r, p.c)); done(r, p.b); done(r, p.c); v }
         O::SetItem => {
             let v = take(c, r, p.c); let o = see(c, r, p.a);
-            match (o, see(c, r, p.b)) { (V::List(l), V::Int(i)) => { let i = index(*i, l.len(), "list assignment "); l.m().set(i, v); } (V::Dict(d), k) => { match d.m().slot(k) { Some(x) => *x = v, None => { let k = take(c, r, p.b); d.m().put(k, v); } } } (V::List(l), V::Bool(i)) => { let i = index(*i as i64, l.len(), "list assignment "); l.m().set(i, v); } (V::List(_), k) => not_index("list", k), (V::Obj(_) | V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Short(..) | V::Str(_) | V::Tuple(_) | V::Set(_) | V::Bytes(_) | V::Range(_), _) => fail!(TypeError, "'{}' object does not support item assignment", kind(o)), _ => over("assigning to a part of such a thing") }
+            match (o, see(c, r, p.b)) { (V::List(l), V::Int(i)) => { let i = index(*i, l.len(), "list assignment "); l.m().set(i, v); } (V::Dict(d), k) => { let mut d = d.m(); match d.slot(k) { Some(x) => *x = v, None => { let k = take(c, r, p.b); d.put(k, v); } } } (V::List(l), V::Bool(i)) => { let i = index(*i as i64, l.len(), "list assignment "); l.m().set(i, v); } (V::List(_), k) => not_index("list", k), (V::Obj(_) | V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Short(..) | V::Str(_) | V::Tuple(_) | V::Set(_) | V::Bytes(_) | V::Range(_), _) => fail!(TypeError, "'{}' object does not support item assignment", kind(o)), _ => over("assigning to a part of such a thing") }
             done(r, p.a); done(r, p.b); return;
         }
         O::DelItem => { match (see(c, r, p.a), see(c, r, p.b)) { (V::Dict(d), k) => { if d.m().take(k).is_none() { err::fail_with(N::KeyError, vec![k.clone()]) } } (V::List(l), V::Int(i)) => { let i = index(*i, l.len(), "list assignment "); l.m().pop(i); } (V::List(_), V::Bool(_)) => over("such a place"), (V::List(_), k) => not_index("list", k), (o @ (V::Obj(_) | V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Short(..) | V::Str(_) | V::Tuple(_) | V::Set(_) | V::Bytes(_) | V::Range(_)), _) => fail!(TypeError, "'{}' object doesn't support item deletion", kind(o)), _ => over("deleting from such a thing") } done(r, p.a); done(r, p.b); return; }
         O::Slice => { let v = slice(see(c, r, p.b), core::slice::from_raw_parts(r.add(p.c as usize), 3)); done(r, p.b); v }
         O::SetSlice => { let v = take(c, r, p.c); let V::List(l) = see(c, r, p.a) else { over("assigning to a part of such a thing") }; if !iterable(&v) { over("assigning such a thing") } let (a, b, st) = part(core::slice::from_raw_parts(r.add(p.b as usize), 3), l.len()); if st != 1 { over("assigning in steps") } let v = listed(&v); let mut o = l.part(0, a as usize); o.add(&v); o.add(&l.part(b.max(a) as usize, l.len())); *l.m() = o; done(r, p.a); return; }
-        O::List => { let n = p.c as usize; let mut l = List::new(); for i in 0..n { let v = ptr::replace(r.add(p.b as usize + i), V::Undef); l.push(v); if i == 0 { l.reserve(n); } } V::List(Rc::new(l)) }
-        O::Tuple => { let q = r.add(p.b as usize); let t = Tup::from(q, p.c as usize); for i in 0..p.c as usize { *(q.add(i) as *mut u8) = 0; } V::Tuple(t) }
-        O::Dict => { let mut d = Dict::new(); for i in 0..p.c as usize { let q = r.add(p.b as usize + i * 2); d.put(ptr::replace(q, V::Undef), ptr::replace(q.add(1), V::Undef)); } V::Dict(Rc::new(d)) }
-        O::SetOf => { let mut d = Dict::set(); for k in of(p.b, p.c as usize) { d.join(k); } V::Set(Rc::new(d)) }
+        O::List => { let n = p.c as usize; let mut l = List::new(); for i in 0..n { let v = ptr::replace(r.add(p.b as usize + i), V::Undef); l.push(v); if i == 0 { l.reserve(n); } } V::List(Shared::new(l)) }
+        O::Tuple => { let items = core::slice::from_raw_parts_mut(r.add(p.b as usize), p.c as usize); V::Tuple(Tup::take(items)) }
+        O::Dict => { let mut d = Dict::new(); for i in 0..p.c as usize { let q = r.add(p.b as usize + i * 2); d.put(ptr::replace(q, V::Undef), ptr::replace(q.add(1), V::Undef)); } V::Dict(Shared::new(d)) }
+        O::SetOf => { let mut d = Dict::set(); for k in of(p.b, p.c as usize) { d.join(k); } V::Set(Shared::new(d)) }
         O::Push => { let v = take(c, r, p.b); note(&p.t, v.tag()); if let V::List(l) = &*r.add(p.a as usize) { l.m().push(v); } return; }
         O::Append => { let v = take(c, r, p.b); note(&p.t, v.tag()); if let V::List(l) = see(c, r, p.a) { l.m().push(v); } else { method(see(c, r, p.a), N::append as u32, vec![v], vec![], false); } done(r, p.a); return; }
         O::PushAll => { let v = take(c, r, p.b); if !iterable(&v) { over("a star before such a thing") } if let V::List(l) = &*r.add(p.a as usize) { each(&v, &mut |x| { l.m().push(x); true }); } return; }
         O::Join => { let v = take(c, r, p.b); if let V::Set(l) = &*r.add(p.a as usize) { l.m().join(v); } return; }
         O::Put => { let k = take(c, r, p.b); let v = take(c, r, p.c); if let V::Dict(d) = &*r.add(p.a as usize) { d.m().put(k, v); } return; }
-        O::PutAll => { let v = take(c, r, p.b); let (V::Dict(d), V::Dict(o)) = (&*r.add(p.a as usize), &v) else { over("such a dict") }; for (k, x) in o.iter() { d.m().put(k.clone(), x.clone()); } return; }
+        O::PutAll => { let v = take(c, r, p.b); let (V::Dict(d), V::Dict(o)) = (&*r.add(p.a as usize), &v) else { over("such a dict") }; for (k, x) in o.r().iter() { d.m().put(k.clone(), x.clone()); } return; }
         O::Freeze => { let V::List(l) = &*r.add(p.a as usize) else { return }; tuple(l.all()) }
         O::Iter => {
             let v = take(c, r, p.b); let q = r.add(p.a as usize);
-            let (a, x, n) = match v { V::Range(ref w) => (V::Int(w.2), V::Int(w.0), V::Int(len(&v) as i64)), V::List(_) | V::Tuple(_) => (v, V::Int(0), V::Undef), V::Iter(_) => (v, V::Undef, V::Undef), v => (V::Iter(Rc::new(It::new(&v))), V::Undef, V::Undef) };
+            let (a, x, n) = match v { V::Range(ref w) => (V::Int(w.2), V::Int(w.0), V::Int(len(&v) as i64)), V::List(_) | V::Tuple(_) => (v, V::Int(0), V::Undef), V::Iter(_) => (v, V::Undef, V::Undef), v => (V::Iter(Shared::new(It::new(&v))), V::Undef, V::Undef) };
             note(&p.t, a.tag()); put(q, 0, a); put(q, 1, x); put(q, 2, n); return;
         }
         O::Range => {
@@ -290,7 +290,7 @@ pub unsafe fn step(c: &'static Code, p: &Op, r: *mut V) {
             if let Some(v) = quick { for i in 0..p.c as usize { clear(q.add(i)); } v } else { let a = of(p.b, p.c as usize); crate::builtin::call(n, a, vec![]) }
         }
         O::CallNamed => { let names = &c.calls[p.x as usize - 1]; let n = p.c as usize - names.len(); let kw = names.iter().copied().zip(of(p.b + 1 + n as u16, names.len())).collect(); call_at(r.add(p.b as usize), n, kw) }
-        O::CallAll => { let mut a = of(p.b, 3); let (V::Dict(d), l) = (a.pop().unwrap(), a.pop().unwrap()) else { over("such arguments") }; let kw = d.iter().map(|(k, v)| { let k = k.bytes().unwrap_or_else(|| over("such arguments")); (g().syms.iter().position(|s| *s == k).unwrap_or_else(|| { g().syms.push(k.to_vec().leak()); g().syms.len() - 1 }) as u32, v.clone()) }).collect(); if !iterable(&l) { over("a star before such a thing") } call(&a[0], all(&l), kw) }
+        O::CallAll => { let mut a = of(p.b, 3); let (V::Dict(d), l) = (a.pop().unwrap(), a.pop().unwrap()) else { over("such arguments") }; let kw = d.r().iter().map(|(k, v)| { let k = k.bytes().unwrap_or_else(|| over("such arguments")); (g().intern(k), v.clone()) }).collect(); if !iterable(&l) { over("a star before such a thing") } call(&a[0], all(&l), kw) }
         O::Method | O::MethodNamed => {
             let b = r.add(p.b as usize); let mut n = p.c as usize; let mut kw = vec![];
             if p.o == O::MethodNamed { let names = &c.calls[p.t.get() as usize - 1]; n -= names.len(); kw = names.iter().copied().zip(of(p.b + 1 + n as u16, names.len())).collect(); } else { note(&p.u, (*b).tag()); }
@@ -299,7 +299,7 @@ pub unsafe fn step(c: &'static Code, p: &Op, r: *mut V) {
             // Frequent ones need no list of arguments.
             if (*b).text().is_some() { let k = known(sym).unwrap_or_else(|| err::no_attr(&*b, sym)); let v = text::method(&*b, k, core::slice::from_raw_parts(b.add(1), n), &kw, p.w.get() != 0); for i in 0..=n { clear(b.add(i)); } put(r, p.a, v); return; }
             if let (V::Mod(Mo::Math), 1, Some(f)) = (&*b, n, num(&*b.add(1))) { let f = f.f(); let v = match known(sym) { Some(N::sqrt) if f >= 0.0 => Some(V::Float(text::sqrt(f))), Some(N::fabs) => Some(V::Float(f.abs())), Some(N::exp) if f < 700.0 => Some(V::Float(crate::math::exp(f))), Some(N::log) if f > 0.0 => Some(V::Float(crate::math::log(f))), _ => None }; if let Some(v) = v { put(r, p.a, v); return; } }
-            if let (V::Dict(d), true, 1 | 2) = (&*b, sym == N::get as u32 && kw.is_empty(), n) { let v = match d.get(&*b.add(1)) { Some(v) => v.clone(), None => if n == 2 { (*b.add(2)).clone() } else { V::None } }; for i in 0..=n { clear(b.add(i)); } put(r, p.a, v); return; }
+            if let (V::Dict(d), true, 1 | 2) = (&*b, sym == N::get as u32 && kw.is_empty(), n) { let v = match d.r().get(&*b.add(1)) { Some(v) => v.clone(), None => if n == 2 { (*b.add(2)).clone() } else { V::None } }; for i in 0..=n { clear(b.add(i)); } put(r, p.a, v); return; }
             if let (V::List(l), true, 0) = (&*b, sym == N::pop as u32, n) { let k = l.len(); if k == 0 { fail!(IndexError, "pop from empty list") } let v = l.m().pop(k - 1); clear(b); put(r, p.a, v); return; }
             if let (V::List(l), N::append, 1, true) = (&*b, known(sym).unwrap_or(N::print), n, kw.is_empty()) { let v = ptr::replace(b.add(1), V::Undef); note(&p.w, 128 | v.tag()); l.m().push(v); clear(b); V::None } else {
             let a = of(p.b + 1, n); let o = ptr::replace(b, V::Undef); method(&o, sym, a, kw, p.w.get() & 127 != 0) }
@@ -307,41 +307,40 @@ pub unsafe fn step(c: &'static Code, p: &Op, r: *mut V) {
         O::Fun => {
             let code = c.inner[p.c as usize];
             let free = code.free.iter().map(|(here, i)| if *here { (*r.add(*i as usize)).clone() } else { let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; f.free[*i as usize].clone() }).collect();
-            V::Fun(Rc::new(Fun { code, defaults: of(p.b, p.x as usize), free }))
+            V::Fun(Rc::new(Fun::new(code, of(p.b, p.x as usize), free)))
         }
         O::Class => {
             let base = match take(c, r, p.b) { V::None => None, V::Class(k) => Some(k), _ => over("such a base") }; let exc = base.as_ref().is_some_and(|b| b.exc);
             let code = c.inner[p.c as usize]; let free = code.free.iter().map(|(here, i)| if *here { (*r.add(*i as usize)).clone() } else { let V::Fun(f) = &*r.sub(1) else { over("a lost function") }; f.free[*i as usize].clone() }).collect();
-            let q = g().top; ptr::write(q, V::Fun(Rc::new(Fun { code, defaults: vec![], free }))); let q = q.add(1); for i in 0..code.regs { ptr::write(q.add(i), V::Undef); }
-            let at = g().at; deeper(); exec(code, q, 0); g().deep -= 1; g().at = at;
+            let q = g().top.get(); ptr::write(q, V::Fun(Rc::new(Fun::new(code, vec![], free)))); let q = q.add(1); for i in 0..code.regs { ptr::write(q.add(i), V::Undef); }
+            let at = g().at.get(); deeper(); exec(code, q, 0); g().deep.set(g().deep.get() - 1); g().at.set(at);
             let own: Vec<(u32, V)> = code.names.iter().map(|n| (n.0, ptr::replace(q.add(n.1 as usize), V::Undef))).filter(|x| !matches!(x.1, V::Undef)).collect(); for i in 0..code.regs { clear(q.add(i)); } clear(q.sub(1));
-            V::Class(Rc::new(Class { name: p.x as u32, own, fields: base.as_ref().map_or(vec![], |b| b.fields.clone()), base, exc }))
+            V::Class(Rc::new(Class { name: p.x as u32, own, fields: base.as_ref().map_or_else(Default::default, |b| b.fields.clone()), base, exc }))
         }
         O::Format => {
             let f = &c.formats[p.c as usize]; let mut o = vec![];
             for (i, (lit, how, spec, _)) in f.iter().enumerate() {
-                o.extend(lit); if i + 1 == f.len() { break; } g().piece = i;
+                o.extend(lit); if i + 1 == f.len() { break; } g().piece.set(i);
                 let mut v = ptr::replace(r.add(p.b as usize + i * 2), V::Undef); match how { b'r' => v = s(text::repr(&v)), b's' => v = s(text::string(&v)), _ => {} }
                 let sp = take(c, r, *spec); if let V::None = sp { text::write(&v, &mut o); } else { text::format(&v, sp.bytes().unwrap_or(b""), &mut o); }
             }
             s(o)
         }
         O::Sum => {
-            let q = &mut *r.add(p.a as usize); let e = &mut *q_add(q, 1);
+            let q = r.add(p.a as usize); let e = &mut *q.add(1); let q = &mut *q;
             if p.c == 1 { if let (V::Float(s), V::Float(x)) = (&*q, &*e) { if *x != 0.0 && x.is_finite() { *q = V::Float(*s + *x); } } return; }
             let v = take(c, r, p.b); note(&p.t, pair(q, &v)); crate::builtin::sum_up(q, e, &v); return;
         }
         O::Best => { if p.c > 1 { if let V::Undef = *r.add(p.a as usize) { fail!(ValueError, "{}() iterable argument is empty", if p.c == 2 { "min" } else { "max" }) } return; } let v = take(c, r, p.b); let q = &*r.add(p.a as usize); if !matches!(q, V::Undef) && !compare(if p.c == 0 { B::Lt } else { B::Gt }, &v, q) { return; } v }
         O::IsFile => { if !matches!(*r.add(p.a as usize), V::File(_)) { over("with such a thing") } return; }
-        O::Caught => { let e = ptr::replace(&mut g().exc, V::None); g().handled.push(e.clone()); e }
+        O::Caught => { let e = g().exc.replace(V::None); g().handled.borrow_mut().push(e.clone()); e }
         O::Fits => V::Bool(err::fits(see(c, r, p.b), see(c, r, p.c))),
-        O::Over => { g().handled.pop(); return; }
+        O::Over => { g().handled.borrow_mut().pop(); return; }
         O::Raise => { let x = take(c, r, p.b); let y = if p.x == 1 { take(c, r, p.c) } else { V::None }; err::raise(x, y, p.x) }
         _ => over("an odd instruction"),
     };
     put(r, p.a, v);
 }
-unsafe fn q_add(q: &mut V, n: usize) -> *mut V { (q as *mut V).add(n) }
 
 // ---- what values can do ----
 /// The bounds of a slice: start, end and step over n things. Empty if end is before start.
@@ -359,7 +358,7 @@ fn slice(o: &V, k: &[V]) -> V {
     let steps = |(a, b, s): (i64, i64, i64)| { let mut i = a; core::iter::from_fn(move || if if s > 0 { i < b } else { i > b } { i += s; Some((i - s) as usize) } else { None }) };
     match o {
         V::Bytes(x) => { let (a, b, st) = part(k, x.b().len()); if st != 1 { over("bytes in steps") } raw(&x.b()[a as usize..b.max(a) as usize]) }
-        V::List(l) => { let p = part(k, l.len()); if p.2 == 1 { V::List(Rc::new(l.part(p.0 as usize, p.1.max(p.0) as usize))) } else { let mut o = List::new(); for i in steps(p) { o.push(l.at(i)); } V::List(Rc::new(o)) } }
+        V::List(l) => { let p = part(k, l.len()); if p.2 == 1 { V::List(Shared::new(l.part(p.0 as usize, p.1.max(p.0) as usize))) } else { let mut o = List::new(); for i in steps(p) { o.push(l.at(i)); } V::List(Shared::new(o)) } }
         V::Tuple(l) => tuple(steps(part(k, l.len())).map(|i| l[i].clone()).collect()), V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Set(_) | V::Obj(_) => fail!(TypeError, "'{}' object is not subscriptable", kind(o)), _ => over("a part of such a thing"),
     }
 }
@@ -372,7 +371,17 @@ pub fn item(o: &V, k: &V) -> V {
         (V::Short(..) | V::Str(_), V::Int(i)) => { let t = o.text().unwrap(); if t.len() == t.b.len() { return letter(t.b[index(*i, t.b.len(), "string ")]); } let i = index(*i, t.len(), "string "); let (a, b) = (t.byte(i), t.byte(i + 1)); s(&t.b[a..b]) }
         (V::Bytes(b), V::Int(i)) => V::Int(b.b()[index(*i, b.b().len(), "")] as i64),
         (V::Range(r), V::Int(i)) => V::Int(r.0 + index(*i, len(o), "range object ") as i64 * r.2),
-        (V::Dict(d), _) => match d.get(k) { Some(v) => v.clone(), None => match d.kind { 1 => V::Int(0), 2 => { let v = call(d.make.as_ref().unwrap(), vec![], vec![]); d.m().put(k.clone(), v.clone()); v } _ => err::fail_with(N::KeyError, vec![k.clone()]) } },
+        (V::Dict(d), _) => {
+            let data = d.r();
+            if let Some(v) = data.get(k) { return v.clone(); }
+            if data.kind == 1 { return V::Int(0); }
+            let make = data.make.as_deref().cloned();
+            drop(data);
+            let Some(make) = make else { err::fail_with(N::KeyError, vec![k.clone()]) };
+            let v = call(&make, vec![], vec![]);
+            d.m().put(k.clone(), v.clone());
+            v
+        },
         (V::Match(m), _) => m.group(k),
         (V::Fn(Mo::Environ, _), n) if n.text().is_some() => match bare::rt::getenv(n.bytes().unwrap()) { Some(v) => files::utf8(v.to_vec()), None => err::inside(N::KeyError, vec![n.clone()]) },
         (_, V::Bool(b)) => item(o, &V::Int(*b as i64)),
@@ -390,7 +399,7 @@ pub fn compare(op: B, a: &V, b: &V) -> bool {
     match op {
         B::Eq => same(a, b), B::Ne => !same(a, b), B::In => within(a, b), B::NotIn => !within(a, b),
         B::Is | B::IsNot => { let y = match (a, b) { (V::None, V::None) => true, (V::Bool(a), V::Bool(b)) => a == b, (V::List(a), V::List(b)) => a.is(b), (V::Dict(a) | V::Set(a), V::Dict(b) | V::Set(b)) => a.is(b), (V::Obj(a), V::Obj(b)) => a.is(b), (V::Class(a), V::Class(b)) => a.is(b), (V::Fn(a, x), V::Fn(b, y)) => a == b && x == y, _ => { if a.tag() == b.tag() || a.text().is_some() && b.text().is_some() { over("which one it is") } false } }; y == (op == B::Is) }
-        _ => { if let (V::Set(a), V::Set(b)) = (a, b) { let sub = |a: &Dict, b: &Dict| a.iter().all(|(k, _)| b.has(k)); return match op { B::Le => sub(a, b), B::Ge => sub(b, a), B::Lt => a.n < b.n && sub(a, b), _ => b.n < a.n && sub(b, a) }; }
+        _ => { if let (V::Set(a), V::Set(b)) = (a, b) { let (a, b) = (&*a.r(), &*b.r()); let sub = |a: &Dict, b: &Dict| a.iter().all(|(k, _)| b.has(k)); return match op { B::Le => sub(a, b), B::Ge => sub(b, a), B::Lt => a.n < b.n && sub(a, b), _ => b.n < a.n && sub(b, a) }; }
             match cmp(a, b, sign(op)) { None => false, Some(o) => match op { B::Lt => o == Less, B::Le => o != Greater, B::Gt => o == Greater, _ => o != Less } } }
     }
 }
@@ -398,10 +407,10 @@ fn within(a: &V, b: &V) -> bool {
     if let (Some(a), Some(b)) = (a.bytes(), b.bytes()) { return a.is_empty() || bare::sys::find(b, a).is_some(); }
     match (a, b) {
         (V::Bytes(a), V::Bytes(b)) => a.b().is_empty() || bare::sys::find(b.b(), a.b()).is_some(),
-        (_, V::Dict(d) | V::Set(d)) => d.has(a), (_, V::List(l)) => l.iter().any(|x| same(a, &x)), (_, V::Tuple(l)) => l.iter().any(|x| same(a, x)),
+        (_, V::Dict(d) | V::Set(d)) => d.r().has(a), (_, V::List(l)) => l.iter().any(|x| same(a, &x)), (_, V::Tuple(l)) => l.iter().any(|x| same(a, x)),
         (_, V::Fn(Mo::Environ, _)) if a.text().is_some() => bare::rt::getenv(a.bytes().unwrap()).is_some(),
         (V::Int(i), V::Range(r)) => { let k = i - r.0; k % r.2 == 0 && k / r.2 >= 0 && ((k / r.2) as usize) < len(b) }
-        (_, V::View(w)) if w.1 == N::keys => w.0.has(a), (_, V::Range(_) | V::View(_) | V::Iter(_) | V::File(_)) => { let mut y = false; each(b, &mut |x| { y = same(a, &x); !y }); y }
+        (_, V::View(w)) if w.1 == N::keys => w.0.r().has(a), (_, V::Range(_) | V::View(_) | V::Iter(_) | V::File(_)) => { let mut y = false; each(b, &mut |x| { y = same(a, &x); !y }); y }
         (_, V::Short(..) | V::Str(_)) => fail!(TypeError, "'in <string>' requires string as left operand, not {}", kind(a)),
         (_, V::None | V::Int(_) | V::Big(_) | V::Float(_) | V::Bool(_) | V::Obj(_) | V::Fun(_)) => fail!(TypeError, "argument of type '{}' is not a container or iterable", kind(b)),
         _ => over("looking in such a thing"),
@@ -431,20 +440,20 @@ pub fn binary(op: B, a: &V, b: &V, own: bool) -> V {
     let row = |v: &V| matches!(v, V::Short(..) | V::Str(_) | V::List(_) | V::Tuple(_) | V::Bytes(_));
     match (op, a, b) {
         (B::Add, V::Bytes(a), V::Bytes(b)) => V::Bytes(Str::cat(a.b(), b.b())),
-        (B::Add, V::List(a), V::List(b)) => { let mut l = List::new(); l.add(a); l.add(b); V::List(Rc::new(l)) } (B::Add, V::Tuple(a), V::Tuple(b)) => tuple([&a[..], b].concat()),
+        (B::Add, V::List(a), V::List(b)) => { let mut l = List::new(); l.add(&a.r()); l.add(&b.r()); V::List(Shared::new(l)) } (B::Add, V::Tuple(a), V::Tuple(b)) => tuple([&a[..], b].concat()),
         (B::Mul, x, V::Bool(n)) if row(x) => bin(op, x, &V::Int(*n as i64)), (B::Mul, V::Bool(n), x) if row(x) => bin(op, x, &V::Int(*n as i64)),
-        (B::Mul, V::List(l), V::Int(n)) | (B::Mul, V::Int(n), V::List(l)) => { let n = (*n).max(0) as usize; let mut o = List::new(); if n > 0 && l.len() > 0 { if n.saturating_mul(l.len()) > 1 << 31 { over("a huge list") } o.add(l); o.reserve(n * l.len()); if l.len() == 1 { o.fill(l.at(0), n); } else { for _ in 1..n { o.add(l); } } } V::List(Rc::new(o)) }
+        (B::Mul, V::List(l), V::Int(n)) | (B::Mul, V::Int(n), V::List(l)) => { let l = &*l.r(); let n = (*n).max(0) as usize; let mut o = List::new(); if n > 0 && l.len() > 0 { if n.saturating_mul(l.len()) > 1 << 31 { over("a huge list") } o.add(l); o.reserve(n * l.len()); if l.len() == 1 { o.fill(l.at(0), n); } else { for _ in 1..n { o.add(l); } } } V::List(Shared::new(o)) }
         (B::Mul, V::Tuple(l), V::Int(n)) | (B::Mul, V::Int(n), V::Tuple(l)) => { let n = (*n).max(0) as usize; if n.saturating_mul(l.len()) > 1 << 31 { over("a huge tuple") } let mut o = Vec::with_capacity(n * l.len()); for _ in 0..n { o.extend_from_slice(l); } tuple(o) }
         (B::Mul, t, V::Int(n)) | (B::Mul, V::Int(n), t) if row(t) => { let (x, n) = (match t { V::Bytes(b) => b.b(), _ => t.bytes().unwrap() }, (*n).max(0) as usize); if n.saturating_mul(x.len()) > 1 << 31 { over("a huge text") } let r = x.repeat(n); if let V::Bytes(_) = t { raw(&r) } else { s(r) } }
         (B::Mul, x, V::Big(_)) | (B::Mul, V::Big(_), x) if row(x) => over("a huge number of them"),
         (B::Mul, x, y) | (B::Mul, y, x) if row(x) => fail!(TypeError, "can't multiply sequence by non-int of type '{}'", kind(y)),
         (B::Mod, t, _) if t.text().is_some() => s(text::percent(t.bytes().unwrap(), b)), (B::Mod, V::Bytes(_), _) => over("bytes with formats"),
         (B::Div, V::Path(_), V::Path(_)) => files::join(a, b), (B::Div, V::Path(_), t) | (B::Div, t, V::Path(_)) if t.text().is_some() => files::join(a, b),
-        (B::Or, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for x in [a, b] { for (k, _) in x.iter() { d.join(k.clone()); } } V::Set(Rc::new(d)) }
-        (B::Or, V::Dict(a), V::Dict(b)) if a.kind + b.kind == 0 => { let mut d = Dict::new(); for x in [a, b] { for (k, v) in x.iter() { d.put(k.clone(), v.clone()); } } V::Dict(Rc::new(d)) }
-        (B::And | B::Sub, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for (k, _) in a.iter() { if b.has(k) == (op == B::And) { d.join(k.clone()); } } V::Set(Rc::new(d)) }
-        (B::Xor, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for (a, b) in [(a, b), (b, a)] { for (k, _) in a.iter() { if !b.has(k) { d.join(k.clone()); } } } V::Set(Rc::new(d)) }
-        (_, V::Dict(d), V::Dict(e)) if d.kind + e.kind > 0 => over("arithmetic with counters"), (_, V::View(_), _) | (_, _, V::View(_)) | (B::Or, V::Class(_) | V::Fn(..) | V::None, V::Class(_) | V::Fn(..) | V::None) => over("such an operation"),
+        (B::Or, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for x in [a, b] { for (k, _) in x.r().iter() { d.join(k.clone()); } } V::Set(Shared::new(d)) }
+        (B::Or, V::Dict(a), V::Dict(b)) if a.r().kind + b.r().kind == 0 => { let mut d = Dict::new(); for x in [a, b] { for (k, v) in x.r().iter() { d.put(k.clone(), v.clone()); } } V::Dict(Shared::new(d)) }
+        (B::And | B::Sub, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for (k, _) in a.r().iter() { if b.r().has(k) == (op == B::And) { d.join(k.clone()); } } V::Set(Shared::new(d)) }
+        (B::Xor, V::Set(a), V::Set(b)) => { let mut d = Dict::set(); for (a, b) in [(a, b), (b, a)] { for (k, _) in a.r().iter() { if !b.r().has(k) { d.join(k.clone()); } } } V::Set(Shared::new(d)) }
+        (_, V::Dict(d), V::Dict(e)) if d.r().kind + e.r().kind > 0 => over("arithmetic with counters"), (_, V::View(_), _) | (_, _, V::View(_)) | (B::Or, V::Class(_) | V::Fn(..) | V::None, V::Class(_) | V::Fn(..) | V::None) => over("such an operation"),
         (B::Add, V::Short(..) | V::Str(_), _) => fail!(TypeError, "can only concatenate str (not \"{}\") to str", kind(b)), (B::Add, V::List(_) | V::Tuple(_), _) => { let k = kind(a); fail!(TypeError, "can only concatenate {k} (not \"{}\") to {k}", kind(b)) }
         (B::Add, V::Bytes(_), _) => fail!(TypeError, "can't concat {} to bytes", kind(b)),
         _ => fail!(TypeError, "unsupported operand type(s) for {}: '{}' and '{}'", if own { if op == B::Pow { "**=".to_string() } else { format!("{}=", sign(op)) } } else { sign(op).to_string() }, kind(a), kind(b)),
@@ -472,24 +481,24 @@ pub fn member(m: Mo, n: u32) -> Option<V> {
     };
     if own.contains(&n) { return Some(if matches!(m, Mo::Collections | Mo::Pathlib) { V::Fn(Mo::Builtin, n) } else { V::Fn(m, n) }); }
     Some(match (m, n) {
-        (Mo::Sys, argv) => { let mut l = L::new(); for x in &g().argv { l.push(x.clone()); } V::List(Rc::new(l)) } (Mo::Sys, stdin) => g().stdin.get_or_insert_with(|| V::File(Rc::new(File::Stdin))).clone(), (Mo::Json, JSONDecodeError) => err::class(n)?, (Mo::Sys, stdout) => V::File(Rc::new(File::Stdout)), (Mo::Sys, stderr) => V::File(Rc::new(File::Stderr)),
+        (Mo::Sys, argv) => { let mut l = L::new(); for x in &g().argv { l.push(x.clone()); } V::List(Shared::new(l)) } (Mo::Sys, stdin) => g().stdin.get_or_init(|| V::File(Shared::new(File::Stdin))).clone(), (Mo::Json, JSONDecodeError) => err::class(n)?, (Mo::Sys, stdout) => V::File(Shared::new(File::Stdout)), (Mo::Sys, stderr) => V::File(Shared::new(File::Stderr)),
         (Mo::Os, path) => V::Mod(Mo::OsPath), (Mo::Os, environ) => V::Fn(Mo::Environ, environ), (Mo::Os, sep) => s("/"),
         (Mo::Re, S | DOTALL) => V::Int(16), (Mo::Re, N::M | MULTILINE) => V::Int(8), (Mo::Re, I | IGNORECASE) => V::Int(2),
         (Mo::Math, pi) => V::Float(core::f64::consts::PI), (Mo::Math, e) => V::Float(core::f64::consts::E), (Mo::Math, inf) => V::Float(f64::INFINITY), (Mo::Math, nan) => V::Float(f64::NAN), (Mo::Math, tau) => V::Float(core::f64::consts::TAU),
         _ => return None,
     })
 }
-impl Obj { pub fn field(&self, n: u32) -> Option<&V> { let i = self.class.fields.iter().position(|f| *f == n)?; self.v().get(i).filter(|v| !matches!(v, V::Undef)) } }
+impl Obj { pub fn field(&self, n: u32) -> Option<V> { let i = self.class.fields.borrow().iter().position(|f| *f == n)?; self.at(i) } }
 fn attr(o: &V, n: u32) -> V {
     if n == N::__class__ as u32 { return crate::builtin::call(N::type_, vec![o.clone()], vec![]); }
     match o {
-        V::Obj(x) => match x.field(n) { Some(v) => v.clone(), None => match x.class.find(n) { Some(V::Fun(_)) => V::Bound(Rc::new((o.clone(), n))), Some(v) => v.clone(), None => err::no_attr(o, n) } },
-        V::Class(k) => match k.find(n) { Some(v) => v.clone(), None if n == N::__name__ as u32 => s(g().syms[k.name as usize]), None => err::no_attr(o, n) },
+        V::Obj(x) => match x.field(n) { Some(v) => v, None => match x.class.find(n) { Some(V::Fun(_)) => V::Bound(Rc::new((o.clone(), n))), Some(v) => v.clone(), None => err::no_attr(o, n) } },
+        V::Class(k) => match k.find(n) { Some(v) => v.clone(), None if n == N::__name__ as u32 => s(g().name(k.name as usize)), None => err::no_attr(o, n) },
         V::Mod(m) => member(*m, n).unwrap_or_else(|| over("a part of a module")),
         _ => {
             let k = known(n).unwrap_or_else(|| err::no_attr(o, n));
             match o {
-                V::Fn(Mo::Builtin, t) if k == N::__name__ => s(g().syms[*t as usize]), V::Fun(f) if k == N::__name__ => if f.code.name >= u32::MAX - 1 { s("<lambda>") } else { s(g().syms[f.code.name as usize]) },
+                V::Fn(Mo::Builtin, t) if k == N::__name__ => s(g().name(*t as usize)), V::Fun(f) if k == N::__name__ => if f.code.name >= u32::MAX - 1 { s("<lambda>") } else { s(g().name(f.code.name as usize)) },
                 V::Fn(Mo::Builtin, t @ (N::str | N::list | N::dict | N::set | N::int)) => { if *t != N::str && k == N::fromkeys { over("fromkeys") } V::Fn(Mo::Of, k) }
                 V::Path(p) => files::attr(p, k).unwrap_or_else(|| V::Bound(Rc::new((o.clone(), n)))),
                 V::Stat(t) => match k { N::st_size => V::Int(t.0), N::st_mtime => V::Float(t.1), _ => over("a file's detail") },
@@ -503,7 +512,7 @@ fn attr(o: &V, n: u32) -> V {
 pub fn method(o: &V, n: u32, a: Vec<V>, kw: Kw, lazy: bool) -> V {
     match o {
         V::Mod(m) => return call(&member(*m, n).unwrap_or_else(|| over("a part of a module")), a, kw),
-        V::Obj(x) => return match x.field(n) { Some(f) => call(&f.clone(), a, kw), None => { let f = x.class.find(n).unwrap_or_else(|| err::no_attr(o, n)).clone(); let mut a = a; if let V::Fun(_) = f { a.insert(0, o.clone()); } call(&f, a, kw) } },
+        V::Obj(x) => return match x.field(n) { Some(f) => call(&f, a, kw), None => { let f = x.class.find(n).unwrap_or_else(|| err::no_attr(o, n)).clone(); let mut a = a; if let V::Fun(_) = f { a.insert(0, o.clone()); } call(&f, a, kw) } },
         V::Class(_) => return call(&attr(o, n), a, kw), _ => {}
     }
     let sym = n; let n = known(n).unwrap_or_else(|| err::no_attr(o, sym)); if n == N::__class__ { return call(&attr(o, sym), a, kw); }
@@ -511,7 +520,7 @@ pub fn method(o: &V, n: u32, a: Vec<V>, kw: Kw, lazy: bool) -> V {
         V::Short(..) | V::Str(_) => text::method(o, n, &a, &kw, lazy),
         V::Path(p) => files::path(p, n, &a, &kw), V::File(l) => files::method(l, n, &a),
         V::Re(r) => crate::re::method(r, n, &a, &kw), V::Match(m) => m.method(n, &a, &kw),
-        V::Fn(Mo::Builtin, N::dict) if n == N::fromkeys && !a.is_empty() => { let mut d = Dict::new(); let v = a.get(1).cloned().unwrap_or(V::None); each(&a[0], &mut |k| { d.put(k, v.clone()); true }); V::Dict(Rc::new(d)) }
+        V::Fn(Mo::Builtin, N::dict) if n == N::fromkeys && !a.is_empty() => { let mut d = Dict::new(); let v = a.get(1).cloned().unwrap_or(V::None); each(&a[0], &mut |k| { d.put(k, v.clone()); true }); V::Dict(Shared::new(d)) }
         V::Fn(Mo::Environ, _) if n == N::get => crate::builtin::of(Mo::Os, N::getenv, a, kw),
         V::Fn(..) => call(&attr(o, sym), a, kw),
         _ => crate::builtin::method(o, n, a, kw),

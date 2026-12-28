@@ -41,7 +41,7 @@ fn quoted(s: Text, o: &mut Vec<u8>) {
     }
     o.push(q as u8);
 }
-fn name(n: u32) -> String { String::from_utf8_lossy(crate::g().syms[n as usize]).into_owned() }
+fn name(n: u32) -> String { String::from_utf8_lossy(crate::g().name(n as usize)).into_owned() }
 fn show(v: &V, o: &mut Vec<u8>) {
     if let Some(t) = v.text() { return quoted(t, o); }
     let mut row = |a: &[u8], z: &[u8], v: &[V]| { o.extend(a); for (i, x) in v.iter().enumerate() { if i > 0 { o.extend(b", "); } show(x, o); } o.extend(z); };
@@ -51,8 +51,9 @@ fn show(v: &V, o: &mut Vec<u8>) {
         V::Class(k) => o.extend(format!("<class '{}{}'>", if k.name == N::JSONDecodeError as u32 { "json.decoder." } else if err::own(k) { "" } else { "__main__." }, name(k.name)).bytes()), V::Fn(Mo::Builtin, n) if err::is_type(*n) => o.extend(format!("<class '{}'>", name(*n as u32)).bytes()),
         V::Path(s) => { o.extend(b"PosixPath("); quoted(s.t(), o); o.push(b')'); }
         V::List(l) => row(b"[", b"]", &l.all()), V::Tuple(l) => row(b"(", if l.len() == 1 { b",)" } else { b")" }, l),
-        V::Set(d) => if d.n == 0 { o.extend(b"set()") } else { let l = all(v); row(b"{", b"}", &l) },
+        V::Set(d) => if d.r().n == 0 { o.extend(b"set()") } else { let l = all(v); row(b"{", b"}", &l) },
         V::Dict(d) => {
+            let d = d.r();
             if d.kind == 2 { over("showing a defaultdict") }
             let mut e: Vec<(&V, &V)> = d.iter().collect();
             if d.kind == 1 { if d.n == 0 { return o.extend(b"Counter()"); } o.extend(b"Counter("); e.sort_by(|a, b| cmp(b.1, a.1, "<").unwrap()); }
@@ -140,25 +141,39 @@ pub fn percent(t: &[u8], v: &V) -> Vec<u8> {
 fn space(c: char) -> bool { c.is_whitespace() || ('\x1c'..='\x1f').contains(&c) }
 pub fn trim<'a>(t: &'a str, of: Option<&str>, l: bool, r: bool) -> &'a str { let f = |c: char| of.map_or(space(c), |o| o.contains(c)); let t = if l { t.trim_start_matches(f) } else { t }; if r { t.trim_end_matches(f) } else { t } }
 pub fn rfind(h: &[u8], n: &[u8]) -> Option<usize> { if n.len() > h.len() { return None; } let mut i = h.len() - n.len(); loop { if h[i..].starts_with(n) { return Some(i); } if i == 0 { return None; } i -= 1; } }
-fn gather(mut i: It) -> V { let mut l = List::new(); while let Some(x) = i.next() { l.push(x); } l.fit(); V::List(Rc::new(l)) }
+fn gather(mut i: It) -> V { let mut l = Vec::new(); while let Some(x) = i.next() { l.push(x); } l.shrink_to_fit(); list(l) }
 pub fn count(h: &[u8], n: &[u8]) -> usize { let (mut i, mut k) = (0, 0); while let Some(j) = find(&h[i..], n) { i += j + n.len(); k += 1; } k }
 pub fn replace(h: &[u8], a: &[u8], b: &[u8], max: usize) -> Vec<u8> { let mut o = Vec::with_capacity(h.len() + b.len()); let (mut i, mut k) = (0, 0); while k < max { let Some(j) = find(&h[i..], a) else { break }; o.extend(&h[i..i + j]); o.extend(b); i += j + a.len(); k += 1; } o.extend(&h[i..]); o }
 /// The next word from i, and where it ends.
-pub fn word(t: &str, i: usize) -> Option<(&str, usize)> {
-    let b = t.as_bytes(); let blank = |c: u8| c == b' ' || (9..=13).contains(&c) || (28..=31).contains(&c);
-    let mut a = i; while a < b.len() && blank(b[a]) { a += 1; }
-    // 16 bytes at a time: up to a blank or another script.
-    let mut e = a; while e + 16 <= b.len() { use core::arch::x86_64::*; let m = unsafe { let v = _mm_loadu_si128(b.as_ptr().add(e) as *const _); _mm_movemask_epi8(_mm_cmpgt_epi8(_mm_set1_epi8(33), v)) }; if m == 0 { e += 16; continue; } e += m.trailing_zeros() as usize; break; }
-    while e < b.len() && b[e] < 128 && !blank(b[e]) { e += 1; }
-    if e == b.len() || b[e] < 128 { return if e > a { Some((&t[a..e], e)) } else { None }; }
-    // Other scripts have other blanks.
-    let r = t[i..].trim_start_matches(space); if r.is_empty() { return None; } let a = t.len() - r.len(); let e = r.find(space).map_or(t.len(), |k| a + k); Some((&t[a..e], e))
+#[inline(always)]
+pub fn word(b: &[u8], mut i: usize) -> Option<(&[u8], usize)> {
+    let blank = |c: u8| c == b' ' || (9..=13).contains(&c) || (28..=31).contains(&c);
+    while i < b.len() && blank(b[i]) { i += 1; }
+    let mut a = i;
+    loop {
+        // Skip printable ASCII. Only the first byte below 33 or above 127 matters.
+        while let Some(chunk) = b[i..].first_chunk() {
+            let v = u64::from_le_bytes(*chunk);
+            let m = (v | v.wrapping_sub(0x2121212121212121)) & 0x8080808080808080;
+            if m != 0 { i += m.trailing_zeros() as usize / 8; break; }
+            i += 8;
+        }
+        while i < b.len() && b[i] < 128 && !blank(b[i]) { i += 1; }
+        if i == b.len() || b[i] < 128 { return (i > a).then(|| (&b[a..i], i)); }
+        let (c, width) = bare::locale::decode(b, i, true);
+        if space(char::from_u32(c).unwrap_or_else(|| over("invalid text"))) {
+            if i > a { return Some((&b[a..i], i)); }
+            i += width;
+            while i < b.len() && blank(b[i]) { i += 1; }
+            a = i;
+        } else { i += width; }
+    }
 }
 /// Where the line from i ends, and where the next one starts.
-pub fn line_end(t: &str, i: usize) -> (usize, usize) {
-    let b = t.as_bytes(); let mut k = i;
+pub fn line_end(b: &[u8], i: usize) -> (usize, usize) {
+    let mut k = i;
     while k < b.len() {
-        match b[k] { b'\r' if b.get(k + 1) == Some(&b'\n') => return (k, k + 2), 10..=13 | 0x1c..=0x1e => return (k, k + 1), 0xC2 if b[k + 1] == 0x85 => return (k, k + 2), 0xE2 if b[k + 1] == 0x80 && matches!(b[k + 2], 0xA8 | 0xA9) => return (k, k + 3), _ => k += 1 }
+        match b[k] { b'\r' if b.get(k + 1) == Some(&b'\n') => return (k, k + 2), 10..=13 | 0x1c..=0x1e => return (k, k + 1), 0xC2 if b.get(k + 1) == Some(&0x85) => return (k, k + 2), 0xE2 if b.get(k + 1) == Some(&0x80) && matches!(b.get(k + 2), Some(0xA8 | 0xA9)) => return (k, k + 3), _ => k += 1 }
     }
     (k, k)
 }
@@ -187,13 +202,13 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
             let mut v: Vec<V> = vec![];
             match arg(a, kw, 0, N::sep) {
                 None | Some(V::None) => {
-                    if max < 0 { let i = It::Words(o.clone(), 0); return if lazy { V::Iter(Rc::new(i)) } else { gather(i) }; }
+                    if max < 0 { let i = It::Words(o.clone(), 0); return if lazy { V::Iter(Shared::new(i)) } else { gather(i) }; }
                     if n == N::rsplit { let mut r = trim(t.str(), None, false, true); while v.len() < max as usize && !r.is_empty() { match r.rfind(space) { Some(i) => { let k = i + r[i..].chars().next().unwrap().len_utf8(); v.push(s(&r[k..])); r = trim(&r[..i], None, false, true); } None => break } } if !r.is_empty() { v.push(s(r)); } v.reverse(); return list(v); }
                     let mut r = trim(t.str(), None, true, false); while v.len() < max as usize { match r.find(space) { Some(i) => { v.push(s(&r[..i])); r = trim(&r[i..], None, true, false); if r.is_empty() { break; } } None => break } } if !r.is_empty() { v.push(s(r)); }
                 }
                 Some(sep) => {
                     let w = sep.bytes().unwrap_or_else(|| over("such an argument")); if w.is_empty() { fail!(ValueError, "empty separator") }
-                    if n == N::split && max < 0 { let i = It::Parts(o.clone(), sep.clone(), 0); return if lazy { V::Iter(Rc::new(i)) } else { gather(i) }; }
+                    if n == N::split && max < 0 { let i = It::Parts(o.clone(), sep.clone(), 0); return if lazy { V::Iter(Shared::new(i)) } else { gather(i) }; }
                     let max = if max < 0 { usize::MAX } else { max as usize };
                     if n == N::rsplit { let mut e = b.len(); while v.len() < max { match rfind(&b[..e], w) { Some(i) => { v.push(s(&b[i + w.len()..e])); e = i; } None => break } } v.push(s(&b[..e])); v.reverse(); }
                     else { let mut i = 0; while v.len() < max { match find(&b[i..], w) { Some(j) => { v.push(s(&b[i..i + j])); i += j + w.len(); } None => break } } v.push(s(&b[i..])); }
@@ -201,7 +216,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
             }
             list(v)
         }
-        N::splitlines => { only(a, 1, kw, &[N::keepends]); let i = It::Lines(o.clone(), 0, arg(a, kw, 0, N::keepends).is_some_and(truth)); if lazy { V::Iter(Rc::new(i)) } else { gather(i) } }
+        N::splitlines => { only(a, 1, kw, &[N::keepends]); let i = It::Lines(o.clone(), 0, arg(a, kw, 0, N::keepends).is_some_and(truth)); if lazy { V::Iter(Shared::new(i)) } else { gather(i) } }
         N::strip | N::lstrip | N::rstrip => { let r = trim(t.str(), match a.first() { None | Some(V::None) => None, _ => Some(text(0).str()) }, n != N::rstrip, n != N::lstrip); if r.len() == b.len() { o.clone() } else { s(r) } }
         N::join => { let mut o = vec![]; let mut first = true; if a.is_empty() { over("a missing argument") } if !iterable(&a[0]) { fail!(TypeError, "can only join an iterable") } let mut i = 0; each(&a[0], &mut |x| { let Some(x) = x.bytes() else { fail!(TypeError, "sequence item {i}: expected str instance, {} found", kind(&x)) }; if !first { o.extend(b); } first = false; i += 1; o.extend(x); true }); s(o) }
         N::lower if b.is_ascii() => s(b.to_ascii_lowercase()), N::upper if b.is_ascii() => s(b.to_ascii_uppercase()),
@@ -229,7 +244,7 @@ pub fn method(o: &V, n: N, a: &[V], kw: &[(u32, V)], lazy: bool) -> V {
                 let e = find(&b[i..], b"}").unwrap_or_else(|| over("such a format")); let f = &b[i..i + e]; i += e + 1;
                 if c == b'}' || f.iter().any(|c| b"{![.".contains(c) && find(f, b":").is_none_or(|k| k > f.iter().position(|x| x == c).unwrap())) { over("such a format") }
                 let (name, spec) = match find(f, b":") { Some(k) => (&f[..k], &f[k + 1..]), None => (f, &b""[..]) };
-                let v = if name.is_empty() { k += 1; a.get(k - 1) } else if name.iter().all(|c| c.is_ascii_digit()) { if k > 0 { over("such a format") } a.get(core::str::from_utf8(name).unwrap().parse::<usize>().unwrap_or(99)) } else { kw.iter().find(|x| crate::g().syms[x.0 as usize] == name).map(|x| &x.1) };
+                let v = if name.is_empty() { k += 1; a.get(k - 1) } else if name.iter().all(|c| c.is_ascii_digit()) { if k > 0 { over("such a format") } a.get(core::str::from_utf8(name).unwrap().parse::<usize>().unwrap_or(99)) } else { kw.iter().find(|x| crate::g().name(x.0 as usize) == name).map(|x| &x.1) };
                 format(v.unwrap_or_else(|| if name.is_empty() || name[0].is_ascii_digit() { fail!(IndexError, "Replacement index {} out of range for positional args tuple", if name.is_empty() { (k - 1).to_string() } else { String::from_utf8_lossy(name).into_owned() }) } else { err::fail_with(N::KeyError, vec![s(name)]) }), spec, &mut out);
             }
             s(out)

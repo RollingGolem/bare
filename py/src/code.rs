@@ -18,15 +18,15 @@ macro_rules! instructions {
 }
 instructions! {
     Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot;
-    /** a += b, where text and lists grow in place */ Grow, Neg, Pos, Not,
-    /** a = b */ Move, /** a = global b */ Get, /** global a = b */ Set, /** The same for a variable shared with inner functions: b is where its cell is. */ CellGet, CellSet, /** and for one of an outer function: b is which. */ FreeGet, FreeSet, /** Makes a shared one of register a. */ Share, /** Over if a isn't set. */ Check, CheckGlobal, Unset, UnsetGlobal,
+    /** a += b, where text and lists grow in place */ Grow, Neg,
+    /** a = b */ Move, /** a = global b */ Get, /** global a = b */ Set, /** The same for a variable shared with inner functions: b is where its cell is. */ CellGet, CellSet, /** and for one of an outer function: b is which. */ FreeGet, FreeSet, /** Makes a shared one of register a. */ Share, /** Over if a isn't set. */ Check, Unset,
     Attr, SetAttr, Item, SetItem, DelItem, /** a = b[from c on: start, end, step] */ Slice, SetSlice,
     /** Of c things from b on */ List, Tuple, Dict, SetOf, Push, /** a.append(b) */ Append, PushAll, Put, PutAll, Join, Freeze,
     /** Registers a to a+2 go through b: what it is, and where. */ Iter, /** The same for range(the c numbers from b on). */ Range, /** a = the next of b, or past c. */ Next, /** Into the x registers from a on. */ NextAll, /** Lets go of an unfinished one. */ Done, /** The c things of b into the registers from a on; */ Unpack, /** or with a list in the middle: c before, x after. */ Spread,
     /** a = b(c arguments after b) */ Call, /** x: which names they have */ CallNamed, /** b(*b+1, **b+2) */ CallAll, /** a = b.x(c arguments after b); w: an iterator will do */ Method, MethodNamed,
     /** a = the builtin x of c things from b on */ Builtin, Fun, Class, Format, /** Sums up in a and a+1. */ Sum, /** Keeps the least (c is 0) or most in a. */ Best, IsFile,
     /** From here to Tried exceptions go to `to`, where Caught puts one into a. */ Try, Tried, Caught, /** Whether b is one of the kind c. */ Fits, /** This one's dealt with. */ Over, /** b, because of c if x is 1; 2: once more. */ Raise,
-    Jump, /** Past, if a is false or true. */ Unless, When, Return, Yield, YieldAll, /** The start of a loop, and how often it ran. */ Loop,
+    Jump, /** Past, if a is false or true. */ Unless, When, Return, Yield, /** The start of a loop, and how often it ran. */ Loop,
 }
 /// t and u say what kinds of values came by, for the JIT. Operands: a register, or with CONST a constant. LAST: nobody needs it afterwards.
 #[derive(Clone)]
@@ -59,7 +59,7 @@ impl<'a> C<'a> {
         C { t, f, top: n, set: vec![false; n], loops: vec![], free: vec![], shared, globals, flat: false, loc: (0, 0), outs: vec![], last: None, d: Code { name: u32::MAX, full: String::new(), pos: vec![], dots: vec![], gens: vec![], tries: vec![], ops: vec![], k: vec![], regs: n, vars: n, def: f, params: vec![], only: usize::MAX, star: None, kw: None, gen: false, unset: vec![], free: vec![], inner: vec![], names, class: false, leaf: false, calls: vec![], formats: vec![], shared: vec![], jit: Default::default() } }
     }
     fn end(mut self) -> &'static Code { let n = self.konst(V::None); self.op(O::Return, 0, n, 0); if self.d.regs >= LAST as usize || self.d.ops.len() >= 60000 || self.d.k.len() >= CONST as usize { over("a huge function") }
-        let leaf = !self.d.ops.iter().any(|p| matches!(p.o, O::Call | O::CallNamed | O::CallAll | O::Method | O::MethodNamed | O::Class | O::Try)); self.d.leaf = leaf; let c: &'static Code = Box::leak(Box::new(self.d)); crate::g().codes.push(c); c }
+        let leaf = !self.d.ops.iter().any(|p| matches!(p.o, O::Call | O::CallNamed | O::CallAll | O::Method | O::MethodNamed | O::Class | O::Try)); self.d.leaf = leaf; let c: &'static Code = Box::leak(Box::new(self.d)); crate::g().codes.borrow_mut().push(c); c }
     fn op(&mut self, o: O, a: u16, b: u16, c: u16) -> usize { self.d.pos.push(self.loc); self.d.ops.push(Op { o, t: Cell::new(0), u: Cell::new(0), w: Cell::new(0), a, b, c, x: 0 }); self.d.ops.len() - 1 }
     fn opx(&mut self, o: O, a: u16, b: u16, c: u16, x: usize) -> usize { let i = self.op(o, a, b, c); if x > 65535 { over("a huge script") } self.d.ops[i].x = x as u16; i }
     fn konst(&mut self, v: V) -> u16 { if let Some(i) = self.d.k.iter().position(|k| match (k, &v) { (V::Int(a), V::Int(b)) => a == b, (V::Float(a), V::Float(b)) => a.to_bits() == b.to_bits(), (V::None, V::None) => true, (V::Bool(a), V::Bool(b)) => a == b, (V::Short(..), V::Short(..)) => same(k, &v), (V::Class(a), V::Class(b)) => a.is(b), _ => false }) { return i as u16 | CONST; } self.d.k.push(v); (self.d.k.len() - 1) as u16 | CONST }

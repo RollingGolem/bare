@@ -1,68 +1,88 @@
 // Values, and the names that ours knows.
 use crate::prelude::*;
 use crate::{big::{self, Big}, code::Code, err::{fail, kind}, iter::It, over};
-use core::{cell::{Cell, UnsafeCell}, marker::PhantomData, ptr::{self, NonNull}};
+use core::{cell::{Cell, RefCell, Ref, RefMut}, ptr};
 
-/// Shared and changeable, with its count first. There is one thread, and no reference outlives a call into a script.
-#[repr(C)]
-struct In<T> { n: Cell<u32>, v: UnsafeCell<T> }
+mod block;
+use block::Block;
+pub type Rc<T> = Block<T, ()>;
+pub const BODY: usize = Rc::<Fun>::BODY;
+const _: () = {
+    assert!(size_of::<V>() == 16 && align_of::<V>() == 8 && BODY == 8);
+    assert!(Rc::<Cell<V>>::BODY == BODY && Block::<Body, Cell<V>>::BODY == BODY);
+};
+#[inline(always)]
+fn retain(n: &Cell<u32>) { n.set(n.get().checked_add(1).unwrap_or_else(|| over("too many references"))); }
+
 #[repr(transparent)]
-pub struct Rc<T>(NonNull<In<T>>, PhantomData<T>);
-impl<T> Rc<T> {
-    pub fn new(v: T) -> Rc<T> { Rc(unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(In { n: Cell::new(1), v: UnsafeCell::new(v) }))) }, PhantomData) }
-    #[allow(clippy::mut_from_ref)] #[inline(always)] pub fn m(&self) -> &mut T { unsafe { &mut *self.0.as_ref().v.get() } }
-    pub fn is(&self, o: &Rc<T>) -> bool { self.0 == o.0 }
-    pub fn alone(&self) -> bool { unsafe { self.0.as_ref().n.get() == 1 } }
-    pub fn addr(&self) -> usize { self.0.as_ptr() as usize }
+pub struct Shared<T>(Rc<RefCell<T>>);
+impl<T> Clone for Shared<T> { fn clone(&self) -> Self { Self(self.0.clone()) } }
+impl<T> Shared<T> {
+    pub fn new(v: T) -> Self { Self(Rc::new(RefCell::new(v))) }
+    pub fn is(&self, other: &Self) -> bool { self.0.is(&other.0) }
+    pub fn r(&self) -> Ref<'_, T> { self.0.borrow() }
+    pub fn m(&self) -> RefMut<'_, T> { self.0.borrow_mut() }
 }
-/// Where the shared value is, from its count.
-pub const BODY: usize = 8;
-impl<T> core::ops::Deref for Rc<T> { type Target = T; #[inline(always)] fn deref(&self) -> &T { self.m() } }
-impl<T> Clone for Rc<T> { #[inline(always)] fn clone(&self) -> Rc<T> { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() + 1); Rc(self.0, PhantomData) } }
-impl<T> Drop for Rc<T> { #[inline(always)] fn drop(&mut self) { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() - 1); if n.get() == 0 { unsafe { drop(Box::from_raw(self.0.as_ptr())) } } } }
-
-/// Text or bytes in one block: count, how many characters (MAX: nobody asked), length, room.
-#[repr(C)]
-struct Head { n: Cell<u32>, chars: Cell<u32>, len: u32, cap: u32 }
-#[repr(transparent)]
-pub struct Str(NonNull<Head>);
-const HEAD: usize = 16;
-fn room(cap: usize) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(HEAD + cap, 8) } }
-impl Str {
-    fn with(cap: usize) -> Str { if cap > u32::MAX as usize - 32 { over("a huge text") } unsafe { let p = alloc::alloc::alloc(room(cap)) as *mut Head; p.write(Head { n: Cell::new(1), chars: Cell::new(u32::MAX), len: 0, cap: cap as u32 }); Str(NonNull::new_unchecked(p)) } }
-    pub fn new(b: &[u8]) -> Str { Str::cat(b, b"") }
-    pub fn cat(a: &[u8], b: &[u8]) -> Str { let mut s = Str::with(a.len() + b.len()); unsafe { let p = s.data(); ptr::copy_nonoverlapping(a.as_ptr(), p, a.len()); ptr::copy_nonoverlapping(b.as_ptr(), p.add(a.len()), b.len()); s.0.as_mut().len = (a.len() + b.len()) as u32; } s }
-    /// What a file of about n bytes has from here on.
-    pub fn read(fd: i32, n: usize) -> Option<Str> {
-        let mut s = Str::with(n + 16);
-        loop { unsafe { let h = s.0.as_mut(); if h.len == h.cap { let mut more = [0]; if bare::sys::read(fd, &mut more) != 1 { return Some(s); } s.push(&more); continue; } let k = bare::sys::read_spare(fd, None, core::slice::from_raw_parts_mut(s.data().add(h.len as usize).cast(), (h.cap - h.len) as usize)); if k < 0 { return None; } if k == 0 { return Some(s); } s.0.as_mut().len += k as u32; } }
+impl Shared<List> {
+    // Ask RefCell for the data location. Its private layout is not an ABI.
+    pub fn offset() -> i32 {
+        let cell = RefCell::new(List::new());
+        (Rc::<RefCell<List>>::BODY + cell.as_ptr().addr() - ptr::from_ref(&cell).addr()) as i32
     }
-    fn data(&self) -> *mut u8 { unsafe { (self.0.as_ptr() as *mut u8).add(HEAD) } }
-    pub fn b(&self) -> &[u8] { unsafe { core::slice::from_raw_parts(self.data(), self.0.as_ref().len as usize) } }
-    pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(unsafe { &self.0.as_ref().chars }) } }
-    pub fn alone(&self) -> bool { unsafe { self.0.as_ref().n.get() == 1 } }
-    /// Only if nobody else has it.
-    pub fn push(&mut self, b: &[u8]) {
-        unsafe {
-            let (n, cap) = { let h = self.0.as_ref(); (h.len as usize, h.cap as usize) };
-            if n + b.len() > cap { let to = ((n + b.len()) * 3 / 2).max(48); if to > u32::MAX as usize - 32 { over("a huge text") } let p = alloc::alloc::realloc(self.0.as_ptr() as *mut u8, room(cap), HEAD + to) as *mut Head; (*p).cap = to as u32; self.0 = NonNull::new_unchecked(p); }
-            ptr::copy_nonoverlapping(b.as_ptr(), self.data().add(n), b.len()); let h = self.0.as_mut(); h.len = (n + b.len()) as u32; h.chars.set(u32::MAX);
+    pub fn kind(&self) -> u8 { self.r().kind() }
+    pub fn len(&self) -> usize { self.r().len() }
+    pub fn at(&self, i: usize) -> V { self.r().at(i) }
+    pub fn all(&self) -> Vec<V> { self.r().all() }
+    pub fn part(&self, a: usize, b: usize) -> List { self.r().part(a, b) }
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = V> + ExactSizeIterator + '_ { (0..self.len()).map(|i| self.at(i)) }
+}
+
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct Str(Rc<Bytes>);
+struct Bytes { text: Vec<u8>, chars: Cell<u32> }
+impl Str {
+    fn from_vec(text: Vec<u8>) -> Self {
+        if text.len() >= u32::MAX as usize { over("a huge text") }
+        Self(Rc::new(Bytes { text, chars: Cell::new(u32::MAX) }))
+    }
+    pub fn new(b: &[u8]) -> Self { Self::from_vec(b.to_vec()) }
+    pub fn cat(a: &[u8], b: &[u8]) -> Self {
+        let mut text = Vec::with_capacity(a.len() + b.len());
+        text.extend_from_slice(a);
+        text.extend_from_slice(b);
+        Self::from_vec(text)
+    }
+    pub fn read(fd: i32, n: usize) -> Option<Self> {
+        if n >= u32::MAX as usize { over("a huge text") }
+        let mut text = Vec::with_capacity(n + 16);
+        loop {
+            if text.len() >= u32::MAX as usize { over("a huge text") }
+            let room = (text.capacity().min(u32::MAX as usize)) - text.len();
+            if bare::sys::read_more(fd, &mut text, room.max(1)).ok()? == 0 { return Some(Self::from_vec(text)); }
         }
     }
+    pub fn b(&self) -> &[u8] { &self.0.text }
+    pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(&self.0.chars) } }
+    pub fn alone(&self) -> bool { self.0.alone() }
+    pub fn push(&mut self, b: &[u8]) {
+        let Some(body) = self.0.unique() else { *self = Self::cat(self.b(), b); return; };
+        if body.text.len() + b.len() >= u32::MAX as usize { over("a huge text") }
+        body.text.extend_from_slice(b);
+        body.chars.set(u32::MAX);
+    }
 }
-impl Clone for Str { fn clone(&self) -> Str { let n = unsafe { &self.0.as_ref().n }; n.set(n.get() + 1); Str(self.0) } }
-impl Drop for Str { fn drop(&mut self) { unsafe { let h = self.0.as_ref(); h.n.set(h.n.get() - 1); if h.n.get() == 0 { alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, room(h.cap as usize)); } } } }
-/// Values in one block that never change: count, how many, and they.
+
+#[derive(Clone)]
 #[repr(transparent)]
-pub struct Tup(NonNull<(Cell<u32>, u32)>);
+pub struct Tup(Block<(), V>);
+const _: () = assert!(Block::<(), V>::START == 8);
 impl Tup {
-    fn lay(n: usize) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(8 + n * 16, 8) } }
-    /// Moves n values here from p.
-    pub unsafe fn from(p: *const V, n: usize) -> Tup { let q = alloc::alloc::alloc(Tup::lay(n)); *(q as *mut [u32; 2]) = [1, n as u32]; ptr::copy_nonoverlapping(p, q.add(8) as *mut V, n); Tup(NonNull::new_unchecked(q as *mut _)) }
+    pub fn take(values: &mut [V]) -> Self {
+        Self(Block::with_tail((), values.len(), |i| core::mem::replace(&mut values[i], V::Undef)))
+    }
 }
-impl core::ops::Deref for Tup { type Target = [V]; #[inline(always)] fn deref(&self) -> &[V] { unsafe { let q = self.0.as_ptr() as *const u8; core::slice::from_raw_parts(q.add(8) as *const V, *(q as *const u32).add(1) as usize) } } }
-impl Clone for Tup { #[inline(always)] fn clone(&self) -> Tup { let n = unsafe { &self.0.as_ref().0 }; n.set(n.get() + 1); Tup(self.0) } }
-impl Drop for Tup { #[inline(always)] fn drop(&mut self) { unsafe { let n = &self.0.as_ref().0; n.set(n.get() - 1); if n.get() == 0 { let n = self.len(); for i in 0..n { drop(ptr::read(&self[i])); } alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, Tup::lay(n)); } } } }
+impl core::ops::Deref for Tup { type Target = [V]; fn deref(&self) -> &[V] { self.0.items() } }
 /// A look at text, short or long.
 #[derive(Clone, Copy)]
 pub struct Text<'a> { pub b: &'a [u8], n: Option<&'a Cell<u32>> }
@@ -71,106 +91,101 @@ impl<'a> Text<'a> {
     /// Where a character starts.
     pub fn byte(&self, c: usize) -> usize { let n = self.len(); if n == self.b.len() { return c.min(n); } if c >= n { return self.b.len(); } let mut k = 0; for (i, x) in self.b.iter().enumerate() { if x & 0xC0 != 0x80 { if k == c { return i; } k += 1; } } self.b.len() }
     pub fn char(&self, b: usize) -> usize { if self.len() == self.b.len() { b } else { chars(&self.b[..b]) } }
-    pub fn str(&self) -> &'a str { unsafe { core::str::from_utf8_unchecked(self.b) } }
+    pub fn str(&self) -> &'a str { core::str::from_utf8(self.b).unwrap_or_else(|_| over("invalid text")) }
 }
 impl<'a> From<&'a [u8]> for Text<'a> { fn from(b: &'a [u8]) -> Text<'a> { Text { b, n: None } } }
 pub fn chars(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.iter().map(|x| (x & 0xC0 != 0x80) as usize).sum() } }
 
 /// What the JIT counts on: the tag is the first byte, a Bool the second, numbers and pointers are at 8, Undef is 0,
 /// and what comes before Str holds no memory.
+#[derive(Clone)]
 #[repr(u8)]
 pub enum V {
     Undef, None, Bool(bool), Int(i64), Float(f64), /** Up to 14 bytes, the rest of them 0. Text is long only if it has to be. */ Short(u8, [u8; 14]), Mod(Mo), Fn(Mo, N),
-    Str(Str), List(Rc<List>), Tuple(Tup), Dict(Rc<Dict>), Set(Rc<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Rc<It>), View(Rc<(Rc<Dict>, N)>), Bytes(Str), Path(Str), File(Rc<File>),
-    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<V>), Class(Rc<Class>), Obj(Obj), /** A whole number that needs more than 64 bits. */ Big(Rc<Big>),
+    Str(Str), List(Shared<List>), Tuple(Tup), Dict(Shared<Dict>), Set(Shared<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Shared<It>), View(Rc<(Shared<Dict>, N)>), Bytes(Str), Path(Str), File(Shared<File>),
+    Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<Cell<V>>), Class(Rc<Class>), Obj(Obj), /** A whole number that needs more than 64 bits. */ Big(Rc<Big>),
 }
 pub const HEAP: u8 = 8;
 impl V {
-    #[inline(always)] pub fn tag(&self) -> u8 { unsafe { *(self as *const V as *const u8) } }
+    #[inline(always)] pub fn tag(&self) -> u8 {
+        match self {
+            Self::Undef => 0, Self::None => 1, Self::Bool(..) => 2, Self::Int(..) => 3,
+            Self::Float(..) => 4, Self::Short(..) => 5, Self::Mod(..) => 6, Self::Fn(..) => 7,
+            Self::Str(..) => 8, Self::List(..) => 9, Self::Tuple(..) => 10, Self::Dict(..) => 11,
+            Self::Set(..) => 12, Self::Range(..) => 13, Self::Fun(..) => 14, Self::Iter(..) => 15,
+            Self::View(..) => 16, Self::Bytes(..) => 17, Self::Path(..) => 18, Self::File(..) => 19,
+            Self::Bound(..) => 20, Self::Re(..) => 21, Self::Match(..) => 22, Self::Stat(..) => 23,
+            Self::Cell(..) => 24, Self::Class(..) => 25, Self::Obj(..) => 26, Self::Big(..) => 27,
+        }
+    }
     pub fn text(&self) -> Option<Text<'_>> { match self { V::Short(n, b) => Some(Text { b: &b[..*n as usize], n: None }), V::Str(s) => Some(s.t()), _ => None } }
     pub fn bytes(&self) -> Option<&[u8]> { self.text().map(|t| t.b) }
 }
-impl Clone for V {
-    #[inline(always)]
-    fn clone(&self) -> V { unsafe { if self.tag() >= HEAP { let n = *(self as *const V as *const *mut u32).add(1); *n += 1; } ptr::read(self) } }
+
+pub struct Fun {
+    pub code: &'static Code, pub defaults: Vec<V>, pub free: Box<[V]>,
+    // Stable for the JIT regardless of Rust's Vec and slice layouts.
+    pub outer: *const V,
 }
-pub struct Fun { pub code: &'static Code, pub defaults: Vec<V>, pub free: Vec<V> }
+impl Fun {
+    pub fn new(code: &'static Code, defaults: Vec<V>, free: Box<[V]>) -> Self {
+        Self { code, defaults, outer: free.as_ptr(), free }
+    }
+}
 pub enum File { /** Text, where it's read next, and whether it's bytes (1) or else certainly text (2). */ In(Str, usize, u8), /** A big one, read bit by bit. */ Big(Box<crate::files::Big>), Out(usize, bool), Shut, Stdin, Stdout, Stderr }
 /// Objects keep their fields in the order of a list that all of a class share.
-pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: Vec<u32>, /** Whether it's a kind of exception. */ pub exc: bool }
-/// In one block: count, how many fields are set, their class, where they are, room for as many as others of the class had. If
-/// there come more, they move out.
-#[repr(transparent)]
-pub struct Obj(NonNull<Body>);
+pub struct Class { pub name: u32, pub own: Vec<(u32, V)>, pub base: Option<Rc<Class>>, pub fields: RefCell<Vec<u32>>, /** Whether it's a kind of exception. */ pub exc: bool }
+/// Known fields live beside the class pointer. Only fields discovered
+/// after this object was constructed need separate storage.
 #[repr(C)]
-pub struct Body { n: Cell<u32>, pub len: u32, pub class: Rc<Class>, pub p: *mut V, own: u32, pub cap: u32 }
+pub struct Body { pub class: Rc<Class>, pub extra: Cell<Option<Box<Extra>>> }
+#[repr(C)]
+pub struct Extra { pub len: u32, pub p: *const Cell<V>, slots: Vec<Cell<V>> }
+#[derive(Clone)]
+#[repr(transparent)]
+pub struct Obj(Block<Body, Cell<V>>);
 impl Obj {
-    fn lay(n: usize) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(32 + n * 16, 8) } }
-    pub fn new(class: Rc<Class>) -> Obj { unsafe { let n = class.fields.len(); let q = alloc::alloc::alloc(Obj::lay(n)); (q as *mut Body).write(Body { n: Cell::new(1), len: 0, class, p: q.add(32) as *mut V, own: n as u32, cap: n as u32 }); Obj(NonNull::new_unchecked(q as *mut Body)) } }
-    pub fn is(&self, o: &Obj) -> bool { self.0 == o.0 }
-    pub fn addr(&self) -> usize { self.0.as_ptr() as usize }
-    pub fn v(&self) -> &[V] { unsafe { core::slice::from_raw_parts(self.p, self.len as usize) } }
-    pub fn set(&self, i: usize, v: V) {
-        unsafe {
-            let b = &mut *self.0.as_ptr(); if i < b.len as usize { *b.p.add(i) = v; return; }
-            if i >= b.cap as usize { let to = (i + 1).max(4); let l = core::alloc::Layout::from_size_align_unchecked(to * 16, 8); let q = alloc::alloc::alloc(l) as *mut V; ptr::copy_nonoverlapping(b.p, q, b.len as usize); self.free(); b.p = q; b.cap = to as u32; }
-            while (b.len as usize) < i { b.p.add(b.len as usize).write(V::Undef); b.len += 1; } b.p.add(i).write(v); b.len = i as u32 + 1;
-        }
+    pub const START: usize = Block::<Body, Cell<V>>::START;
+    pub fn new(class: Rc<Class>) -> Self {
+        let len = class.fields.borrow().len();
+        Self(Block::with_tail(Body { class, extra: Cell::new(None) }, len, |_| Cell::new(V::Undef)))
     }
-    unsafe fn free(&self) { if self.p as usize != self.addr() + 32 { alloc::alloc::dealloc(self.p as *mut u8, core::alloc::Layout::from_size_align_unchecked(self.cap as usize * 16, 8)); } }
+    pub fn is(&self, other: &Self) -> bool { self.addr() == other.addr() }
+    pub fn addr(&self) -> usize { self.0.addr() }
+    pub fn at(&self, i: usize) -> Option<V> {
+        let slots = self.0.items();
+        if let Some(slot) = slots.get(i) { return copy(slot); }
+        let more = self.extra.take()?;
+        let value = more.slots.get(i - slots.len()).and_then(copy);
+        self.extra.set(Some(more));
+        value
+    }
+    pub fn set(&self, i: usize, v: V) {
+        let slots = self.0.items();
+        if let Some(slot) = slots.get(i) { slot.set(v); return; }
+        let mut more = self.extra.take().unwrap_or_else(|| Box::new(Extra { len: 0, p: ptr::null(), slots: vec![] }));
+        if i >= more.len as usize {
+            more.len = (i + 1).try_into().unwrap_or_else(|_| over("too many fields"));
+            more.slots.resize_with(i + 1 - slots.len(), || Cell::new(V::Undef));
+            // Generated loads use the original index, after both bounds checks.
+            more.p = more.slots.as_ptr().wrapping_sub(slots.len());
+        }
+        more.slots[i - slots.len()].set(v);
+        self.extra.set(Some(more));
+    }
 }
-impl core::ops::Deref for Obj { type Target = Body; #[inline(always)] fn deref(&self) -> &Body { unsafe { self.0.as_ref() } } }
-impl Clone for Obj { #[inline(always)] fn clone(&self) -> Obj { self.n.set(self.n.get() + 1); Obj(self.0) } }
-impl Drop for Obj { fn drop(&mut self) { self.n.set(self.n.get() - 1); if self.n.get() == 0 { unsafe { for i in 0..self.len as usize { drop(ptr::read(self.p.add(i))); } self.free(); let n = self.own as usize; ptr::drop_in_place(&mut (*self.0.as_ptr()).class); alloc::alloc::dealloc(self.0.as_ptr() as *mut u8, Obj::lay(n)); } } } }
+pub fn copy(slot: &Cell<V>) -> Option<V> {
+    let v = slot.replace(V::Undef);
+    if matches!(v, V::Undef) { return None; }
+    let r = v.clone();
+    slot.set(v);
+    Some(r)
+}
+impl core::ops::Deref for Obj { type Target = Body; fn deref(&self) -> &Body { self.0.value() } }
 impl Class { pub fn find(&self, n: u32) -> Option<&V> { self.own.iter().find(|x| x.0 == n).map(|x| &x.1).or_else(|| self.base.as_ref().and_then(|b| b.find(n))) } }
 
-// ---- lists ----
-pub const ANY: u8 = 0; pub const INT: u8 = 1; pub const FLOAT: u8 = 2; pub const BOOL: u8 = 3; const EMPTY: u8 = 4;
-/// All ints, all floats or all bools are kept as such, without tags. The JIT knows these places.
-#[repr(C)]
-pub struct List { pub kind: u8, pub len: u32, pub cap: u32, pub p: *mut u8 }
-fn wide(kind: u8) -> usize { match kind { ANY => 16, BOOL => 1, _ => 8 } }
-fn fit(v: &V) -> u8 { match v { V::Int(_) => INT, V::Float(_) => FLOAT, V::Bool(_) => BOOL, _ => ANY } }
-impl List {
-    pub fn new() -> List { List { kind: EMPTY, len: 0, cap: 0, p: ptr::null_mut() } }
-    pub fn len(&self) -> usize { self.len as usize }
-    fn lay(n: usize, k: u8) -> core::alloc::Layout { unsafe { core::alloc::Layout::from_size_align_unchecked(n * wide(k), 8) } }
-    pub fn reserve(&mut self, to: usize) {
-        if to <= self.cap as usize || self.kind == EMPTY { return; }
-        if to > u32::MAX as usize { over("a huge list") }
-        self.p = unsafe { if self.cap == 0 { alloc::alloc::alloc(List::lay(to, self.kind)) } else { alloc::alloc::realloc(self.p, List::lay(self.cap as usize, self.kind), to * wide(self.kind)) } }; self.cap = to as u32;
-    }
-    #[cold]
-    pub fn grow(&mut self) { let n = self.len as usize; let least = 64 / wide(self.kind); self.reserve(if n == 0 { least.min(8) / 2 } else { n + (n / 4).max(n.min(least)) }); }
-    #[inline(always)]
-    pub fn at(&self, i: usize) -> V { unsafe { match self.kind { ANY => (*(self.p as *const V).add(i)).clone(), INT => V::Int(*(self.p as *const i64).add(i)), FLOAT => V::Float(*(self.p as *const f64).add(i)), _ => V::Bool(*self.p.add(i) != 0) } } }
-    fn any(&mut self) { let n = self.len(); let mut o = List { kind: ANY, len: 0, cap: 0, p: ptr::null_mut() }; o.reserve(n.max(4)); for i in 0..n { unsafe { (o.p as *mut V).add(i).write(self.at(i)); } } o.len = n as u32; *self = o; }
-    fn takes(&mut self, v: &V) { let k = fit(v); if self.kind != k && self.kind != ANY { if self.kind == EMPTY || self.len == 0 { let n = core::mem::replace(self, List::new()); drop(n); self.kind = k; } else { self.any(); } } }
-    #[inline(always)]
-    unsafe fn write(&mut self, i: usize, v: V) { match v { V::Int(x) if self.kind == INT => *(self.p as *mut i64).add(i) = x, V::Float(x) if self.kind == FLOAT => *(self.p as *mut f64).add(i) = x, V::Bool(x) if self.kind == BOOL => *self.p.add(i) = x as u8, v => (self.p as *mut V).add(i).write(v) } }
-    pub fn set(&mut self, i: usize, v: V) { self.takes(&v); unsafe { if self.kind == ANY { drop((self.p as *mut V).add(i).read()); } self.write(i, v); } }
-    pub fn push(&mut self, v: V) { self.takes(&v); if self.len == self.cap { self.grow(); } unsafe { self.write(self.len as usize, v); } self.len += 1; }
-    pub fn pop(&mut self, i: usize) -> V { let v = self.at(i); unsafe { let w = wide(self.kind); if self.kind == ANY { drop((self.p as *mut V).add(i).read()); } let p = self.p.add(i * w); ptr::copy(p.add(w), p, (self.len as usize - i - 1) * w); } self.len -= 1; v }
-    pub fn insert(&mut self, i: usize, v: V) { self.takes(&v); if self.len == self.cap { self.grow(); } unsafe { let w = wide(self.kind); let p = self.p.add(i * w); ptr::copy(p, p.add(w), (self.len as usize - i) * w); self.write(i, v); } self.len += 1; }
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = V> + ExactSizeIterator + '_ { (0..self.len()).map(|i| self.at(i)) }
-    pub fn clear(&mut self) { *self = List::new(); }
-    /// From a to b.
-    pub fn part(&self, a: usize, b: usize) -> List { let mut o = List::new(); if b <= a { return o; } o.kind = self.kind; o.reserve(b - a); unsafe { if self.kind == ANY { for i in a..b { (o.p as *mut V).add(i - a).write(self.at(i)); } } else { let w = wide(self.kind); ptr::copy_nonoverlapping(self.p.add(a * w), o.p, (b - a) * w); } } o.len = (b - a) as u32; o }
-    pub fn add(&mut self, o: &List) { if self.len == 0 { let p = o.part(0, o.len()); *self = p; return; } self.reserve_for(o.len()); if self.kind == o.kind && self.kind != ANY { unsafe { let w = wide(self.kind); ptr::copy_nonoverlapping(o.p, self.p.add(self.len as usize * w), o.len() * w); } self.len += o.len; } else { for i in 0..o.len() { let v = o.at(i); self.push(v); } } }
-    fn reserve_for(&mut self, n: usize) { let to = self.len() + n; if to > self.cap as usize { let g = to.max(self.len() + self.len() / 4); self.reserve(g); } }
-    /// n times v, in a list that has room for it and one already.
-    pub fn fill(&mut self, v: V, n: usize) { unsafe { match v { V::Int(x) => core::slice::from_raw_parts_mut(self.p as *mut i64, n).fill(x), V::Float(x) => core::slice::from_raw_parts_mut(self.p as *mut f64, n).fill(x), V::Bool(x) => core::slice::from_raw_parts_mut(self.p, n).fill(x as u8), v => for i in 1..n { (self.p as *mut V).add(i).write(v.clone()); } } } self.len = n as u32; }
-    pub fn truncate(&mut self, n: usize) { while self.len() > n { let i = self.len() - 1; self.pop(i); } }
-    pub fn ints(&mut self) -> Option<&mut [i64]> { if self.kind == INT { Some(unsafe { core::slice::from_raw_parts_mut(self.p as *mut i64, self.len()) }) } else { None } }
-    pub fn floats(&self) -> Option<&[f64]> { if self.kind == FLOAT { Some(unsafe { core::slice::from_raw_parts(self.p as *const f64, self.len()) }) } else { None } }
-    pub fn bools(&self) -> Option<&[u8]> { if self.kind == BOOL { Some(unsafe { core::slice::from_raw_parts(self.p, self.len()) }) } else { None } }
-    pub fn values(&self) -> Option<&[V]> { if self.kind == ANY { Some(unsafe { core::slice::from_raw_parts(self.p as *const V, self.len()) }) } else { None } }
-    pub fn all(&self) -> Vec<V> { self.iter().collect() }
-    /// Gives back what it doesn't need.
-    pub fn fit(&mut self) { if self.cap > self.len && self.len > 0 { let n = self.len as usize; self.p = unsafe { alloc::alloc::realloc(self.p, List::lay(self.cap as usize, self.kind), n * wide(self.kind)) }; self.cap = n as u32; } }
-}
-impl Drop for List { fn drop(&mut self) { unsafe { if self.kind == ANY { for i in 0..self.len as usize { drop((self.p as *mut V).add(i).read()); } } if self.cap > 0 { alloc::alloc::dealloc(self.p, List::lay(self.cap as usize, self.kind)); } } } }
-impl From<Vec<V>> for List { fn from(v: Vec<V>) -> List { let mut l = List::new(); if let Some(x) = v.first() { l.kind = fit(x); l.reserve(v.len()); } for x in v { l.push(x); } l } }
+mod list;
+pub use list::{List, ANY, INT, FLOAT, BOOL};
 
 // ---- dicts ----
 /// In the order things were put in: keys, each with its value unless it's a set. The table holds places plus 1, and above
@@ -220,9 +235,14 @@ impl Dict {
 }
 fn plain_key(k: &V) -> bool { matches!(k, V::Short(..) | V::Int(_) | V::Str(_)) }
 #[inline(always)]
-fn words(v: &V) -> [u64; 2] { unsafe { *(v as *const V as *const [u64; 2]) } }
+pub fn words(v: &V) -> [u64; 2] {
+    let V::Short(n, bytes) = v else { over("expected short text") };
+    let a = u64::from_le_bytes(*bytes.first_chunk().unwrap());
+    let b = u64::from_le_bytes(*bytes.last_chunk().unwrap());
+    [(a << 16) | (*n as u64) << 8 | 5, b]
+}
 #[inline(always)]
-fn is_key(a: &V, b: &V) -> bool { match (a, b) { (V::Short(..), V::Short(..)) => words(a) == words(b), (V::Int(a), V::Int(b)) => a == b, (V::Str(a), V::Str(b)) => a.b() == b.b(), (V::Undef, _) | (V::Short(..), _) | (_, V::Short(..)) => false, _ => same(a, b) } }
+fn is_key(a: &V, b: &V) -> bool { match (a, b) { (V::Short(i, a), V::Short(j, b)) => i == j && a == b, (V::Int(a), V::Int(b)) => a == b, (V::Str(a), V::Str(b)) => a.b() == b.b(), (V::Undef, _) | (V::Short(..), _) | (_, V::Short(..)) => false, _ => same(a, b) } }
 #[inline(always)]
 fn mix(h: u64, x: u64) -> u64 { let m = (h ^ x) as u128 * 0x9E37_79B9_7F4A_7C15_F39C_u128; (m >> 64) as u64 ^ m as u64 }
 fn long(b: &[u8]) -> u64 { let mut h = b.len() as u64; let mut c = b.chunks_exact(8); for x in &mut c { h = mix(h, u64::from_le_bytes(x.try_into().unwrap())); } let mut l = [0; 8]; l[..c.remainder().len()].copy_from_slice(c.remainder()); mix(mix(h, u64::from_le_bytes(l)), 77) }
@@ -233,15 +253,15 @@ pub fn hash(v: &V, w: u8, all: &V) -> u64 {
         V::None => 5, V::Bool(b) => mix(1, *b as u64),
         V::Float(f) => if f.abs() < 9e18 && *f as i64 as f64 == *f { mix(1, *f as i64 as u64) } else if f.abs() >= 9e18 && f.is_finite() { let i = Big::from_f(*f).v(); hash(&i, w, all) } else { mix(2, f.to_bits()) }, V::Big(b) => b.hash(), V::Class(k) => k.addr() as u64 >> 4,
         V::Path(s) => mix(3, long(s.b())), V::Bytes(s) => mix(4, long(s.b())), V::Tuple(t) => t.iter().fold(9, |h, v| mix(h, hash(v, w, all))),
-        V::Fn(a, b) => mix(*a as u64 + 10, *b as u64), V::Obj(o) => o.0.as_ptr() as u64 >> 4, V::Fun(f) => f.0.as_ptr() as u64 >> 4, V::List(_) | V::Dict(_) | V::Set(_) => fail!(TypeError, "cannot use '{}' as a {} (unhashable type: '{}')", kind(all), if w == 1 { "set element" } else { "dict key" }, kind(v)), _ => over("such a key"),
+        V::Fn(a, b) => mix(*a as u64 + 10, *b as u64), V::Obj(o) => o.addr() as u64 >> 4, V::Fun(f) => f.addr() as u64 >> 4, V::List(_) | V::Dict(_) | V::Set(_) => fail!(TypeError, "cannot use '{}' as a {} (unhashable type: '{}')", kind(all), if w == 1 { "set element" } else { "dict key" }, kind(v)), _ => over("such a key"),
     }
 }
 pub fn same(a: &V, b: &V) -> bool {
     match (a, b) {
-        (V::Short(..), V::Short(..)) => words(a) == words(b), (V::Str(a), V::Str(b)) => a.0 == b.0 || a.b() == b.b(), (V::Path(a), V::Path(b)) => a.b() == b.b(), (V::Bytes(a), V::Bytes(b)) => a.b() == b.b(),
+        (V::Short(i, a), V::Short(j, b)) => i == j && a == b, (V::Str(a), V::Str(b)) => a.0.is(&b.0) || a.b() == b.b(), (V::Path(a), V::Path(b)) => a.b() == b.b(), (V::Bytes(a), V::Bytes(b)) => a.b() == b.b(),
         (V::None, V::None) => true, (V::List(a), V::List(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(&a, &b)), (V::Tuple(a), V::Tuple(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(a, b)),
-        (V::Dict(a), V::Dict(b)) => a.n == b.n && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))),
-        (V::Set(a), V::Set(b)) => a.n == b.n && a.iter().all(|(k, _)| b.has(k)),
+        (V::Dict(a), V::Dict(b)) => { let (a, b) = (a.r(), b.r()); a.n == b.n && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))) },
+        (V::Set(a), V::Set(b)) => { let (a, b) = (a.r(), b.r()); a.n == b.n && a.iter().all(|(k, _)| b.has(k)) },
         (V::Fn(a, x), V::Fn(b, y)) => a == b && x == y, (V::Range(x), V::Range(y)) => { let n = crate::vm::len(a); n == crate::vm::len(b) && (n == 0 || x.0 == y.0 && (n == 1 || x.2 == y.2)) } (V::View(_), V::View(_) | V::Set(_)) | (V::Set(_), V::View(_)) => over("comparing such things"),
         (V::Fun(a), V::Fun(b)) => a.is(b), (V::Class(a), V::Class(b)) => a.is(b), (V::Obj(a), V::Obj(b)) => a.is(b),
         (V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_), V::Match(_) | V::File(_) | V::Iter(_) | V::Re(_) | V::Bound(_)) => over("comparing such things"),
@@ -276,17 +296,24 @@ pub fn cmp(a: &V, b: &V, op: &str) -> Option<core::cmp::Ordering> {
 /// Up to 14 bytes, then 0.
 #[inline(always)]
 fn few(b: &[u8]) -> [u8; 14] {
-    unsafe {
-        let (p, n) = (b.as_ptr(), b.len()); let get = |i: usize, k: usize| -> u128 { match k { 8 => ptr::read_unaligned(p.add(i) as *const u64) as u128, 4 => ptr::read_unaligned(p.add(i) as *const u32) as u128, _ => ptr::read_unaligned(p.add(i) as *const u16) as u128 } };
-        // Two reads that may overlap cover any length.
-        let x = match n { 0 => 0, 1 => *p as u128, 2..4 => get(0, 2) | get(n - 2, 2) << (n - 2) * 8, 4..8 => get(0, 4) | get(n - 4, 4) << (n - 4) * 8, _ => get(0, 8) | get(n - 8, 8) << (n - 8) * 8 };
-        let x = x.to_le_bytes(); ptr::read(x.as_ptr() as *const [u8; 14])
+    let n = b.len();
+    macro_rules! pair {
+        ($t:ty, $width:expr) => {{
+            let a = <$t>::from_le_bytes(*b.first_chunk().unwrap()) as u128;
+            let z = <$t>::from_le_bytes(*b.last_chunk().unwrap()) as u128;
+            a | z << (n - $width) * 8
+        }}
     }
+    let value = match n {
+        0 => 0, 1 => b[0] as u128, 2..4 => pair!(u16, 2), 4..8 => pair!(u32, 4), _ => pair!(u64, 8),
+    };
+    *value.to_le_bytes().first_chunk().unwrap()
 }
+#[inline(always)]
 pub fn s(b: impl AsRef<[u8]>) -> V { let b = b.as_ref(); if b.len() <= 14 { V::Short(b.len() as u8, few(b)) } else { V::Str(Str::new(b)) } }
-pub fn list(v: Vec<V>) -> V { V::List(Rc::new(v.into())) }
-pub fn tuple(mut v: Vec<V>) -> V { unsafe { let t = Tup::from(v.as_ptr(), v.len()); v.set_len(0); V::Tuple(t) } }
-pub fn iter(v: Vec<V>) -> V { V::Iter(Rc::new(It::Own(v.into_iter()))) }
+pub fn list(v: Vec<V>) -> V { V::List(Shared::new(v.into())) }
+pub fn tuple(mut v: Vec<V>) -> V { V::Tuple(Tup::take(&mut v)) }
+pub fn iter(v: Vec<V>) -> V { V::Iter(Shared::new(It::Own(v.into_iter()))) }
 pub fn raw(b: &[u8]) -> V { V::Bytes(Str::new(b)) }
 
 macro_rules! names { ($($n:ident)*) => {

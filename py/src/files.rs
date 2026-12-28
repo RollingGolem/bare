@@ -59,20 +59,20 @@ fn reader(p: &[u8], bin: bool, nl: bool, how: u8) -> File {
     if bin { File::In(t, 0, 1) } else { whole(t, nl, how) }
 }
 /// All that's left of a big one.
-fn rest(l: &Rc<File>) {
-    let File::Big(f) = l.m() else { return };
-    let size = sys::do_fstat(f.fd.0).map_or(0, |s| s.size as usize); let (t, bin, how) = (if f.b.is_empty() { Str::read(f.fd.0, size) } else { Str::read(f.fd.0, size).map(|t| Str::cat(&f.b[f.at..], t.b())) }.unwrap_or_else(|| over("a file that can't be read")), f.bin, f.how); *l.m() = if bin { File::In(t, 0, 1) } else { whole(t, false, how) };
+fn rest(l: &Shared<File>) {
+    let mut file = l.m(); let File::Big(f) = &mut *file else { return };
+    let size = sys::do_fstat(f.fd.0).map_or(0, |s| s.size as usize); let (t, bin, how) = (if f.b.is_empty() { Str::read(f.fd.0, size) } else { Str::read(f.fd.0, size).map(|t| Str::cat(&f.b[f.at..], t.b())) }.unwrap_or_else(|| over("a file that can't be read")), f.bin, f.how); *file = if bin { File::In(t, 0, 1) } else { whole(t, false, how) };
 }
 pub fn plain(v: Option<&V>) { match v { None | Some(V::None) => {} Some(e) if e.bytes().is_some_and(|e| matches!(&e.to_ascii_lowercase()[..], b"utf-8" | b"utf8")) => {} _ => over("another encoding") } }
 pub fn name(v: &V) -> Vec<u8> { match v { V::Path(s) => s.b().to_vec(), _ => v.bytes().unwrap_or_else(|| if let V::Int(_) | V::Bytes(_) | V::Bool(_) = v { over("such a file") } else { fail!(TypeError, "expected str, bytes or os.PathLike object, not {}", what(v)) }).to_vec() } }
 fn key(p: &[u8]) -> Vec<u8> {
     path::resolve(p, path::Require::Parents, path::Links::Physical).unwrap_or_else(|_| over("an unresolved path"))
 }
-fn waiting(p: &[u8]) -> Option<&'static out::Pending> {
-    let files = &g().out.files;
-    if files.is_empty() { return None; }
+fn waiting(p: &[u8]) -> Option<core::cell::Ref<'static, out::Pending>> {
+    let out = g().out.borrow();
+    if out.files.is_empty() { return None; }
     let k = key(p);
-    files.iter().find(|f| f.path == k)
+    core::cell::Ref::filter_map(out, |o| o.files.iter().find(|f| f.path == k)).ok()
 }
 fn create(p: &[u8], append: bool) -> usize {
     if p.contains(&0) || p.ends_with(b"/") || waiting(p).is_some() { over("a special or repeated destination") }
@@ -93,42 +93,42 @@ pub fn open(a: &[V], kw: &[(u32, V)]) -> V {
     let m = match arg(a, kw, 1, N::mode) { None => b"r".to_vec(), Some(m) => m.bytes().unwrap_or_else(|| over("such a mode")).to_vec() };
     let bin = m.contains(&b'b');
     let nl = match arg(a, kw, 9, N::newline) { None | Some(V::None) => false, _ => true }; let how = soft(arg(a, kw, 9, N::errors));
-    V::File(Rc::new(match &m.iter().copied().filter(|c| !b"bt".contains(c)).collect::<Vec<u8>>()[..] {
+    V::File(Shared::new(match &m.iter().copied().filter(|c| !b"bt".contains(c)).collect::<Vec<u8>>()[..] {
         b"r" => reader(&p, bin, nl, how),
         b"w" => { if nl && arg(a, kw, 9, N::newline).and_then(|v| v.bytes()).is_some_and(|b| b.contains(&b'\r')) { over("line ends") } File::Out(create(&p, false), bin) }
         b"a" => File::Out(create(&p, true), bin),
         _ => over("such a mode"),
     }))
 }
-fn stdin(l: &Rc<File>) {
-    if !matches!(**l, File::Stdin) { return; }
-    let t = if g().out.input.is_some() {
+fn stdin(l: &Shared<File>) {
+    if !matches!(*l.r(), File::Stdin) { return; }
+    let t = if g().out.borrow().input.is_some() {
         // The script itself came from stdin.
         Str::new(b"")
     } else {
         let input = crate::input();
-        g().out.input = Some(input);
+        g().out.borrow_mut().input = Some(input);
         Str::new(&input.data)
     };
     *l.m() = whole(t, false, 0);
 }
 /// Certain that it's text, or bytes.
-fn checked(t: &Str, bin: &mut u8, all: bool) -> bool { if *bin == 0 { if !all { over("text in another encoding") } g().in_library = true; err::no_text(t.b()) } *bin == 1 }
+fn checked(t: &Str, bin: &mut u8, all: bool) -> bool { if *bin == 0 { if !all { over("text in another encoding") } g().in_library.set(true); err::no_text(t.b()) } *bin == 1 }
 fn give(b: &[u8], bin: bool) -> V { if bin { raw(b) } else { s(b) } }
-pub fn line(l: &Rc<File>) -> V {
-    stdin(l); if let File::Big(f) = l.m() { return f.line(); }
-    let File::In(t, at, bin) = l.m() else { unread(l) }; let bin = checked(t, bin, false);
+pub fn line(l: &Shared<File>) -> V {
+    stdin(l); if let File::Big(f) = &mut *l.m() { return f.line(); }
+    let mut file = l.m(); let File::In(t, at, bin) = &mut *file else { unread(&file) }; let bin = checked(t, bin, false);
     let r = &t.b()[*at..]; let n = bare::rt::memchr(r, b'\n').map_or(r.len(), |k| k + 1); *at += n; give(&r[..n], bin)
 }
 fn unread(l: &File) -> ! { if let File::Shut = l { fail!(ValueError, "I/O operation on closed file.") } over("reading such a file") }
-pub fn method(l: &Rc<File>, n: N, a: &[V]) -> V {
+pub fn method(l: &Shared<File>, n: N, a: &[V]) -> V {
     let out = |v: &V| -> usize {
-        let Some(t) = v.text() else { let (V::Bytes(b), File::Out(o, true)) = (v, l.m()) else { if let (File::Out(_, false), V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_) | V::Tuple(_) | V::Bool(_)) = (l.m(), v) { fail!(TypeError, "write() argument must be str, not {}", what(v)) } over("writing such a thing") }; out::write(*o, b.b()); return b.b().len(); };
-        match l.m() { File::Out(o, false) => out::write(*o, t.b), File::Stdout => out::pieces(&[t.b]), File::Stderr => over("live stderr"), File::Shut => fail!(ValueError, "I/O operation on closed file."), _ => over("writing to such a file") } t.len()
+        let Some(t) = v.text() else { let (V::Bytes(b), File::Out(o, true)) = (v, &*l.r()) else { if let (File::Out(_, false), V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_) | V::Tuple(_) | V::Bool(_)) = (&*l.r(), v) { fail!(TypeError, "write() argument must be str, not {}", what(v)) } over("writing such a thing") }; out::write(*o, b.b()); return b.b().len(); };
+        match &*l.r() { File::Out(o, false) => out::write(*o, t.b), File::Stdout => out::pieces(&[t.b]), File::Stderr => over("live stderr"), File::Shut => fail!(ValueError, "I/O operation on closed file."), _ => over("writing to such a file") } t.len()
     };
     match n {
         N::read => {
-            stdin(l); rest(l); let File::In(t, at, bin) = l.m() else { unread(l) }; let bin = &checked(t, bin, true);
+            stdin(l); rest(l); let mut file = l.m(); let File::In(t, at, bin) = &mut *file else { unread(&file) }; let bin = &checked(t, bin, true);
             match a.first() { None | Some(V::None | V::Int(-1)) => { let r = if *at == 0 && *bin { V::Bytes(t.clone()) } else if *at == 0 && t.b().len() > 14 { V::Str(t.clone()) } else { give(&t.b()[*at..], *bin) }; *at = t.b().len(); r } Some(V::Int(n)) if *n >= 0 => { let e = if *bin { (*at + *n as usize).min(t.b().len()) } else { *at + Text::from(&t.b()[*at..]).byte(*n as usize) }; let r = give(&t.b()[*at..e], *bin); *at = e; r } _ => over("such an argument") }
         }
         N::readline if a.is_empty() => line(l),
@@ -137,8 +137,8 @@ pub fn method(l: &Rc<File>, n: N, a: &[V]) -> V {
         N::writelines if a.len() == 1 => { each(&a[0], &mut |x| { out(&x); true }); V::None }
         N::flush => over("an explicit flush"),
         N::close => {
-            if g().stdin.as_ref().is_some_and(|v| matches!(v, V::File(f) if f.is(l))) ||
-                matches!(**l, File::Stdout | File::Stderr) { over("closing a standard stream") }
+            if g().stdin.get().is_some_and(|v| matches!(v, V::File(f) if f.is(l))) ||
+                matches!(*l.r(), File::Stdout | File::Stderr) { over("closing a standard stream") }
             *l.m() = File::Shut;
             V::None
         }
@@ -167,12 +167,12 @@ fn home(p: &[u8]) -> Vec<u8> { if p.first() != Some(&b'~') { return p.to_vec(); 
 fn kind(p: &[u8]) -> u32 { if waiting(p).is_some() { return 0o100000; } sys::do_stat(p, true).map_or(0, |s| s.mode & 0o170000) }
 fn stat(p: &[u8]) -> sys::Stat {
     if waiting(p).is_some() { over("metadata of a pending file") }
-    sys::do_stat(p, true).unwrap_or_else(|| { g().in_library = true; err::os(sys::errno(), p) })
+    sys::do_stat(p, true).unwrap_or_else(|| { g().in_library.set(true); err::os(sys::errno(), p) })
 }
 fn names(p: &[u8], library: bool) -> Vec<Vec<u8>> {
-    if !g().out.files.is_empty() { over("listing pending files") }
+    if !g().out.borrow().files.is_empty() { over("listing pending files") }
     let l = fs::entries(p, true).unwrap_or_else(|e| {
-        g().in_library = library;
+        g().in_library.set(library);
         err::os(e, p)
     });
     sys::entries(&l).map(|e| e.2[..e.2.len() - 1].to_vec()).filter(|n| n != b"." && n != b"..").collect()
@@ -195,7 +195,7 @@ pub fn glob(pat: &[u8], hidden: bool) -> Vec<Vec<u8>> {
     }
     v
 }
-fn text(p: &Str, bin: bool, nl: bool, how: u8) -> V { g().in_library = true; let l = Rc::new(reader(p.b(), bin, nl, how)); let r = method(&l, N::read, &[]); g().in_library = false; r }
+fn text(p: &Str, bin: bool, nl: bool, how: u8) -> V { g().in_library.set(true); let l = Shared::new(reader(p.b(), bin, nl, how)); let r = method(&l, N::read, &[]); g().in_library.set(false); r }
 fn put(p: &[u8], b: &[u8]) { out::write(create(p, false), b); }
 pub fn path(p: &Str, n: N, a: &[V], kw: &[(u32, V)]) -> V {
     let b = p.b();
@@ -205,7 +205,7 @@ pub fn path(p: &Str, n: N, a: &[V], kw: &[(u32, V)]) -> V {
         N::read_bytes => text(p, true, false, 0),
         N::write_text => { only(a, 2, kw, &[N::encoding, N::errors, N::newline]); plain(arg(a, kw, 1, N::encoding)); if arg(a, kw, 9, N::newline).is_some_and(|v| v.bytes().is_none_or(|b| b.contains(&b'\r'))) { over("line ends") } let Some(t) = a.first().and_then(|v| v.text()) else { if let Some(V::None | V::Int(_) | V::List(_) | V::Dict(_)) = a.first() { err::inside(N::TypeError, vec![s(format!("data must be str, not {}", what(&a[0])))]) } over("writing such a thing") }; put(b, t.b); V::Int(t.len() as i64) }
         N::write_bytes => { let Some(V::Bytes(t)) = a.first() else { over("writing such a thing") }; put(b, t.b()); V::Int(t.b().len() as i64) }
-        N::open => { let mut v = vec![V::Path(p.clone())]; v.extend_from_slice(a); g().in_library = true; let r = open(&v, kw); g().in_library = false; r }
+        N::open => { let mut v = vec![V::Path(p.clone())]; v.extend_from_slice(a); g().in_library.set(true); let r = open(&v, kw); g().in_library.set(false); r }
         _ if !kw.is_empty() => over("an argument"),
         N::exists => V::Bool(kind(b) != 0), N::is_file => V::Bool(kind(b) == 0o100000), N::is_dir => V::Bool(kind(b) == 0o040000),
         N::stat => { let t = stat(b); V::Stat(Rc::new((t.size, t.mtime as f64 + t.mtimensec as f64 * 1e-9))) }

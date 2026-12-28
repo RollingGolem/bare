@@ -10,8 +10,8 @@ impl In<'_> {
     fn wrong(&self, m: &str, at: usize) -> ! {
         let b = &self.s[..at.min(self.s.len())]; let line = b.iter().filter(|c| **c == b'\n').count() + 1; let col = chars(&b[b.iter().rposition(|c| *c == b'\n').map_or(0, |k| k + 1)..]) + 1; let pos = chars(b); let doc = s(self.s);
         let Some(V::Class(k)) = err::class(N::JSONDecodeError) else { over("wrong JSON") }; let V::Obj(o) = err::make(&k, vec![s(format!("{m}: line {line} column {col} (char {pos})"))]) else { over("wrong JSON") };
-        let i = k.fields.iter().position(|f| *f == N::msg as u32).unwrap(); for (j, v) in [s(m), doc, V::Int(pos as i64), V::Int(line as i64), V::Int(col as i64)].into_iter().enumerate() { o.set(i + j, v); }
-        g().in_library = true; err::throw(V::Obj(o), false)
+        let i = k.fields.borrow().iter().position(|f| *f == N::msg as u32).unwrap(); for (j, v) in [s(m), doc, V::Int(pos as i64), V::Int(line as i64), V::Int(col as i64)].into_iter().enumerate() { o.set(i + j, v); }
+        g().in_library.set(true); err::throw(V::Obj(o), false)
     }
     fn peek(&self) -> u8 { self.s.get(self.i).copied().unwrap_or(0) }
     fn value(&mut self) -> V {
@@ -21,12 +21,12 @@ impl In<'_> {
                 self.i += 1; let mut d = Dict::new(); self.space(); if self.peek() == b'}' { self.i += 1; } else { loop {
                     if self.peek() != b'"' { self.wrong("Expecting property name enclosed in double quotes", self.i) } let k = self.text(); self.space(); if self.peek() != b':' { self.wrong("Expecting ':' delimiter", self.i) } self.i += 1; let v = self.value(); d.put(k, v); self.space();
                     match self.peek() { b',' => { let c = self.i; self.i += 1; self.space(); if self.peek() == b'}' { self.wrong("Illegal trailing comma before end of object", c) } } b'}' => { self.i += 1; break; } _ => self.wrong("Expecting ',' delimiter", self.i) }
-                } } d.fit(); V::Dict(Rc::new(d))
+                } } d.fit(); V::Dict(Shared::new(d))
             }
             b'[' => {
                 self.i += 1; let mut v = List::new(); self.space(); if self.peek() == b']' { self.i += 1; } else { loop {
                     v.push(self.value()); self.space(); match self.peek() { b',' => { let c = self.i; self.i += 1; self.space(); if self.peek() == b']' { self.wrong("Illegal trailing comma before end of array", c) } } b']' => { self.i += 1; break; } _ => self.wrong("Expecting ',' delimiter", self.i) }
-                } } v.fit(); V::List(Rc::new(v))
+                } } v.fit(); V::List(Shared::new(v))
             }
             b'"' => self.text(),
             b't' if self.s[self.i..].starts_with(b"true") => { self.i += 4; V::Bool(true) } b'f' if self.s[self.i..].starts_with(b"false") => { self.i += 5; V::Bool(false) } b'n' if self.s[self.i..].starts_with(b"null") => { self.i += 4; V::None }
@@ -79,6 +79,7 @@ fn write(v: &V, w: &Out, deep: usize, o: &mut Vec<u8>) {
         V::Float(f) => o.extend(if f.is_nan() { "NaN".to_string() } else if f.is_infinite() { if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string() } else { float(*f) }.bytes()),
         V::List(_) | V::Tuple(_) => { let l = crate::iter::all(v); if l.is_empty() { return o.extend(b"[]"); } o.push(b'['); for (i, x) in l.iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); write(x, w, deep + 1, o); } line(deep, o); o.push(b']'); }
         V::Dict(d) => {
+            let d = d.r();
             if d.n == 0 { return o.extend(b"{}"); }
             let mut e: Vec<(&V, &V)> = d.iter().collect(); if w.sort { e.sort_by(|a, b| cmp(a.0, b.0, "<").unwrap()); }
             o.push(b'{');
@@ -95,7 +96,7 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
     match n {
         N::load | N::loads => {
             only(&a, 1, &kw, &[]); let t = match (n, a.first()) { (N::load, Some(f @ V::File(_))) => run_read(f), (N::loads, Some(v)) => v.clone(), _ => over("such an argument") };
-            let b = match &t { V::Bytes(b) if core::str::from_utf8(b.b()).is_ok() => b.b(), _ => t.bytes().unwrap_or_else(|| if n == N::load { over("such an argument") } else { g().in_library = true; fail!(TypeError, "the JSON object must be str, bytes or bytearray, not {}", kind(&t)) }) };
+            let b = match &t { V::Bytes(b) if core::str::from_utf8(b.b()).is_ok() => b.b(), _ => t.bytes().unwrap_or_else(|| if n == N::load { over("such an argument") } else { g().in_library.set(true); fail!(TypeError, "the JSON object must be str, bytes or bytearray, not {}", kind(&t)) }) };
             if b.starts_with(b"\xEF\xBB\xBF") { over("a byte order mark") } let mut p = In { s: b, i: 0, deep: 0 }; let v = p.value(); p.space(); if p.i != b.len() { p.wrong("Extra data", p.i) } v
         }
         _ => {

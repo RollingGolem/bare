@@ -70,7 +70,6 @@ impl Big {
     pub fn read(t: &[u8], base: u64) -> Big { let mut d: Vec<u64> = vec![]; let (n, m) = match base { 16 => (15, 1 << 60), 8 => (20, 1 << 60), 2 => (60, 1 << 60), _ => (18, 1_000_000_000_000_000_000) }; let first = t.len() % n; let mut one = |p: &[u8], m: u64| { let x = p.iter().fold(0u64, |a, c| a * base + (*c as char).to_digit(16).unwrap() as u64); let mut c = x; for y in &mut d { let t = *y as u128 * m as u128 + c as u128; *y = t as u64; c = (t >> 64) as u64; } if c > 0 { d.push(c); } }; if first > 0 { one(&t[..first], m); } for p in t[first..].chunks(n) { one(p, m); } Big::new(false, d) }
     pub fn hash(&self) -> u64 { self.d.iter().fold(self.neg as u64 + 40, |h, x| (h ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)) }
     pub fn abs(&self) -> Big { Big { neg: false, d: self.d.clone() } }
-    pub fn length(&self) -> usize { bits(&self.d) }
 }
 /// a / b, rounded to the nearest fraction there is, or None if it's too big.
 fn ratio(a: &[u64], b: &[u64], neg: bool) -> Option<f64> {

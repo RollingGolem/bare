@@ -83,12 +83,10 @@ pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> usize {
     c.ops[pc].t.set(0);
     pc + 1
 }
-/// The processor's registers when code stops: 16 whole, 16 fractions.
-static mut SAVE: [u64; 32] = [0; 32];
 extern "C" fn stop(u: &Unit, id: usize, r: *mut V, spilled: *const u64) -> Two {
     unsafe {
         let e = &u.exits[id];
-        for (s, l, tag) in &e.back { let v = match l { Loc::G(n) => SAVE[*n as usize], Loc::X(n) => SAVE[16 + *n as usize], Loc::S(k) => *spilled.add(*k as usize), Loc::F => continue }; ptr::write(r.add(*s as usize), match *tag { INT => V::Int(v as i64), FLOAT => V::Float(f64::from_bits(v)), _ => V::Bool(v & 1 != 0) }); }
+        for (s, l, tag) in &e.back { let v = match l { Loc::G(n) => g().saved[*n as usize].get(), Loc::X(n) => g().saved[16 + *n as usize].get(), Loc::S(k) => *spilled.add(*k as usize), Loc::F => continue }; ptr::write(r.add(*s as usize), match *tag { INT => V::Int(v as i64), FLOAT => V::Float(f64::from_bits(v)), _ => V::Bool(v & 1 != 0) }); }
         for s in &e.owe { core::mem::forget((*r.add(*s as usize)).clone()); }
         let pc = e.pc; let p = u.place;
         if e.bail {
@@ -97,25 +95,26 @@ extern "C" fn stop(u: &Unit, id: usize, r: *mut V, spilled: *const u64) -> Two {
         }
         if !p.func { return Two(MaybeUninit::new(pc as u64), MaybeUninit::new(0)); }
         if pc == 0 { p.observe(core::slice::from_raw_parts(r, u.c.params.len())); }
-        let v = vm::exec(u.c, r, pc); g().deep -= 1; transmute::<V, Two>(v)
+        let v = vm::exec(u.c, r, pc); g().deep.set(g().deep.get() - 1); transmute::<V, Two>(v)
     }
 }
-extern "C" fn do_step(c: &'static Code, p: &Op, r: *mut V) { unsafe { g().top = r.add(c.regs); g().at = p as *const Op as usize; vm::step(c, p, r); } }
-extern "C" fn do_next(c: &'static Code, p: &Op, r: *mut V) -> usize { unsafe { g().top = r.add(c.regs); g().at = p as *const Op as usize; if p.o == O::Next { vm::next(r, p) as usize } else { let y = vm::next_all(r, p); if !y { vm::clear(r.add(p.b as usize)); } y as usize } } }
-extern "C" fn do_truth(p: *mut V) -> usize { unsafe { vm::truth(&*p) as usize } }
+extern "C" fn do_step(c: &'static Code, p: &Op, r: *mut V) { unsafe { g().top.set(r.add(c.regs)); g().at.set(p as *const Op as usize); vm::step(c, p, r); } }
+extern "C" fn do_next(c: &'static Code, p: &Op, r: *mut V) -> usize { unsafe { g().top.set(r.add(c.regs)); g().at.set(p as *const Op as usize); if p.o == O::Next { vm::next(r, p) as usize } else { let y = vm::next_all(r, p); if !y { vm::clear(r.add(p.b as usize)); } y as usize } } }
+extern "C" fn do_truth(p: &V) -> usize { vm::truth(p) as usize }
 extern "C" fn do_drop(p: *mut V) { unsafe { vm::clear(p); *(p as *mut u8) = 0; } }
-extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { unsafe { g().at = at; transmute::<V, Two>(vm::enter(c, r)) } }
-extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { unsafe { g().at = at; g().top = top; transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
+extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { unsafe { g().at.set(at); transmute::<V, Two>(vm::enter(c, r)) } }
+extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { unsafe { g().at.set(at); g().top.set(top); transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
+extern "C" fn too_many() -> ! { crate::over("too many references") }
 extern "C" fn do_new(k: &Rc<Class>) -> usize { let o = Obj::new(k.clone()); let a = o.addr(); core::mem::forget(o.clone()); core::mem::forget(o); a }
-extern "C" fn no_result(at: usize, top: *mut V) { g().at = at; g().top = top; over("a result of __init__") }
-extern "C" fn too_deep(r: *mut V) { let g = g(); g.top = r.wrapping_add(300); g.deep -= 1; g.at = g.calls[g.deep]; vm::too_deep() }
+extern "C" fn no_result(at: usize, top: *mut V) { g().at.set(at); g().top.set(top); over("a result of __init__") }
+extern "C" fn too_deep(r: *mut V) { let g = g(); g.top.set(r.wrapping_add(300)); g.deep.set(g.deep.get() - 1); g.at.set(g.calls[g.deep.get()].get()); vm::too_deep() }
 
 // ---- memory for code ----
 /// Each unit owns whole pages. No published instruction becomes writable again.
 fn place(b: &[u8]) -> Option<Native> {
     const MOST: usize = 8 << 20;
     let size = b.len().next_multiple_of(4096);
-    if size == 0 || size > MOST - g().code_bytes { return None; }
+    if size == 0 || size > MOST - g().code_bytes.get() { return None; }
     // mmap gives us fresh private bytes. Only publish after a successful RW -> RX transition.
     unsafe {
         let p = bare::rt::call(9, 0, size, 3, 0x22, usize::MAX, 0);
@@ -127,7 +126,7 @@ fn place(b: &[u8]) -> Option<Native> {
             return None;
         }
         bare::rt::call(462, at, size, 0, 0, 0, 0); // mseal where available
-        g().code_bytes += size;
+        g().code_bytes.set(g().code_bytes.get() + size);
         Some(transmute::<usize, Native>(at))
     }
 }
@@ -289,7 +288,7 @@ impl J<'_> {
                 O::SetItem if int(p.b) && list(p.a) && (2..5).contains(&p.t.get()) && self.kind(pc, p.c) & [0, TI, TF, TB][p.t.get() as usize - 1] != 0 => Way::SetItem(p.t.get() - 1),
                 O::Push | O::Append if list(p.a) && (2..5).contains(&p.t.get()) && self.kind(pc, p.b) & 1 << p.t.get() != 0 => Way::Push(match p.t.get() { 2 => BOOL, 3 => INT, _ => FLOAT }),
                 O::Push | O::Append if list(p.a) && p.t.get() >= HEAP && p.b & (LAST | CONST) == LAST && !self.bare(self.st[pc - self.lo][(p.b & !LAST) as usize]) => Way::Push(ANY),
-                O::Attr | O::SetAttr if p.w.get() == 0 && (p.o == O::SetAttr || p.b & CONST == 0) => match self.c.jit.at(pc) { Some(Target::Class(class)) => { let k = class.addr(); let f = class.fields.iter().position(|f| *f == p.x as u32); match f.filter(|i| *i < 100) { Some(i) if p.o == O::Attr => Way::Attr(k, i), Some(i) => Way::SetAttr(k, i), None => Way::Step } } _ => Way::Step },
+                O::Attr | O::SetAttr if p.w.get() == 0 && (p.o == O::SetAttr || p.b & CONST == 0) => match self.c.jit.at(pc) { Some(Target::Class(class)) => { let k = class.addr(); let f = class.fields.borrow().iter().position(|f| *f == p.x as u32); match f.filter(|i| *i < 100) { Some(i) if p.o == O::Attr => Way::Attr(k, i), Some(i) => Way::SetAttr(k, i), None => Way::Step } } _ => Way::Step },
                 O::Range if p.c < 3 && (0..p.c).all(|i| self.kind(pc, p.b + i) & TI != 0) => Way::Range,
                 O::Next if p.t.get() == 1 && [0, 1, 2].iter().all(|i| self.kind(pc, p.b + i) == TI) => Way::NextRange, O::Next if (2..6).contains(&p.t.get()) && self.kind(pc, p.b + 1) & TI != 0 => Way::NextList(p.t.get() - 2),
                 O::Call if p.w.get() == 1 => self.method(pc, N::__init__ as u32, p.c).map_or(Way::Step, |x| Way::New(x.0, x.1)), O::Method if p.u.get() == TOBJ => self.method(pc, p.x as u32, p.c).map_or(Way::Step, |x| Way::Invoke(x.0.addr(), x.1)),
@@ -411,7 +410,7 @@ impl J<'_> {
             TI => { self.a.rm(LOAD, RAX, base, d + 8); self.put_int(pc, k, s, RAX); } TF => { self.a.rm(FLOAD, 0, base, d + 8); self.put_float(pc, k, s, 0); } TB => { self.a.rm(ZERO8, RAX, base, d + 1); self.put_bool(pc, k, s, RAX); }
             _ => {
                 self.a.rm(LOAD, RAX, base, d); self.a.rm(LOAD, RDX, base, d + 8);
-                if !self.borrowed[self.made(pc, k)] { self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.a.mem32(0, RDX, 0, 1); self.a.here(j); }
+                if !self.borrowed[self.made(pc, k)] { self.keep(); }
                 self.put_two(pc, s);
             }
         }
@@ -446,7 +445,7 @@ impl J<'_> {
         self.a.push(RBP); for r in self.kept.clone() { self.a.push(r); } self.a.ri(5, RSP, self.frame); self.a.mov(RBP, RDI);
         if self.func {
             for s in &self.c.unset { self.a.mov8(RBP, *s as i32 * 16, 0); }
-            self.a.imm(RAX, ptr::addr_of!(g().deep) as i64); self.a.rm(LOAD32, RCX, RAX, 0); self.a.rx(STORE, RSI, RAX, RCX, 3); let n = self.a.b.len(); self.a.b[n - 1] = calls_from_deep(); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
+            self.a.imm(RAX, g().deep.as_ptr() as i64); self.a.rm(LOAD32, RCX, RAX, 0); self.a.rx(STORE, RSI, RAX, RCX, 3); let n = self.a.b.len(); self.a.b[n - 1] = calls_from_deep(); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
             self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.mov(RDI, RBP); t.a.go(too_deep as *const ()); }));
             // Nothing is in the processor's registers yet.
             let empty = vec![0; first.len()]; let id = self.exit(0, &empty, &[], true);
@@ -466,7 +465,7 @@ impl J<'_> {
         let outs = core::mem::take(&mut self.outs); let mut ends = vec![];
         for id in 0..self.exits.len() { let mut any = false; for (j, i) in &outs { if *i == id { self.a.here(*j); any = true; } } if any { self.a.imm(RAX, id as i64); ends.push(self.a.jmp()); } }
         for j in ends { self.a.here(j); }
-        self.a.imm(RCX, ptr::addr_of!(SAVE) as i64); for r in ANYREG { self.a.rm(STORE, r, RCX, r as i32 * 8); } for r in 2..16u8 { self.a.rm(FSTORE, r, RCX, 128 + r as i32 * 8); }
+        self.a.imm(RCX, g().saved.as_ptr() as i64); for r in ANYREG { self.a.rm(STORE, r, RCX, r as i32 * 8); } for r in 2..16u8 { self.a.rm(FSTORE, r, RCX, 128 + r as i32 * 8); }
         self.a.imm(RDI, self.unit as i64); self.a.mov(RSI, RAX); self.a.mov(RDX, RBP); self.a.mov(RCX, RSP); self.a.go(stop as *const ()); self.end();
         for (j, to) in core::mem::take(&mut self.jumps) { let l = self.label[to - self.lo]; self.a.aim(j, l); }
     }
@@ -489,7 +488,7 @@ impl J<'_> {
                 O::Unset => { self.old(pc, p.a); self.a.mov8(RBP, Self::slot(p.a), 0); }
                 _ => self.shift(pc, p.b, p.a),
             },
-            Way::Get => { let at = unsafe { g().base.add(p.b as usize) } as i64; let (m, sure) = self.makes(pc)[0]; self.a.imm(RCX, at); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
+            Way::Get => { let at = g().base.wrapping_add(p.b as usize) as i64; let (m, sure) = self.makes(pc)[0]; self.a.imm(RCX, at); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
             Way::Item(k) => {
                 let (m, sure) = self.makes(pc)[0]; self.find(pc, p.b, p.c, k);
                 match k { INT => { self.a.rx(LOAD, RAX, RCX, RAX, 3); self.finish(pc, p.b); self.put_int(pc, 0, p.a, RAX); } FLOAT => { self.a.rx(FLOAD, 0, RCX, RAX, 3); self.finish(pc, p.b); self.put_float(pc, 0, p.a, 0); } BOOL => { self.a.rx(ZERO8, RAX, RCX, RAX, 0); self.finish(pc, p.b); self.put_bool(pc, 0, p.a, RAX); }
@@ -503,20 +502,18 @@ impl J<'_> {
             Way::Push(k) => {
                 self.guard(pc, p.a, TLIST);
                 let (v, f) = match k { FLOAT => (0, self.float(pc, p.b, false, 1)), ANY => (0, 0), _ => (self.int(pc, p.b, RDX, if k == INT { TI } else { TB }), 0) }; self.a.mov(R11, v);
-                self.a.rm(LOAD, RCX, RBP, Self::slot(p.a) + 8); self.a.cmp8(RCX, 8, k); let a = self.a.jcc(NE); self.a.rm(LOAD32, RAX, RCX, 12); self.a.rm(CMP32, RAX, RCX, 16); let b = self.a.jcc(E);
-                self.a.rm(LOAD, RDX, RCX, 24); self.a.mem32(0, RCX, 12, 1);
+                self.a.rm(LOAD, RCX, RBP, Self::slot(p.a) + 8); self.a.cmp8(RCX, Shared::offset(), k); let a = self.a.jcc(NE); self.a.rm(LOAD32, RAX, RCX, Shared::offset() + 4); self.a.rm(CMP32, RAX, RCX, Shared::offset() + 8); let b = self.a.jcc(E);
+                self.a.rm(LOAD, RDX, RCX, Shared::offset() + 16); self.a.mem32(0, RCX, Shared::offset() + 4, 1);
                 match k { FLOAT => self.a.rx(FSTORE, f, RDX, RAX, 3), INT => self.a.rx(STORE, R11, RDX, RAX, 3), BOOL => self.a.rx(STORE8, R11, RDX, RAX, 0), _ => { self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RDX, RAX); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b)); self.a.rm(STORE, RAX, RDX, 0); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b) + 8); self.a.rm(STORE, RAX, RDX, 8); self.a.mov8(RBP, Self::slot(p.b), 0); } }
                 self.finish(pc, p.a); self.slowly(pc, vec![a, b]);
             }
-            Way::Attr(k, i) => { let (m, sure) = self.makes(pc)[0]; self.object(pc, p.b, k); self.a.ri(7, RAX, i as i32); self.bail(pc, BE); self.a.rm(LOAD, RCX, RCX, offset_of!(Body, p) as i32); if !sure { self.a.cmp8(RCX, i as i32 * 16, tag_of(m)); self.bail(pc, NE); } else { self.a.cmp8(RCX, i as i32 * 16, 0); self.bail(pc, E); } if i > 0 { self.a.ri(0, RCX, i as i32 * 16); } self.load(RCX, m); self.count(pc, m); self.finish(pc, p.b); self.stow(pc, p.a, m); }
+            Way::Attr(k, i) => { let (m, sure) = self.makes(pc)[0]; let d = self.object(pc, p.b, k, i); if !sure { self.a.cmp8(RCX, d, tag_of(m)); self.bail(pc, NE); } else { self.a.cmp8(RCX, d, 0); self.bail(pc, E); } self.a.ri(0, RCX, d); self.load(RCX, m); self.count(pc, m); self.finish(pc, p.b); self.stow(pc, p.a, m); }
             Way::SetAttr(k, i) => {
-                self.object(pc, p.a, k); let d = i as i32 * 16;
-                // The next one to be set, if there's room, or one that is already.
-                self.a.ri(7, RAX, i as i32); let is = self.a.jcc(ABOVE); let j2 = self.a.jcc(NE); self.a.mov(RDX, RCX); self.a.mem32(7, RCX, offset_of!(Body, cap) as i32, i as i8); let j3 = self.a.jcc(BE); self.a.mem32(0, RCX, offset_of!(Body, len) as i32, 1); self.a.rm(LOAD, RCX, RCX, offset_of!(Body, p) as i32); let go = self.a.jmp();
-                self.a.here(is); self.a.rm(LOAD, RCX, RCX, offset_of!(Body, p) as i32); self.a.cmp8(RCX, d, HEAP); let j = self.a.jcc(AE); self.a.here(go);
+                let d = self.object(pc, p.a, k, i);
+                self.a.cmp8(RCX, d, HEAP); let j = self.a.jcc(AE);
                 if p.b & CONST != 0 { let v = &self.c.k[(p.b & !CONST) as usize] as *const V as i64; self.a.imm(RDX, v); self.a.rm(LOAD, RAX, RDX, 0); self.a.rm(LOAD, RDX, RDX, 8); self.count(pc, ALL); self.a.rm(STORE, RAX, RCX, d); self.a.rm(STORE, RDX, RCX, d + 8); }
                 else { let w = self.val(pc, p.b); if self.bare(w as u32) && self.mask[w] != TB { self.a.mov64(RCX, d, tag_of(self.mask[w]) as i32); if self.mask[w] == TF { let f = self.float(pc, p.b, false, 0); self.a.rm(FSTORE, f, RCX, d + 8); } else { let r = self.int(pc, p.b, RAX, TI); self.a.rm(STORE, r, RCX, d + 8); } } else { self.home(w, p.b & !LAST); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b)); self.a.rm(LOAD, RDX, RBP, Self::slot(p.b) + 8); if p.b & LAST == 0 { self.count(pc, ALL); } else { self.a.mov8(RBP, Self::slot(p.b), 0); } self.a.rm(STORE, RAX, RCX, d); self.a.rm(STORE, RDX, RCX, d + 8); } }
-                self.finish(pc, p.a); self.slowly(pc, vec![j, j2, j3]);
+                self.finish(pc, p.a); self.slowly(pc, vec![j]);
             }
             Way::Range => {
                 let (a, b) = if p.c == 1 { (None, p.b) } else { (Some(p.b), p.b + 1) };
@@ -531,8 +528,8 @@ impl J<'_> {
             }
             Way::NextList(k) => {
                 let (m, sure) = self.makes(pc)[0]; self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(R11, i);
-                self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, 12); self.a.rr(CMP, R11, RDX); let end = self.a.jcc(AE);
-                if k != 4 { self.a.cmp8(RCX, 8, k); self.bail(pc, NE); } self.a.rm(LOAD, RCX, RCX, 24);
+                self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rr(CMP, R11, RDX); let end = self.a.jcc(AE);
+                if k != 4 { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); } self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16);
                 match k { INT => self.a.rx(LOAD, RAX, RCX, R11, 3), FLOAT => self.a.rx(FLOAD, 0, RCX, R11, 3), BOOL => self.a.rx(ZERO8, RAX, RCX, R11, 0), _ => { self.a.mov(RAX, R11); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); if !sure { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.load(RCX, m); self.count(pc, m); } }
                 self.a.ri(0, R11, 1); self.put_int(pc, 1, p.b + 1, R11); self.stow(pc, p.a, m);
                 // At the end the list is let go of.
@@ -550,16 +547,16 @@ impl J<'_> {
             }
             Way::Return => {
                 let mut own = u16::MAX;
-                if p.b & CONST != 0 { let v = &self.c.k[(p.b & !CONST) as usize]; self.a.imm(RDX, v as *const V as i64); self.a.rm(LOAD, RAX, RDX, 0); self.a.rm(LOAD, RDX, RDX, 8); if v.tag() >= HEAP { self.a.mem32(0, RDX, 0, 1); } }
+                if p.b & CONST != 0 { let v = &self.c.k[(p.b & !CONST) as usize]; self.a.imm(RDX, v as *const V as i64); self.a.rm(LOAD, RAX, RDX, 0); self.a.rm(LOAD, RDX, RDX, 8); if v.tag() >= HEAP { self.retain(); } }
                 else { let w = self.val(pc, p.b); own = p.b & !LAST; match self.mask[w] { _ if !self.bare(w as u32) => { self.a.rm(LOAD, RAX, RBP, Self::slot(p.b)); self.a.rm(LOAD, RDX, RBP, Self::slot(p.b) + 8); self.a.mov8(RBP, Self::slot(p.b), 0); } TF => { let f = self.float(pc, p.b, false, 0); self.a.rr(FROM_F, f, RDX); self.a.imm(RAX, 4); } TI => { let r = self.int(pc, p.b, RDX, TI); self.a.mov(RDX, r); self.a.imm(RAX, 3); } _ => { let r = self.int(pc, p.b, RAX, TB); self.a.mov(RAX, r); self.a.shift(4, RAX, Some(8)); self.a.ri(1, RAX, 2); } } }
                 let st = self.stat(pc).clone(); for (s, w) in st.iter().enumerate() { if *w != 0 && s as u16 != own { let r = self.root(*w); if !self.bare(r as u32) { self.drop(pc, s as u16, self.mask[r]); } } }
-                { self.a.imm(RCX, ptr::addr_of!(g().deep) as i64); self.a.mem32(5, RCX, 0, 1); self.end(); }
+                { self.a.imm(RCX, g().deep.as_ptr() as i64); self.a.mem32(5, RCX, 0, 1); self.end(); }
             }
             Way::Call(k) => {
                 let f = Self::slot(p.b); self.guard(pc, p.b | LAST, TFUN); self.a.rm(LOAD, RAX, RBP, f + 8); self.a.rm(LOAD, RAX, RAX, (BODY + offset_of!(Fun, code)) as i32); self.a.imm(RCX, k as *const Code as i64); self.a.rr(CMP, RAX, RCX); self.bail(pc, NE);
                 self.homes(pc); if self.borrowed[self.val(pc, p.b)] { self.a.mov8(RBP, f, 0); } self.enter(pc, k, p.b + 1); if !self.borrowed[self.val(pc, p.b)] { self.drop(pc, p.b, TFUN); } self.result(pc);
             }
-            Way::Invoke(k, c) => { self.guard(pc, p.b | LAST, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, offset_of!(Body, class) as i32); self.bail(pc, NE); self.homes(pc); self.enter(pc, c, p.b); self.result(pc); }
+            Way::Invoke(k, c) => { self.guard(pc, p.b | LAST, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, (BODY + offset_of!(Body, class)) as i32); self.bail(pc, NE); self.homes(pc); self.enter(pc, c, p.b); self.result(pc); }
             Way::New(k, c) => {
                 let (at, top) = (self.place(pc), self.c.regs as i32 * 16);
                 let f = Self::slot(p.b); self.guard(pc, p.b | LAST, 1 << 25); self.a.imm(RAX, k.addr() as i64); self.a.rm(CMP, RAX, RBP, f + 8); self.bail(pc, NE);
@@ -569,7 +566,7 @@ impl J<'_> {
                 self.enter(pc, c, p.b + 1); self.a.b.extend([0x3C, 1]); let j = self.a.jcc(NE); self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.imm(RDI, at); t.a.rm(LEA, RSI, RBP, top); t.a.go(no_result as *const ()); }));
                 self.a.rm(LOAD, RAX, RBP, f); self.a.rm(LOAD, RDX, RBP, f + 8); self.a.mov8(RBP, f, 0); self.put_two(pc, p.a);
             }
-            Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { 12 } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
+            Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { Shared::offset() + 4 } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
             Way::Best(true, least) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); let b = self.int(pc, p.b + 1, RCX, TI); self.a.rr(CMP, b, RAX); let j = self.a.jcc(if least { GE } else { LE }); self.a.mov(RAX, b); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
             Way::Best(false, least) => { let a = self.float(pc, p.b, false, 0); self.a.fmov(0, a); let b = self.float(pc, p.b + 1, false, 1); if least { self.a.rr(FCMP, 0, b); } else { self.a.rr(FCMP, b, 0); } let j = self.a.jcc(BE); self.a.fmov(0, b); self.a.here(j); self.put_float(pc, 0, p.a, 0); }
             Way::Abs(true) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); self.a.rr(TEST, RAX, RAX); let j = self.a.jcc(GE); self.a.neg(RAX); self.bail(pc, OF); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
@@ -588,8 +585,8 @@ impl J<'_> {
             }
             Way::Unpack => { self.guard(pc, p.b, TTUPLE); self.a.rm(LOAD, R11, RBP, Self::slot(p.b) + 8); self.spread(pc, 0, p.a, p.c); self.finish(pc, p.b); }
             Way::NextTuple => {
-                self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, 12); self.a.rr(CMP, RAX, RDX); let end = self.a.jcc(AE);
-                self.a.cmp8(RCX, 8, ANY); self.bail(pc, NE); self.a.rm(LOAD, RCX, RCX, 24); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); self.a.cmp8(RCX, 0, 10); self.bail(pc, NE); self.a.rm(LOAD, R11, RCX, 8);
+                self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rr(CMP, RAX, RDX); let end = self.a.jcc(AE);
+                self.a.cmp8(RCX, Shared::offset(), ANY); self.bail(pc, NE); self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); self.a.cmp8(RCX, 0, 10); self.bail(pc, NE); self.a.rm(LOAD, R11, RCX, 8);
                 self.spread(pc, 2, p.a, p.x); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.ri(0, RAX, 1); self.put_int(pc, 0, p.b + 1, RAX);
                 let to = pc + p.c as usize; let go = self.a.jmp(); self.a.here(end); let w = self.val(pc, p.b); self.drop(pc, p.b, self.mask[w]); let j = self.a.jmp(); self.to(pc, j, to, true); self.a.here(go);
             }
@@ -612,9 +609,14 @@ impl J<'_> {
         false
     }
     /// rcx: where the value of a shared variable is.
-    fn outer(&mut self, i: u16, own: u16) { if i == 65535 { self.a.rm(LOAD, RCX, RBP, Self::slot(own) + 8); } else { self.a.rm(LOAD, RCX, RBP, -8); self.a.rm(LOAD, RCX, RCX, (BODY + offset_of!(Fun, free)) as i32 + vec_place()); self.a.rm(LOAD, RCX, RCX, i as i32 * 16 + 8); } self.a.ri(0, RCX, BODY as i32); }
+    fn outer(&mut self, i: u16, own: u16) { if i == 65535 { self.a.rm(LOAD, RCX, RBP, Self::slot(own) + 8); } else { self.a.rm(LOAD, RCX, RBP, -8); self.a.rm(LOAD, RCX, RCX, (BODY + offset_of!(Fun, outer)) as i32); self.a.rm(LOAD, RCX, RCX, i as i32 * 16 + 8); } self.a.ri(0, RCX, BODY as i32); }
     /// Counts the value in rax and rdx once more.
-    fn keep(&mut self) { self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.a.mem32(0, RDX, 0, 1); self.a.here(j); }
+    fn keep(&mut self) { self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.retain(); self.a.here(j); }
+    fn retain(&mut self) {
+        self.a.mem32(0, RDX, 0, 1);
+        let overflow = self.a.jcc(BELOW);
+        self.stubs.push(Box::new(move |j| { j.a.here(overflow); j.a.go(too_many as *const ()); }));
+    }
     /// The n values of the tuple at r11 into the registers from a on, which are the results from k on.
     fn spread(&mut self, pc: usize, k: usize, a: u16, n: u16) {
         self.a.mem32(7, R11, 4, n as i8); self.bail(pc, NE); let m = self.makes(pc);
@@ -638,24 +640,39 @@ impl J<'_> {
     fn slowly(&mut self, pc: usize, js: Vec<usize>) { let back = self.a.at(); let v = self.saved(pc); self.stubs.push(Box::new(move |j| { for k in js { j.a.here(k); } j.homes(pc); j.save(&v, true); j.args(pc); j.a.go(do_step as *const ()); j.save(&v, false); let k = j.a.jmp(); j.a.aim(k, back); })); }
     /// A value at [r]: into rax or xmm0, or both words into rax and rdx.
     fn load(&mut self, r: u8, m: u32) { match m { TI => self.a.rm(LOAD, RAX, r, 8), TF => self.a.rm(FLOAD, 0, r, 8), TB => self.a.rm(ZERO8, RAX, r, 1), _ => { self.a.rm(LOAD, RAX, r, 0); self.a.rm(LOAD, RDX, r, 8); } } }
-    fn count(&mut self, pc: usize, m: u32) { if matches!(m, TI | TF | TB) || self.ops[pc].o != O::SetAttr && self.borrowed[self.made(pc, 0)] { return; } self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.a.mem32(0, RDX, 0, 1); self.a.here(j); }
+    fn count(&mut self, pc: usize, m: u32) { if matches!(m, TI | TF | TB) || self.ops[pc].o != O::SetAttr && self.borrowed[self.made(pc, 0)] { return; } self.keep(); }
     fn stow(&mut self, pc: usize, s: u16, m: u32) { match m { TI => self.put_int(pc, 0, s, RAX), TF => self.put_float(pc, 0, s, 0), TB => self.put_bool(pc, 0, s, RAX), _ => self.put_two(pc, s) } }
     /// rcx: the items of a list or tuple, rax: which one, checked.
     fn find(&mut self, pc: usize, o: u16, i: u16, k: u8) {
         self.guard(pc, o, if k == 9 { TTUPLE } else { TLIST }); let r = self.int(pc, i, RAX, TI); self.a.mov(RAX, r); self.a.rm(LOAD, RCX, RBP, Self::slot(o) + 8);
-        if k == 9 { self.a.rm(LOAD32, RDX, RCX, 4); self.a.ri(0, RCX, 8); } else { self.a.cmp8(RCX, 8, k); self.bail(pc, NE); self.a.rm(LOAD32, RDX, RCX, 12); self.a.rm(LOAD, RCX, RCX, 24); }
+        if k == 9 { self.a.rm(LOAD32, RDX, RCX, 4); self.a.ri(0, RCX, 8); } else { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16); }
         self.a.rr(CMP, RAX, RDX); let j = self.a.jcc(AE); let back = self.a.at(); let id = self.before(pc);
         self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.rr(ADD, RAX, RDX); t.a.rr(CMP, RAX, RDX); let b = t.a.jcc(BELOW); t.a.aim(b, back); let k = t.a.jmp(); t.leave(k, id); }));
     }
-    /// rcx: an object, which has to be of class k, and rax: how many of its fields are set.
-    fn object(&mut self, pc: usize, o: u16, k: usize) { self.guard(pc, o, 1 << TOBJ); self.a.rm(LOAD, RCX, RBP, Self::slot(o) + 8); self.a.imm(RAX, k as i64); self.a.rm(CMP, RAX, RCX, offset_of!(Body, class) as i32); self.bail(pc, NE); self.a.rm(LOAD32, RAX, RCX, offset_of!(Body, len) as i32); }
+    /// rcx and the returned byte offset locate the object's field.
+    fn object(&mut self, pc: usize, o: u16, k: usize, i: usize) -> i32 {
+        self.guard(pc, o, 1 << TOBJ);
+        self.a.rm(LOAD, RCX, RBP, Self::slot(o) + 8);
+        self.a.imm(RAX, k as i64);
+        self.a.rm(CMP, RAX, RCX, (BODY + offset_of!(Body, class)) as i32);
+        self.bail(pc, NE);
+        self.a.mem32(7, RCX, 4, i as i8);
+        let inside = self.a.jcc(ABOVE);
+        self.a.rm(LOAD, RCX, RCX, (BODY + offset_of!(Body, extra)) as i32);
+        self.a.rr(TEST, RCX, RCX); self.bail(pc, E);
+        self.a.mem32(7, RCX, offset_of!(Extra, len) as i32, i as i8); self.bail(pc, BE);
+        self.a.rm(LOAD, RCX, RCX, offset_of!(Extra, p) as i32);
+        self.a.ri(5, RCX, Obj::START as i32);
+        self.a.here(inside);
+        (Obj::START + i * 16) as i32
+    }
     fn shift(&mut self, pc: usize, x: u16, to: u16) {
         if x & CONST != 0 { let v = &self.c.k[(x & !CONST) as usize]; match v { V::Int(i) => { self.a.imm(RAX, *i); self.put_int(pc, 0, to, RAX); } V::Float(f) => { self.konstf(*f, 0); self.put_float(pc, 0, to, 0); } V::Bool(b) => { self.a.imm(RAX, *b as i64); self.put_bool(pc, 0, to, RAX); } v => { self.a.imm(R11, v as *const V as i64); self.put_from(pc, 0, to, R11, 0, ALL); } } return; }
         let r = self.val(pc, x);
         if self.bare(r as u32) { match self.mask[r] { TF => { let f = self.float(pc, x, false, 0); self.put_float(pc, 0, to, f); } TI => { let i = self.int(pc, x, RAX, TI); self.put_int(pc, 0, to, i); } _ => { let i = self.int(pc, x, RAX, TB); self.put_bool(pc, 0, to, i); } } return; }
         // Not bare here, so not there either: a value's kinds go along with it.
         if x & !LAST == to { return; }
-        self.a.rm(LOAD, RAX, RBP, Self::slot(x)); self.a.rm(LOAD, RDX, RBP, Self::slot(x) + 8); if x & LAST == 0 { self.a.b.extend([0x3C, HEAP]); let j = self.a.jcc(BELOW); self.a.mem32(0, RDX, 0, 1); self.a.here(j); } else { self.a.mov8(RBP, Self::slot(x), 0); } self.put_two(pc, to);
+        self.a.rm(LOAD, RAX, RBP, Self::slot(x)); self.a.rm(LOAD, RDX, RBP, Self::slot(x) + 8); if x & LAST == 0 { self.keep(); } else { self.a.mov8(RBP, Self::slot(x), 0); } self.put_two(pc, to);
     }
     fn whole(&mut self, pc: usize, o: O, a: u16, b: u16, d: u16) {
         let x = self.int(pc, a, RAX, TI); self.a.mov(RAX, x);
@@ -696,7 +713,7 @@ impl J<'_> {
             Way::IsNone => { let r = self.val(pc, p.b); if self.bare(r as u32) { self.a.imm(RAX, 1); self.a.rr(TEST, RAX, RAX); } else { self.a.cmp8(RBP, Self::slot(p.b), 1); if p.b & LAST != 0 { if self.mask[r] & HEAPS != 0 { self.a.set(E, RAX); self.finish(pc, p.b); self.a.ri(7, RAX, 1); } } } (if p.o == O::Is { E } else { NE }, false) }
             Way::SameText => {
                 for x in [p.b, p.c] { if x & CONST == 0 { self.guard(pc, x, 32); } }
-                for (x, a, b) in [(p.b, RAX, RDX), (p.c, R11, RCX)] { if x & CONST != 0 { let w = unsafe { *(&self.c.k[(x & !CONST) as usize] as *const V as *const [i64; 2]) }; self.a.imm(a, w[0]); self.a.imm(b, w[1]); } else { self.a.rm(LOAD, a, RBP, Self::slot(x)); self.a.rm(LOAD, b, RBP, Self::slot(x) + 8); } }
+                for (x, a, b) in [(p.b, RAX, RDX), (p.c, R11, RCX)] { if x & CONST != 0 { let w = words(&self.c.k[(x & !CONST) as usize]).map(|v| v as i64); self.a.imm(a, w[0]); self.a.imm(b, w[1]); } else { self.a.rm(LOAD, a, RBP, Self::slot(x)); self.a.rm(LOAD, b, RBP, Self::slot(x) + 8); } }
                 self.a.rr(XOR, RAX, R11); self.a.rr(XOR, RDX, RCX); self.a.rr(OR, RAX, RDX); (if p.o == O::Eq { E } else { NE }, false)
             }
             Way::Cmp(true, true) => { let x = self.int(pc, p.b, RAX, TI); match self.konst(p.c).filter(|k| *k as i32 as i64 == *k) { Some(0) if matches!(p.o, O::Eq | O::Ne) => self.a.rr(TEST, x, x), Some(k) => self.a.ri(7, x, k as i32), None => { let y = self.int(pc, p.c, RCX, TI); self.a.rr(CMP, x, y); } } (match p.o { O::Eq => E, O::Ne => NE, O::Lt => L, O::Le => LE, O::Gt => G, _ => GE }, false) }
@@ -719,7 +736,5 @@ impl J<'_> {
     }
 }
 /// Where the callers are noted, from where their number is.
-fn calls_from_deep() -> u8 { let d = ptr::addr_of!(g().calls) as i64 - ptr::addr_of!(g().deep) as i64; assert!((-128..128).contains(&d)); d as u8 }
-/// Where a Vec keeps its address, which the compiler decides.
-fn vec_place() -> i32 { let mut v: Vec<V> = Vec::with_capacity(7); v.push(V::None); let w = unsafe { *(&v as *const Vec<V> as *const [usize; 3]) }; w.iter().position(|x| *x == v.as_ptr() as usize).unwrap() as i32 * 8 }
+fn calls_from_deep() -> u8 { let d = g().calls.as_ptr() as i64 - g().deep.as_ptr() as i64; assert!((-128..128).contains(&d)); d as u8 }
 impl Way { fn or_text(self, y: bool) -> Way { if matches!(self, Way::Step) && y { Way::SameText } else { self } } }
