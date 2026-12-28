@@ -137,6 +137,7 @@ static TOOLS: &[Tool] = &[
     ("sleep", "coreutils", files::sleep::main),
     ("sort", "coreutils", files::sort::main),
     ("split", "coreutils", files::lines::main),
+    ("sqlite3", "sqlite", sqlite::main),
     ("ss", "iproute", files::sockets::main),
     ("stat", "coreutils", files::stat::main),
     ("stdbuf", "coreutils", files::exec::main),

@@ -26,6 +26,7 @@ dependencies = [
  "jq",
  "py",
  "sed",
+ "sqlite",
  "tar",
 ]
 
@@ -120,6 +121,13 @@ dependencies = [
 
 [[package]]
 name = "sed"
+version = "0.7.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "sqlite"
 version = "0.7.0"
 dependencies = [
  "bare",

@@ -84,6 +84,7 @@ lslocks -p 2147483647 --noheadings -o TYPE,MODE,PATH
 lsof -t -p 2147483647
 lsof -ap 1 -d cwd -Fpf
 magick identify -format %wx%h test.png
+magick test.png -quality 83 work/a.jpg
 magick test.png -resize 320x180 work/a.png
 md5sum big
 mkdir work/dir
@@ -144,6 +145,9 @@ sort text
 sort -n numbers
 sort -u text
 split -l 8192 text work/part
+sqlite3 test.db SELECT path FROM events WHERE id=4096
+sqlite3 test.db SELECT count(*) FROM events WHERE level=2
+sqlite3 test.db SELECT path FROM events WHERE path LIKE 'src/file-2%' LIMIT 20
 ss -lntup
 ss -s
 stat -c %s text

@@ -210,11 +210,13 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut rpm_ready = false;
     let mut tar_ready = false;
     let mut cpio_ready = false;
+    let mut sqlite_ready = false;
     let mut zstd_ready = false;
     let zstd = sys::cstr(format!("{reference}/zstd").as_bytes());
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
-        let words: Vec<_> = expanded.split_ascii_whitespace().collect();
+        let words: Vec<_> = if case.starts_with("sqlite3 ") { expanded.splitn(3, ' ').collect() }
+            else { expanded.split_ascii_whitespace().collect() };
         let tool = words[0];
         if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
         let paths = [&ours, &reference].map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
@@ -246,6 +248,13 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         if tool == "cpio" && !cpio_ready {
             assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);
             cpio_ready = true;
+        }
+        if tool == "sqlite3" && !sqlite_ready {
+            let query = "CREATE TABLE events(id INTEGER PRIMARY KEY, path TEXT, level INTEGER);
+                WITH RECURSIVE row(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM row WHERE i<8192)
+                INSERT INTO events SELECT i, 'src/file-' || i, i%10 FROM row;";
+            assert_eq!(run(&paths[1], &["sqlite3", "test.db", query], &original_env, 1).0, 0);
+            sqlite_ready = true;
         }
         // These originals launch gzip via PATH.
         let scripts = matches!(tool, "gunzip" | "zcat" | "tar");

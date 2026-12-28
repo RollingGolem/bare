@@ -29,6 +29,11 @@ check magick a.png -crop 110x150+72+17
 check magick a.png -resize 320x180
 check magick a.png a.png +append -strip
 check montage a.png a.png -tile 2x1 -geometry 128x128+1+1
+for q in 50 83 92 100; do
+    "$stock/magick" a.png -quality "$q" ref.jpg
+    BARE_ONLY=1 "$ours/magick" a.png -quality "$q" "new$q.jpg"
+    cmp "new$q.jpg" ref.jpg
+done
 for op in '-ping' '+ping'; do
     "$stock/identify" "$op" -format '%m %G %g %z' a.png >ref
     BARE_ONLY=1 "$ours/identify" "$op" -format '%m %G %g %z' a.png >new

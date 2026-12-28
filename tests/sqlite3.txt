@@ -1,0 +1,2 @@
+!env -u BARE_ONLY sqlite3 rows.db "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, n INTEGER); INSERT INTO t VALUES(-1,'one',10),(4,'世界',NULL),(81,'tone',7);" && sqlite3 rows.db "SELECT name,n FROM t WHERE id=4" && sqlite3 rows.db "SELECT * FROM t WHERE name LIKE '%ONE' ORDER BY id DESC LIMIT 2" && sqlite3 rows.db "SELECT count(n) FROM t WHERE n=7 OR id<0"
+!env -u BARE_ONLY sqlite3 rows.db "PRAGMA page_size=512; CREATE TABLE t(path TEXT); INSERT INTO t VALUES(printf('%0*d', 20000,1));" && sqlite3 rows.db "SELECT path FROM t WHERE rowid=1" | wc -c
