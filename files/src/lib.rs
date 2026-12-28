@@ -3,6 +3,7 @@
 #[macro_use]
 extern crate alloc;
 pub mod cat;
+pub mod checksum;
 pub mod dircolors;
 pub mod du;
 pub mod exec;
