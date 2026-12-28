@@ -12,7 +12,7 @@ fn member_name<'a>(field: &'a [u8], names: &'a [u8]) -> Option<&'a [u8]> {
         if s.contains(&0) { return None; }
         return s.strip_suffix(b"/");
     }
-    if field.starts_with(b"#1/") || field.starts_with(b"__.SYMDEF") { return None; }
+    if field.contains(&0) || field.starts_with(b"#1/") || field.starts_with(b"__.SYMDEF") { return None; }
     field.strip_suffix(b"/")
 }
 

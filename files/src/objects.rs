@@ -47,32 +47,38 @@ struct Name<'a> { path: &'a [u8], archive: Option<&'a [u8]> }
 const LIMIT: usize = 128 << 20;
 #[derive(Default)]
 struct Run {
-    cfg: Config, out: Vec<u8>, errors: Vec<(usize, Vec<u8>)>, status: i32, total: [u64; 3],
+    cfg: Config, out: Vec<u8>, errors: Vec<(usize, Vec<u8>)>, error_bytes: usize,
+    status: i32, total: [u64; 3],
 }
 impl Run {
-    fn message(&mut self, m: &[&[u8]]) { self.errors.push((self.out.len(), cli::message(m))); }
+    fn message(&mut self, m: &[&[u8]]) -> Option<()> {
+        let error = cli::message(m);
+        self.error_bytes += error.len();
+        if self.errors.len() >= 65536 || self.error_bytes > LIMIT { return None; }
+        self.errors.push((self.out.len(), error));
+        Some(())
+    }
     fn failed(&mut self, code: i32) {
         if self.cfg.size { self.status = code; } else { self.status += 1; }
     }
-    fn invalid(&mut self, name: Name) {
-        self.message(&[name.path, b": file format not recognized"]);
+    fn invalid(&mut self, name: Name) -> Option<()> {
         if self.cfg.size || name.archive.is_none() { self.failed(3); }
+        self.message(&[name.path, b": file format not recognized"])
     }
     fn file(&mut self, name: Name) -> Option<()> {
         let path = name.path;
         let Some(st) = sys::do_stat(path, true) else {
             if name.archive.is_some() { return None; }
             let e = sys::errno();
-            if e == sys::ENOENT { self.message(&[b"'", path, b"': No such file"]); }
-            else { self.message(&[b"Warning: could not locate '", path, b"'.  reason: ", &sys::strerr(e)]); }
             self.failed(1);
-            return Some(());
+            if e == sys::ENOENT { return self.message(&[b"'", path, b"': No such file"]); }
+            return self.message(&[b"Warning: could not locate '", path, b"'.  reason: ", &sys::strerr(e)]);
         };
         let kind = st.mode & sys::S_IFMT;
         if kind != sys::S_IFREG || st.size <= 0 {
             if name.archive.is_some() { return None; }
             if kind != sys::S_IFREG {
-                self.message(&[b"Warning: '", path, if kind == sys::S_IFDIR { b"' is a directory" } else { b"' is not an ordinary file" }]);
+                self.message(&[b"Warning: '", path, if kind == sys::S_IFDIR { b"' is a directory" } else { b"' is not an ordinary file" }])?;
             }
             self.failed(1);
             return Some(());
@@ -80,16 +86,15 @@ impl Run {
         let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC | 0o4000, 0) }; // O_NONBLOCK
         if fd < 0 {
             if name.archive.is_some() { return None; }
-            self.message(&[path, b": ", &sys::strerr(sys::errno())]);
             self.failed(1);
-            return Some(());
+            return self.message(&[path, b": ", &sys::strerr(sys::errno())]);
         }
         let result = self.object(File { fd, start: 0, len: st.size as usize }, name);
         unsafe { sys::close(fd) };
         result
     }
     fn object(&mut self, file: File, name: Name) -> Option<()> {
-        if self.out.len() > LIMIT || self.errors.len() > 65536 { return None; }
+        if self.out.len() > LIMIT { return None; }
         let h = file.read(0, file.len.min(64))?;
         if h.starts_with(b"\x7fELF") { return self.elf(file, name, &h); }
         let thin = h.starts_with(b"!<thin>\n");
@@ -99,8 +104,7 @@ impl Run {
             || h.starts_with(b"\xde\xc0\x17\x0b") || h.starts_with(b"Microsoft C/C++")
             || matches!(h.as_slice(), [0x4c, 1, ..] | [0x64, 0x86, ..] | [0, 0, 255, 255, ..]
                 | [b'S', b'0'..=b'9', ..] | [b':' | b'%' | b'@' | b'$', ..]) { return None; }
-        self.invalid(name);
-        Some(())
+        self.invalid(name)
     }
     fn finish(mut self) -> i32 {
         if self.cfg.totals && self.cfg.format != b's' { self.summary(self.total, Name { path: b"(TOTALS)", archive: None }); }

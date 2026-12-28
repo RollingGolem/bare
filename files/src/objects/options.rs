@@ -2,8 +2,8 @@ use super::*;
 use cli::{Long, Options};
 
 const SIZE: &[Long] = &[
-    Long("common", 256, 0), Long("format", 257, 1), Long("help", 258, 0), Long("radix", 259, 1),
-    Long("target", 260, 1), Long("totals", 116, 0), Long("version", 86, 0),
+    Long("common", 256, 0), Long("format", 257, 1), Long("radix", 259, 1), Long("target", 260, 1),
+    Long("totals", 116, 0), Long("version", 86, 0), Long("help", 258, 0),
 ];
 const NM: &[Long] = &[
     Long("debug-syms", 97, 0), Long("demangle", 67, 2), Long("dynamic", 68, 0),
@@ -15,8 +15,8 @@ const NM: &[Long] = &[
     Long("print-file-name", 65, 0), Long("print-size", 83, 0), Long("quiet", 261, 0),
     Long("radix", 116, 1), Long("recurse-limit", 262, 0), Long("recursion-limit", 262, 0),
     Long("reverse-sort", 114, 0), Long("size-sort", 263, 0), Long("special-syms", 264, 0),
-    Long("synthetic", 265, 0), Long("target", 260, 1), Long("undefined-only", 117, 0),
-    Long("defined-only", 85, 0), Long("unicode", 266, 1), Long("version", 86, 0),
+    Long("synthetic", 265, 0), Long("target", 260, 1), Long("defined-only", 85, 0),
+    Long("undefined-only", 117, 0), Long("unicode", 266, 1), Long("version", 86, 0),
     Long("no-weak", 87, 0), Long("with-symbol-versions", 267, 0), Long("without-symbol-versions", 268, 0),
 ];
 
@@ -77,7 +77,12 @@ pub(super) fn parse(args: &[&'static [u8]]) -> (Config, Vec<&'static [u8]>) {
                 _ => match code as u8 {
                     b'a' => cfg.debug = true, b'A' | b'o' => cfg.prefix = true,
                     b'B' => cfg.format = b'b', b'P' => cfg.format = b'p', b'j' => cfg.format = b'j',
-                    b'C' => demangle = arg != b"none", b'D' => cfg.dynamic = true, b'e' => (),
+                    b'C' => demangle = match value {
+                        Some(b"none") => false,
+                        None | Some(b"auto" | b"gnu-v3" | b"java" | b"gnat" | b"dlang" | b"rust") => true,
+                        _ => cli::die(1, &[b"unknown demangling style `", arg, b"'"]),
+                    },
+                    b'D' => cfg.dynamic = true, b'e' => (),
                     b'f' => cfg.format = match first.to_ascii_lowercase() {
                         c @ (b'b' | b'j' | b'p' | b's') => c, _ => cli::die(1, &[arg, b": invalid output format"]),
                     },

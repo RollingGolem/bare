@@ -48,7 +48,7 @@ impl Run {
         let cfg = &self.cfg;
         cfg.heading(name, elf.wide, &mut self.out);
         let Some(tab) = elf.section(if cfg.dynamic { 11 } else { 2 }).filter(|s| s.size as usize > s.stride) else {
-            if !cfg.quiet { self.message(&[name.path, b": no symbols"]); }
+            if !cfg.quiet { self.message(&[name.path, b": no symbols"])?; }
             return Some(());
         };
         let strings = elf.sections.get(tab.link)?;
@@ -68,7 +68,7 @@ impl Run {
             let version = if versions.indices.is_empty() { 0 } else { elf::half(&versions.indices, 2 * (i + 1)) };
             let value = match s.sec {
                 0 => 0, COMMON => s.size, ABS => s.value,
-                _ if elf.relocatable => section?.addr.checked_add(s.value)?,
+                _ if elf.relocatable => section?.addr.wrapping_add(s.value),
                 _ => s.value,
             };
             let sym = Symbol { name: text, value, size: s.size, sec: s.sec, kind, class: cfg.class(&s, section)?,
@@ -76,6 +76,7 @@ impl Run {
             if cfg.sort == b'p' { cfg.row(&sym, name, elf, &versions, &mut self.out)?; }
             else { list.push(sym); }
         }
+        drop(table);
         if list.is_empty() { return Some(()); }
         let mut keys = vec![];
         if locale::cur(1).iso {
@@ -91,7 +92,7 @@ impl Run {
                 s.key = (start as u32, keys.len() as u32);
             }
         }
-        if cfg.sort == b's' {
+        if cfg.sort == b's' && list.iter().any(|s| s.size == 0) {
             sort(&mut list, &keys, b'v', false, elf);
             for i in 0..list.len() {
                 let s = &list[i];
@@ -99,11 +100,11 @@ impl Run {
                     let section = elf.sections.get(s.sec as usize)?;
                     let end = match list.get(i + 1) {
                         Some(next) if next.sec == s.sec => next.value,
-                        _ => section.addr.checked_add(section.size)?,
+                        _ => section.addr.wrapping_add(section.size),
                     };
-                    list[i].size = end.checked_sub(s.value)?;
+                    // Linker-defined symbols such as _end may lie past the last section.
+                    list[i].size = end.wrapping_sub(s.value);
                 }
-                list[i].order = i as u32;
             }
             list.retain(|s| s.size != 0);
         }
@@ -118,8 +119,9 @@ fn sort(list: &mut [Symbol], keys: &[u8], mode: u8, reverse: bool, elf: &Elf) {
     let loc = locale::cur(1);
     let key = |s: &Symbol| &keys[s.key.0 as usize..s.key.1 as usize];
     list.sort_unstable_by(|a, b| {
+        let address = || a.value.cmp(&b.value).then_with(|| base(a).cmp(&base(b)));
         let cmp = match mode {
-            b'v' => a.value.cmp(&b.value).then_with(|| base(a).cmp(&base(b))),
+            b'v' => address(),
             b'n' => (a.sec != 0, a.value).cmp(&(b.sec != 0, b.value)),
             b's' => a.size.cmp(&b.size),
             _ => Ordering::Equal,
@@ -128,6 +130,8 @@ fn sort(list: &mut [Symbol], keys: &[u8], mode: u8, reverse: bool, elf: &Elf) {
             key(a).cmp(key(b)).then_with(|| if a.name == b.name { Ordering::Equal } else { locale::compare(a.name, b.name, loc) })
         });
         let cmp = if reverse { cmp.reverse() } else { cmp };
+        // Equal size/name pairs retain GNU's initial address order, even under -r.
+        let cmp = if mode == b's' { cmp.then_with(address) } else { cmp };
         cmp.then_with(|| a.order.cmp(&b.order))
     });
 }
@@ -186,7 +190,14 @@ impl Config {
     }
     fn row(&self, s: &Symbol, name: Name, elf: &Elf, versions: &Versions, out: &mut Vec<u8>) -> Option<()> {
         if out.len() > LIMIT { return None; }
-        let width = if elf.wide { 16 } else { 8 };
+        let width: usize = if self.format == b'p' { 0 } else if elf.wide { 16 } else { 8 };
+        let value = |out: &mut Vec<u8>, v: u64| {
+            let signed = if elf.wide { v as i64 } else { v as i32 as i64 };
+            if self.radix == b'd' && signed < 0 {
+                out.push(b'-');
+                number(out, signed.unsigned_abs(), b'd', width.saturating_sub(1));
+            } else { number(out, if elf.wide { v } else { v as u32 as u64 }, self.radix, width); }
+        };
         let undefined = matches!(s.class, b'U' | b'w' | b'v');
         if self.prefix && self.format != b'j' {
             if self.format == b'p' { label(name, out); out.push(b' '); }
@@ -198,10 +209,10 @@ impl Config {
         }
         if self.format == b'b' {
             if undefined { pad(out, width, 0, b' '); }
-            else if self.sort == b's' && !self.sizes { number(out, s.size, self.radix, width); }
+            else if self.sort == b's' && !self.sizes { value(out, s.size); }
             else {
-                number(out, s.value, self.radix, width);
-                if self.sizes && s.size != 0 { out.push(b' '); number(out, s.size, self.radix, width); }
+                value(out, s.value);
+                if self.sizes && s.size != 0 { out.push(b' '); value(out, s.size); }
             }
             out.extend([b' ', s.class, b' ']);
         }
@@ -220,14 +231,14 @@ impl Config {
             out.extend([b' ', s.class, b' ']);
             if undefined { out.extend(b"        "); }
             else {
-                number(out, s.value, self.radix, 0);
+                value(out, s.value);
                 out.push(b' ');
-                if s.size != 0 { number(out, s.size, self.radix, 0); }
+                if s.size != 0 { value(out, s.size); }
             }
         } else if self.format == b's' {
             pad(out, 20, out.len() - start, b' ');
             out.push(b'|');
-            if undefined { pad(out, width, 0, b' '); } else { number(out, s.value, self.radix, width); }
+            if undefined { pad(out, width, 0, b' '); } else { value(out, s.value); }
             out.extend(b"|   ");
             out.push(s.class);
             out.extend(b"  |");
@@ -238,7 +249,7 @@ impl Config {
             pad(out, 18, kind.len(), b' ');
             out.extend_from_slice(kind);
             out.push(b'|');
-            if s.size == 0 { pad(out, width, 0, b' '); } else { number(out, s.size, self.radix, width); }
+            if s.size == 0 { pad(out, width, 0, b' '); } else { value(out, s.size); }
             out.extend(b"|     |");
             if s.kind != 3 {
                 out.extend_from_slice(match s.sec {

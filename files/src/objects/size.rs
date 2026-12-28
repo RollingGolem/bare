@@ -62,11 +62,11 @@ impl Run {
             sum = sum.checked_add(s.size)?;
             addr = addr.max(s.addr);
         }
-        if names.checked_mul(elf.sections.len())? > LIMIT { return None; }
         let radix = self.cfg.radix;
         let width = |v| 3 + 4.max(digits(v, radix, &mut [0; 24]).len() + prefix(radix).len());
         let (sizes, addrs) = (width(sum), width(addr));
         let out = &mut self.out;
+        if out.len() + (names + sizes + addrs + 1) * (elf.sections.len() + 3) > LIMIT { return None; }
         filename(out, name, true);
         out.extend(b":\nsection");
         pad(out, names, 7, b' ');

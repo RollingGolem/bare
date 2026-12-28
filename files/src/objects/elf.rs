@@ -87,8 +87,7 @@ impl Run {
             (true, 183) | (false, 40) | (_, 243) => generic, _ => return None,
         };
         if self.cfg.target != b"default" && self.cfg.target != target && self.cfg.target != generic {
-            self.invalid(name);
-            return Some(());
+            return self.invalid(name);
         }
         if !self.cfg.size && elf.sections.iter().any(|s| s.name.starts_with(b".gnu.lto_") || s.name.starts_with(b".llvm.lto")) {
             return None;
@@ -109,6 +108,7 @@ impl<'a> Versions<'a> {
         let Some(v) = elf.section(0x6fffffff) else { return Some(versions) };
         if !matches!(sym.stride, 16 | 24) || v.size as usize != sym.size as usize / sym.stride * 2 { return None; }
         versions.indices = elf.bytes(v)?;
+        let mut name_bytes = 0;
         // Each definition's first auxiliary record names it. A requirement names each imported version.
         for (kind, imported) in [(0x6ffffffd, false), (0x6ffffffe, true)] {
             let Some(sec) = elf.section(kind) else { continue };
@@ -133,7 +133,10 @@ impl<'a> Versions<'a> {
                     let (id, off) = if imported { (half(part, 6), word(part, 8)) } else { (half(head, 4), word(part, 0)) };
                     let id = (id & 0x7fff) as usize;
                     if id >= versions.names.len() { versions.names.resize(id + 1, (b"", false)); }
-                    versions.names[id] = (string(strings, off)?, imported);
+                    let name = string(strings, off)?;
+                    name_bytes += name.len();
+                    if name_bytes > LIMIT { return None; }
+                    versions.names[id] = (name, imported);
                     if j + 1 < count {
                         let step = word(part, 12);
                         if step < 16 { return None; }
