@@ -1,0 +1,13 @@
+ss --version
+ss --help
+ss --n
+ss -f unknown
+ss -A tcp,!bad
+ss -t state bogus
+ss -u state
+ss -nt sport = :no-such-service
+ss -t src 127.0.0.1/255.0.1.0
+ss -t '( sport = :80 or )'
+PROC_NET_SOCKSTAT=<(printf 'sockets: used 22\nTCP: inuse 5 orphan 1 tw 2 alloc 9 mem 0\nUDP: inuse 3 mem 0\nRAW: inuse 1\nFRAG: inuse 4 memory 90\n') PROC_NET_SOCKSTAT6=<(printf 'TCP6: inuse 2\nUDP6: inuse 1\n') PROC_NET_SNMP=<(printf 'Tcp: ActiveOpens CurrEstab InSegs\nTcp: 3 4 8\n') ss -s
+bwrap --unshare-user --unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --chdir /tmp --ro-bind "$(type -P ss)" /tmp/ss --setenv PATH /tmp:/usr/bin /usr/bin/python3.15 -c 'import socket as s,subprocess as p; a=s.socket(); a.bind(("127.0.0.1",8080)); a.listen(7); b=s.socket(s.AF_INET6,s.SOCK_DGRAM); b.bind(("::1",5353)); c=s.socket(); c.bind(("127.0.0.1",22345)); c.connect(a.getsockname()); d,_=a.accept(); [p.run(["ss",*x.split()],check=True) for x in ("-lntup","-Hlnu6","-4tQ state listening src 127/8","-antu ( sport = :8080 or sport = :5353 )","-t state established dport :8080")]'
+bwrap --unshare-user --unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --chdir /tmp --ro-bind "$(type -P ss)" /tmp/ss --setenv PATH /tmp:/usr/bin /usr/bin/python3.15 -c 'import socket as s,subprocess as p,re; a=s.socket(s.AF_UNIX); a.bind("/tmp/demo"); a.listen(3); print(re.sub(rb"demo [0-9]+",b"demo INO",p.check_output(["ss","-alxnpH","src","/tmp/d*"])))'
