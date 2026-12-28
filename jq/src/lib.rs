@@ -2,7 +2,7 @@
 #[macro_use]
 extern crate alloc;
 use alloc::rc::Rc;
-use bare::{cli, prelude::*, rt, sys};
+use bare::{cli, fs, prelude::*, rt, sys};
 use core::fmt::Write;
 mod value;
 mod print;
@@ -69,6 +69,7 @@ struct Options {
     output: Output,
     null: bool,
     status: bool,
+    from_file: bool,
     filter: &'static [u8],
     named: Object,
     positional: Vec<V>,
@@ -90,7 +91,7 @@ impl Options {
         let tty = unsafe { sys::isatty(1) != 0 };
         out.flush = tty;
         out.print.color = tty && rt::getenv(b"NO_COLOR").is_none_or(|s| s.is_empty());
-        let (mut mono,mut null,mut status) = (false,false,false);
+        let (mut mono,mut null,mut status,mut from_file) = (false,false,false,false);
         let mut named = Object::new();
         let (mut loads,mut positional) = (vec![],vec![]);
         let (mut filter,mut args_mode,mut end) = (None,None,false);
@@ -109,6 +110,7 @@ impl Options {
                 b"--compact-output" => b"c", b"--raw-output" => b"r", b"--join-output" => b"j",
                 b"--ascii-output" => b"a", b"--sort-keys" => b"S", b"--color-output" => b"C",
                 b"--monochrome-output" => b"M", b"--exit-status" => b"e", b"--version" => b"V", b"--binary" => b"b",
+                b"--from-file" => b"f",
                 b"--raw-output0" => { out.nul = true; b"r" }
                 b"--unbuffered" => { out.flush = true; continue; }
                 b"--tab" => { out.print.indent = Some(-1); continue; }
@@ -144,14 +146,39 @@ impl Options {
                     b'c' => out.print.indent = None, b'r' => out.raw = true, b'j' => { out.raw = true; out.join = true; },
                     b'a' => out.print.ascii = true, b'S' => out.print.sort = true, b'C' => out.print.color = true,
                     b'M' => mono = true, b'e' => status = true, b'b' => (),
+                    b'f' => from_file = true,
                     b'V' => { cli::write(b"jq-1.8.2\n"); cli::exit(0); }
                     _ => return None,
                 }
             }
         }
         out.print.color &= !mono;
-        if rt::getenv(b"JQ_COLORS").is_some() || filter.is_none() && unsafe { sys::isatty(0) != 0 } { return None; }
-        Some(Self { input, output:out, null, status, filter:filter.unwrap_or(b"."), named, positional, loads })
+        if rt::getenv(b"JQ_COLORS").is_some() || filter.is_none() && (from_file || unsafe { sys::isatty(0) != 0 }) { return None; }
+        Some(Self { input, output:out, null, status, from_file, filter:filter.unwrap_or(b"."), named, positional, loads })
+    }
+    fn compile(&self) -> Option<(Expr,usize)> {
+        if !self.from_file { return parse::compile(self.filter,&self.named); }
+        // Only inspect a replayable program. A pipe must reach the original untouched.
+        let file = match fs::regular(fs::CWD,self.filter,false) {
+            Ok(file) => file,
+            Err(e) if self.loads.is_empty() => {
+                let why = match e {
+                    2 | 13 | 20 => sys::strerr(e),
+                    _ if sys::is_dir(self.filter) => b"It's a directory".to_vec(),
+                    _ => return None,
+                };
+                message(&[b"Could not open ",self.filter,b": ",&why]);
+                cli::exit(2)
+            }
+            Err(_) => return None,
+        };
+        let program = fs::Snapshot::read(file.0,1<<20)?;
+        if rt::memchr(&program.data,0).is_some() {
+            if !self.loads.is_empty() { return None; }
+            message(&[b"program file contains NUL bytes"]);
+            cli::exit(2)
+        }
+        parse::compile(&program.data,&self.named)
     }
     fn load(&mut self) -> bool {
         for &(slot,raw,file) in &self.loads {
@@ -185,7 +212,7 @@ fn runtime_error(input: &input::Input, v: V) {
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let Some(mut opt) = Options::parse(args) else { cli::original(args) };
-    let Some((expr,slots)) = parse::compile(opt.filter,&opt.named) else { cli::original(args) };
+    let Some((expr,slots)) = opt.compile() else { cli::original(args) };
     // From here on, argument files and stdin may have been consumed.
     if !opt.load() { return 2; }
     let mut vars: Vec<V> = opt.named.items.iter().map(|p| p.1.clone()).collect();

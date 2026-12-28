@@ -4,6 +4,9 @@ printf '%s\n' '{"a":1,"b":[false,true,null,{},[]]}' | jq -C --indent 1 .
 printf '%s\n' '{"items":[{"name":"red","n":1},{"name":"blue","n":4}]}' | jq -r --argjson min 2 '.items[] | select(.n >= $min) | "\(.name): \(.n)"'
 jq -cn --arg x A --argjson data '[1,2]' --args '{$x, $data, args:$ARGS}' hello -- -x
 jq -cn --jsonargs '$ARGS.positional | map(type)' true '["b"]' 5
+!printf '%s\n' '#!/usr/bin/jq -f' 'def keep($n; f): map(select(f >= $n));' 'keep($min; .n)' > query; printf '%s\n' '[{"n":1},{"n":3}]' | jq -cf query --argjson min 2
+jq -nc 'def twice(f): f|f; def bump($n): .+$n; 10|twice(. as $x | bump(1, $x))'
+jq -nc '1 as $x | def f: $x; def g: f; def f($k): .[$k]; def f: 2; {a:0} | f("a") = [f,g]'
 jq -nrc --rawfile a nonl --slurpfile b empty '[$a, $b, $a | type]'
 jq -Rrc '[input_filename,input_line_number,length,utf8bytelength,ascii_upcase]' utf nonl
 jq -Rsc 'split("\n") | map(select(length > 0)) | reverse[:3]' t
@@ -35,5 +38,6 @@ jq -nc '[try (1/0) catch ., ("oops"|tonumber?), ("[1,2]"|fromjson)]'
 printf '%s\n' '{"a":1}' '[1,]' | jq -c .
 printf '%s\n' '1' '{"a":2}' 'true' | jq -c '.a'
 jq -n --argjson a bad '$a'
+jq -nf missing
 jq -c . missing
 jq -n '123' > /dev/full

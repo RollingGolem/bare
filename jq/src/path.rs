@@ -35,6 +35,7 @@ impl Expr {
         match self {
             Dot => true,
             Index(a,..) | Each(a,_) | Try(a,None) => a.is_path(),
+            Bind(_,_,body) => body.is_path(),
             Binary(Op::Pipe|Op::Comma,a,b) => a.is_path() && b.is_path(),
             If(_,a,b) => a.is_path() && b.is_path(),
             Call(Func::Recurse,a) => a.is_empty(),
@@ -66,6 +67,10 @@ impl Expr {
             }),
             Binary(Op::Comma,a,b) => { a.visit(ctx,input,path,visit)?; b.visit(ctx,input,path,visit) }
             Binary(Op::Pipe,a,b) => a.visit(ctx,input,path,&mut |ctx,path,x| b.visit(ctx,x,path,visit)),
+            Bind(value,pat,body) => value.eval(ctx,input.clone(),&mut |ctx,x| {
+                pat.store(ctx,x)?;
+                body.visit(ctx,input,path,visit)
+            }),
             If(cond,yes,no) => cond.eval(ctx,input.clone(),&mut |ctx,x| (if x.truth() { yes } else { no }).visit(ctx,input,path,visit)),
             Try(body,None) => {
                 let mut downstream = false;

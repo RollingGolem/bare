@@ -2,7 +2,7 @@ use super::*;
 use parse::Pattern;
 
 impl Pattern {
-    fn store(&self,ctx:&mut Context,value:V) -> Result {
+    pub fn store(&self,ctx:&mut Context,value:V) -> Result {
         match self {
             Pattern::Slot(i) => ctx.vars[*i] = value,
             Pattern::Many(parts) => for (key,pat) in parts { pat.store(ctx,value.get(key)?)?; },
