@@ -553,7 +553,7 @@ fn quote_for(o: &Opts, s: &[u8], out: &mut Vec<u8>) {
     if !o.control { let t = out.split_off(from); let u = loc::cur(0).utf8; let mut i = 0; while i < t.len() { let (c, n) = loc::decode(&t, i, u); if printable(c) { out.extend(&t[i..i + n]); } else { out.push(b'?'); } i += n; } }
 }
 /// Compares runs of digits as numbers, and what follows a name's last real part last.
-fn version(a: &[u8], b: &[u8]) -> Ordering {
+pub(crate) fn version(a: &[u8], b: &[u8]) -> Ordering {
     if a == b { return Ordering::Equal; }
     for s in [&b""[..], b".", b".."] { if a == s { return Ordering::Less; } if b == s { return Ordering::Greater; } }
     match (a[0] == b'.', b[0] == b'.') { (true, false) => return Ordering::Less, (false, true) => return Ordering::Greater, _ => {} }
