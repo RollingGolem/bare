@@ -173,7 +173,12 @@ impl Runner {
             env.push(core::ptr::null());
             env.as_ptr()
         } else { unsafe { rt::ENVP } };
-        let input = if self.tty { let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) }; if fd < 0 { let e = sys::strerr(sys::errno()); self.quit(1, &[b"/dev/tty: ", &e]); } fd } else { self.input };
+        let input = if self.tty {
+            let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) };
+            // GNU's child aborts before exec. Preserve the exit status without crashing.
+            if fd < 0 { let e = sys::strerr(sys::errno()); self.quit(125, &[&named(b"/dev/tty"), b": ", &e]); }
+            fd
+        } else { self.input };
         let r = proc::start(&argv, envp, -1, [input, -1]);
         if self.tty { unsafe { sys::close(input) }; }
         match r {
