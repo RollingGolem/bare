@@ -1,5 +1,5 @@
 // Build the multicall binary first. Uses private files and a closed pipe.
-use std::{fs, io::{self, Read, Write}, process::Command};
+use std::{fs, io::{self, Read, Write}, os::unix::fs::MetadataExt, process::Command};
 
 #[test]
 fn handoff_preserves_input_and_never_publishes_a_prefix() {
@@ -15,6 +15,7 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         ("; import os; os.write(2, b'once'); list({1,2})", false, 0),
     ] {
         fs::write(&log, "before").unwrap();
+        let before = log.metadata().unwrap();
         let (mut input, mut writer) = io::pipe().unwrap();
         writer.write_all(b"input").unwrap();
         drop(writer);
@@ -26,6 +27,10 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         let mut left = String::new();
         input.read_to_string(&mut left).unwrap();
         assert_eq!(result.status.code(), Some(status), "{result:?}");
+        if status == 125 {
+            let now = log.metadata().unwrap();
+            assert_eq!((now.ino(), now.ctime(), now.ctime_nsec()), (before.ino(), before.ctime(), before.ctime_nsec()));
+        }
         if suffix.contains("os.write") { assert_eq!(result.stderr, b"once"); }
         let observed = (left, fs::read_to_string(&log).unwrap(), result.stdout);
         assert_eq!(observed, if status == 125 {
@@ -61,6 +66,29 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
     assert_eq!(fs::read_to_string(&log).unwrap(), "before!!");
     fs::remove_file(log).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn live_socket_is_left_to_the_original() {
+    use std::{net::Shutdown, os::{fd::OwnedFd, unix::net::UnixStream}};
+    for native in [true, false] {
+        let (mut peer, mut input) = UnixStream::pair().unwrap();
+        peer.write_all(b"message").unwrap();
+        peer.shutdown(Shutdown::Write).unwrap();
+        let mut cmd = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"));
+        cmd.env_clear().stdin(OwnedFd::from(input.try_clone().unwrap()))
+            .stdout(OwnedFd::from(input.try_clone().unwrap()));
+        if native { cmd.env("BARE_PY_ONLY", "1"); }
+        let r = cmd.args(["-c", "import sys; print(sys.stdin.read()); list({1,2})"]).output().unwrap();
+        assert_eq!(r.status.code(), Some(if native { 125 } else { 0 }), "{r:?}");
+        let mut unread = String::new();
+        input.read_to_string(&mut unread).unwrap();
+        assert_eq!(unread, if native { "message" } else { "" });
+        input.shutdown(Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, if native { "" } else { "message\n" });
+    }
 }
 
 #[test]
