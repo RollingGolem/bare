@@ -127,23 +127,9 @@ impl Fse {
         self.predefined = false;
         self.table.resize(size, Step::default());
         let mut next = [0u16; 53];
-        let mut high = size;
         if prob.iter().filter(|&&n| n != 0).count() < 2 { return None; }
-        for (s, &n) in prob.iter().enumerate() {
-            next[s] = n.unsigned_abs();
-            if n < 0 { high -= 1; self.table[high].value = s as u32; }
-        }
-        let mut i = 0;
-        let step = size / 2 + size / 8 + 3;
-        for (s, &n) in prob.iter().enumerate() {
-            for _ in 0..n {
-                self.table[i].value = s as u32;
-                loop {
-                    i = (i + step) & (size - 1);
-                    if i < high { break; }
-                }
-            }
-        }
+        for (s, &n) in prob.iter().enumerate() { next[s] = n.unsigned_abs(); }
+        spread(log, prob, |i, s| self.table[i].value = s as u32);
         for t in &mut self.table {
             let n = &mut next[t.value as usize];
             t.bits = log - n.ilog2() as u8;
@@ -151,6 +137,25 @@ impl Fse {
             *n += 1;
         }
         Some(())
+    }
+}
+
+pub(super) fn spread(log: u8, prob: &[i16], mut set: impl FnMut(usize, usize)) {
+    let size = 1usize << log;
+    let mut high = size;
+    for (s, &n) in prob.iter().enumerate() {
+        if n < 0 { high -= 1; set(high, s); }
+    }
+    let mut i = 0;
+    let step = size / 2 + size / 8 + 3;
+    for (s, &n) in prob.iter().enumerate() {
+        for _ in 0..n {
+            set(i, s);
+            loop {
+                i = (i + step) & (size - 1);
+                if i < high { break; }
+            }
+        }
     }
 }
 
@@ -273,7 +278,7 @@ impl Huffman {
             let table: &[u32; 2048] = self.pairs.as_slice().try_into().unwrap();
             if self.shift >= 59 && rt::cpu().seven_b & (1 << 8) != 0 {
                 let count = unsafe { Self::doubles(table, &mut bits, &mut self.literals, part) };
-                for i in 0..4 { at[i] += count; }
+                for pos in &mut at { *pos += count; }
             }
             while (0..4).all(|i| bits[i].left >= 57 && at[i] + 10 <= end[i]) {
                 // The low bit records how many of the upper 55 bits we used.

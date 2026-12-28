@@ -6,10 +6,19 @@ const BUFFER: usize = 128 << 10;
 const MAX_FRAME: usize = 1 << 30;
 const COPY: usize = 32;
 mod checksum;
+mod encode;
 mod entropy;
+pub use encode::encode;
 use entropy::{Bits, Fse, Huffman, STATES};
 
 pub const MAGIC: &[u8] = b"\x28\xb5\x2f\xfd";
+
+fn large_pages(data: &mut Vec<u8>) {
+    // Include the final partial page so mremap can grow the mapping.
+    if data.capacity() >= 2 << 20 {
+        unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); }
+    }
+}
 
 fn take<'a>(src: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
     let (part, rest) = src.split_at_checked(n)?;
@@ -86,10 +95,7 @@ impl Decoder {
         let capacity = size.filter(|&s| s <= retain).unwrap_or(rolling);
         let mut data = Vec::new();
         if data.try_reserve_exact(capacity + COPY).is_err() { data.try_reserve_exact(rolling + COPY).ok()?; }
-        // Advise the whole mapping, including its final partial page, so mremap can grow it.
-        if data.capacity() >= 2 << 20 {
-            unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); }
-        }
+        large_pages(&mut data);
         Some(Box::new(Self {
             first, end, window, size, check: flags & 4 != 0, pos: first, last: false,
             state: Tables::new(), hash: checksum::SEED, block: Vec::new(), base: 0,
