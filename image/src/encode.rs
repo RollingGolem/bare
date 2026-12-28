@@ -34,7 +34,7 @@ impl Palette {
 }
 
 fn scale(c: u16) -> u8 { ((c as u32 + 128)/257) as u8 }
-fn gray(p: &Pixel) -> bool { p[0] == p[1] && p[0] == p[2] }
+pub fn gray(p: &Pixel) -> bool { p[0] == p[1] && p[0] == p[2] }
 fn small(p: &Pixel) -> bool { p[..3].iter().all(|v| v % 257 == 0) }
 
 struct Mode {
@@ -52,6 +52,7 @@ impl Mode {
             for p in pixels.iter_mut() { p[3] = scale(p[3]) as u16 * 257; }
             palette = Palette::new(pixels);
         }
+        image.time |= palette.is_some();
         let mut key = None;
         let mut alpha = image.alpha;
         if let Some(mut p) = palette {
@@ -175,12 +176,14 @@ impl Writer {
         self.out.extend_from_slice(data);
         self.out.extend(self.crc.crc32b(0, &self.out[start..]).to_be_bytes());
     }
-    fn dates(&mut self, create: i64, modify: i64) {
+    fn dates(&mut self, create: i64, modify: i64, stamp: bool) {
         time::set_tz(Some(b"UTC0".to_vec()));
         let now = sys::now(0).sec;
-        let t = time::local(now);
-        let year = (t.year+1900) as u16;
-        self.chunk(b"tIME", &[(year >> 8) as u8,year as u8,(t.mon+1) as u8,t.mday as u8,t.hour as u8,t.min as u8,t.sec as u8]);
+        if stamp {
+            let t = time::local(now);
+            let year = (t.year+1900) as u16;
+            self.chunk(b"tIME", &[(year >> 8) as u8,year as u8,(t.mon+1) as u8,t.mday as u8,t.hour as u8,t.min as u8,t.sec as u8]);
+        }
         for (name,stamp) in [("create",create),("modify",modify),("timestamp",now)] {
             let t = time::local(stamp);
             self.chunk(b"tEXt", format!("date:{name}\0{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
@@ -227,7 +230,7 @@ pub fn png(image: &mut Image, crc: crc::Mode) -> Option<Vec<u8>> {
             }
             out.chunk(b"pHYs",&phys);
         }
-        if let Some((c,m)) = image.dates { out.dates(c,m); }
+        if let Some((c,m)) = image.dates { out.dates(c,m,image.time); }
         if image.page != [w,h,0,0] { out.chunk(b"caNv",image.page.map(size).as_flattened()); }
     }
     let bpp = png::channels(m.kind)*m.bits as usize;

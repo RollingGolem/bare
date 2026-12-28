@@ -7,7 +7,16 @@ fn bytes(n: i64) -> String {
     format!("{}MB", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, info: bool, mut fmt: &[u8]) -> Option<()> {
+fn resolution(p: Option<[u8;9]>, y: bool) -> String {
+    let Some(data) = p else { return String::from("72"); };
+    let i = if y { 4 } else { 0 };
+    let n = u32::from_be_bytes(data[i..i+4].try_into().unwrap());
+    if data[8] == 0 { return format!("{n}"); }
+    let v = format!("{:.*}",18-n.ilog10() as usize,n as f64/100.0);
+    String::from(v.trim_end_matches('0').trim_end_matches('.'))
+}
+
+fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, cmd: &[u8], mut fmt: &[u8]) -> Option<()> {
     let (w,h) = (image.w,image.h);
     let [pw,ph,x,y] = image.page;
     let (gray,alpha) = (image.gray(),image.alpha);
@@ -58,8 +67,8 @@ fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, info: boo
                 b"q" => b"16",
                 b"m" | b"magick" => b"PNG",
                 b"mime:type" => b"image/png",
-                b"i" if info => b"",
-                b"size" if info => return None,
+                b"i" if cmd != b"identify" => b"",
+                b"size" if cmd == b"magick" => b"0B",
                 b"i" | b"M" => path,
                 b"f" => name,
                 b"t" | b"basename" => stem,
@@ -72,8 +81,12 @@ fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, info: boo
                     if gray { 1 } else { 3 } + alpha as u8 + pseudo as u8); value.as_bytes() },
                 b"r" => { value = format!("{}Class {space} {}", if pseudo { "Pseudo" } else { "Direct" }, if alpha { "Alpha" } else { "" }); value.as_bytes() },
                 b"A" => if alpha { b"Blend" } else { b"Undefined" },
-                b"x" | b"y" if image.phys.is_none() => b"72",
-                b"U" | b"units" if image.phys.is_none() => b"Undefined",
+                b"x" | b"y" => { value = resolution(image.phys,key == b"y"); value.as_bytes() },
+                b"U" | b"units" => if image.phys.is_some_and(|p| p[8] == 1) { b"PixelsPerCentimeter" } else { b"Undefined" },
+                b"opaque" if !alpha => b"True",
+                b"opaque" if ping => b"False",
+                b"type" if ping => if gray { b"Grayscale" } else if alpha { b"TrueColorAlpha" }
+                    else if pseudo { b"Palette" } else { b"TrueColor" },
                 b"orientation" => b"Undefined",
                 b"compression" => b"Zip",
                 b"png:IHDR.bit_depth" | b"png:IHDR.bit-depth-orig" => bare::num::digits(image.bits as u64, &mut digits),
@@ -89,7 +102,8 @@ fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, info: boo
     Some(())
 }
 
-pub fn run(words: Args, info: bool, crc: crc::Mode) -> Option<Vec<u8>> {
+pub fn run(words: Args, cmd: &[u8], crc: crc::Mode) -> Option<Vec<u8>> {
+    let info = cmd != b"identify";
     let (mut fmt, mut ping) = (None, None);
     let mut files = Vec::new();
     let mut args = words.iter().copied();
@@ -113,14 +127,14 @@ pub fn run(words: Args, info: bool, crc: crc::Mode) -> Option<Vec<u8>> {
         let png = Png::read(path, ping, crc)?;
         if !ping { png.decode([0;4], &mut [], 0)?; }
         if let Some(f) = fmt {
-            format_image(&mut out, &png, path, ping, info, f)?;
+            format_image(&mut out, &png, path,ping,cmd,f)?;
         } else {
             let colors = match (png.kind, png.alpha, png.bits) {
                 (0, false, b @ 1..=8) => 1 << b,
                 (3, false, _) => png.palette.len(),
                 _ => 0,
             };
-            format_image(&mut out, &png, path, true, false, b"%i PNG %G %g %z-bit ")?;
+            format_image(&mut out, &png, path,true,cmd,b"%i PNG %G %g %z-bit ")?;
             out.extend_from_slice(if png.gray() { b"Grayscale Gray " } else { b"sRGB " });
             if colors > 0 { out.extend(format!("{colors}c ").as_bytes()); }
             let end = sys::now(1);

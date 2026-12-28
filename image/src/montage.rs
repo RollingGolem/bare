@@ -2,31 +2,6 @@ use super::*;
 use resize::Geometry;
 use transform::{Image,number};
 
-fn background(s: &[u8]) -> Option<Pixel> {
-    let mut c = [0;4];
-    c[3] = 65535;
-    match s {
-        b"black" => {}
-        b"white" => c = WHITE,
-        b"none" | b"transparent" => c[3] = 0,
-        b"gray" => c[..3].fill(126*257),
-        b"grey" => c[..3].fill(190*257),
-        b"gray50" | b"grey50" => c[..3].fill(127*257),
-        b"red" => c[0] = 65535,
-        b"blue" => c[2] = 65535,
-        [b'#', rgb @ ..] if matches!(rgb.len(),3|6) => {
-            let n = rgb.len()/3;
-            for (v,b) in c.iter_mut().zip(rgb.chunks_exact(n)) {
-                if !b.iter().all(u8::is_ascii_hexdigit) { return None; }
-                let value = u8::from_str_radix(core::str::from_utf8(b).ok()?,16).ok()?;
-                *v = value as u16 * if n == 1 { 4369 } else { 257 };
-            }
-        }
-        _ => return None,
-    }
-    Some(c)
-}
-
 fn layout(n: usize, tile: Option<Arg>) -> Option<(usize,usize)> {
     let (mut cols,mut rows) = if let Some(t) = tile {
         let g = Geometry::parse(t)?;
@@ -46,7 +21,7 @@ pub fn render(args: Args, crc: crc::Mode) -> Option<Image> {
         match a {
             b"-tile" if tile.is_none() => tile = Some(words.next()?),
             b"-geometry" if geo.is_none() => geo = Some(words.next()?),
-            b"-background" if color.is_none() => color = Some(background(words.next()?)?),
+            b"-background" if color.is_none() => color = Some(transform::background(words.next()?)?),
             _ if filename(a) => files.push(a),
             _ => return None,
         }
@@ -104,5 +79,5 @@ pub fn render(args: Args, crc: crc::Mode) -> Option<Image> {
             }
         }
     }
-    Some(Image { w,h,pixels, alpha: bg[3] != 65535, bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, strip: false })
+    Some(Image { w,h,pixels, alpha: bg[3] != 65535, bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, time: false, strip: false })
 }

@@ -6,13 +6,38 @@ pub struct Image {
     pub w: usize, pub h: usize, pub pixels: Vec<Pixel>,
     pub alpha: bool, pub bg: Pixel, pub chrm: bool,
     pub page: [usize; 4], pub phys: Option<[u8;9]>, pub dates: Option<(i64,i64)>,
-    pub strip: bool,
+    pub time: bool, pub strip: bool,
 }
 
 pub fn number(s: &[u8]) -> Option<usize> {
     if s.is_empty() || s.len() > 5 || !s.iter().all(u8::is_ascii_digit) { return None; }
     let n = s.iter().fold(0, |n,&c| n*10 + (c-b'0') as usize);
     (n <= 32768).then_some(n)
+}
+
+pub fn background(s: &[u8]) -> Option<Pixel> {
+    let mut c = [0;4];
+    c[3] = 65535;
+    match s {
+        b"black" => {}
+        b"white" => c = WHITE,
+        b"none" | b"transparent" => c[3] = 0,
+        b"gray" => c[..3].fill(126*257),
+        b"grey" => c[..3].fill(190*257),
+        b"gray50" | b"grey50" => c[..3].fill(127*257),
+        b"red" => c[0] = 65535,
+        b"blue" => c[2] = 65535,
+        [b'#', rgb @ ..] if matches!(rgb.len(),3|6) => {
+            let n = rgb.len()/3;
+            for (v,b) in c.iter_mut().zip(rgb.chunks_exact(n)) {
+                if !b.iter().all(u8::is_ascii_hexdigit) { return None; }
+                let value = u8::from_str_radix(core::str::from_utf8(b).ok()?,16).ok()?;
+                *v = value as u16 * if n == 1 { 4369 } else { 257 };
+            }
+        }
+        _ => return None,
+    }
+    Some(c)
 }
 
 fn crop(geo: &[u8]) -> Option<[usize;4]> {
@@ -52,12 +77,26 @@ fn render(mut args: Args, jpeg: bool, crc: crc::Mode) -> Option<Image> {
     if strip { args = &args[..args.len()-1]; }
     let reset = args.last().copied() == Some(b"+repage");
     if reset { args = &args[..args.len()-1]; }
-    let mut resize = None;
+    let (mut resize,mut color) = (None,None);
     let (files, rect, side) = match args {
-        [path] if jpeg && filename(path) => (args,None,false),
+        [path] if filename(path) => (args,None,false),
         [path, b"-resize", geo] if filename(path) => { resize = Some(*geo); (&args[..1], None, false) }
+        [path, b"-crop", geo, b"+repage", b"-resize", size] if filename(path) => {
+            resize = Some(*size);
+            (&args[..1],Some(crop(geo)?),false)
+        }
         [path, b"-crop", geo] if filename(path) => (&args[..1], Some(crop(geo)?), false),
-        [files @ .., op @ (b"+append" | b"-append")] if files.len() >= 2 => (files, None, op == b"+append"),
+        [files @ .., op @ (b"+append" | b"-append")] => {
+            let files = match files {
+                [b"-background", c, paths @ ..] | [paths @ .., b"-background", c] => {
+                    color = Some(background(c)?);
+                    paths
+                }
+                _ => files,
+            };
+            if files.len() < 2 { return None; }
+            (files,None,op == b"+append")
+        }
         _ => return None,
     };
     let inputs = read(files,crc)?;
@@ -72,12 +111,12 @@ fn render(mut args: Args, jpeg: bool, crc: crc::Mode) -> Option<Image> {
         h = ch.min(h.checked_sub(y)?);
         page = [first.w,first.h,x,y];
     }
-    if reset { page = [w,h,0,0]; }
-    let bg = if jpeg && files.len() == 1 { WHITE } else { first.bg? };
+    if reset || resize.is_some() { page = [w,h,0,0]; }
+    let bg = if jpeg && files.len() == 1 { WHITE } else { color.or(first.bg)? };
     let mut image = Image {
-        w,h, pixels: allocate(w,h,bg)?, alpha: inputs.iter().any(|p| p.alpha),
-        bg, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
-        dates: Some((first.file.ctime,first.file.mtime)), strip,
+        w,h, pixels: allocate(w,h,bg)?, alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
+        bg, chrm: first.chrm || !encode::gray(&bg) || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
+        dates: Some((first.file.ctime,first.file.mtime)), time: first.time || rect.is_some() || files.len()>1, strip,
     };
     let indexed = first.indexed();
     let wide = first.bits == 16;

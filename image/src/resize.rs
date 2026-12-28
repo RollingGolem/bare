@@ -154,7 +154,8 @@ fn default_kernel(complex: bool, zoom: bool) -> Kernel {
 
 pub fn apply(image: &mut transform::Image, geo: &[u8], indexed: bool, wide: bool) -> Option<()> {
     let (w,h) = Geometry::parse(geo)?.dimensions(image.w,image.h);
-    if (w,h) == (image.w,image.h) { return None; }
+    if (w,h) == (image.w,image.h) { return Some(()); }
+    image.time = true;
     let mut pixels = transform::allocate(w,h,[0;4])?;
     let kernel = default_kernel(image.alpha || indexed,w*h > image.w*image.h);
     pass(Source::Input(&image.pixels),(image.w,image.h),(w,h),kernel,image.alpha,|x,y,v| {

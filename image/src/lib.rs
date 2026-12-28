@@ -1,4 +1,4 @@
-//! The single-image PNG paths of Fedora ImageMagick.
+//! Single-frame PNG workflows on Fedora ImageMagick 7.1.2-38 Q16-HDRI.
 #![no_std]
 #[macro_use]
 extern crate alloc;
@@ -20,6 +20,7 @@ const MAX_PIXELS: usize = 16 << 20;
 
 fn filename(path: &[u8]) -> bool {
     !path.is_empty() && path.len() <= 900 && !matches!(path[0], b'-' | b'+' | b' ') &&
+        cli::base(path).iter().rposition(|&c| c == b'.').is_some_and(|i| i > 0) &&
         path.iter().all(|c| c.is_ascii_alphanumeric() || b"_./- ".contains(c))
 }
 
@@ -52,24 +53,30 @@ fn stock(crc: crc::Mode) -> Option<()> {
             p = p.add(1);
         }
     }
+    rt::getenv(b"HOME")?;
     for (var, suffix) in [(b"HOME".as_slice(), b"/.config/ImageMagick".as_slice()), (b"XDG_CONFIG_HOME", b"/ImageMagick")] {
         if let Some(home) = rt::getenv(var) {
-            if home.len() > 900 || !matches!(sys::stat_at(fs::CWD, &[home, suffix, b"\0"].concat(), false), Err(sys::ENOENT)) { return None; }
+            if !home.starts_with(b"/") || home.len() > 900 || !matches!(sys::stat_at(fs::CWD, &[home, suffix, b"\0"].concat(), false), Err(sys::ENOENT)) { return None; }
         }
     }
-    let mut buf = [0; 8876];
+    let config = b"/usr/lib64/ImageMagick-7.1.2/config-Q16HDRI".as_slice();
+    let mut buf = [0;10501];
     for (name, len, check) in [
-        (b"/policy.xml".as_slice(), 8876, 0x76cf65cb), (b"/log.xml", 1622, 0x17dd4ed5), (b"/colors.xml", 1383, 0xcc19986e)
+        (b"/policy.xml".as_slice(), 8876, 0x76cf65cb), (b"/log.xml", 1622, 0x17dd4ed5),
+        (b"/colors.xml", 1383, 0xcc19986e), (b"/configure.xml", 10501, 0x512b685a),
     ] {
-        for dir in [b"/usr/share/ImageMagick-7".as_slice(), b"/usr/lib64/ImageMagick-7.1.2/config-Q16HDRI", b"/usr/share/doc/ImageMagick-7"] {
-            if !matches!(sys::stat_at(fs::CWD, &[dir, name, b"\0"].concat(), false), Err(sys::ENOENT)) { return None; }
-        }
-        let path = &[b"/etc/ImageMagick-7".as_slice(), name].concat();
+        let dir = if name == b"/configure.xml" { config } else {
+            for dir in [b"/usr/share/ImageMagick-7".as_slice(), config, b"/usr/share/doc/ImageMagick-7"] {
+                if !matches!(sys::stat_at(fs::CWD, &[dir, name, b"\0"].concat(), false), Err(sys::ENOENT)) { return None; }
+            }
+            b"/etc/ImageMagick-7"
+        };
+        let path = &[dir,name].concat();
         let (file, st) = fs::checked_regular(path, &sys::do_stat(path, false)?).ok()?;
         if st.uid != 0 || st.mode & 0o022 != 0 || st.size != len as i64 { return None; }
         fs::pread(file.0, 0, &mut buf[..len]).ok()?;
         if crc.crc32b(0, &buf[..len]) != check { return None; }
-        if name == b"/policy.xml" { open_policy(&buf)?; }
+        if name == b"/policy.xml" { open_policy(&buf[..len])?; }
     }
     Some(())
 }
@@ -83,8 +90,8 @@ fn dispatch(args: Args) -> Option<i32> {
     let crc = crc::Mode::new(false, true);
     stock(crc)?;
     let data = match name {
-        b"identify" => identify::run(words, false, crc)?,
-        b"magick" | b"convert" if words.last()? == b"info:" => identify::run(&words[..words.len()-1], true, crc)?,
+        b"identify" => identify::run(words,name,crc)?,
+        b"magick" | b"convert" if words.last()? == b"info:" => identify::run(&words[..words.len()-1],name,crc)?,
         b"magick" | b"convert" | b"montage" => { transform::run(words,name == b"montage",crc)?; Vec::new() }
         _ => return None,
     };
