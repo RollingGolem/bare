@@ -7,6 +7,7 @@ pub mod cli;
 pub mod crc;
 pub mod crew;
 pub mod date;
+pub mod decimal;
 pub mod fs;
 pub mod heap;
 pub mod ids;
