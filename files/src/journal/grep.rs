@@ -60,7 +60,7 @@ enum Op {
     Repeat(usize, u8, bool, Mode), // body, quantifier, parenthesized, order
 }
 use Op::*;
-struct Node { op: Op, hit: Hit, next: Hit, required: Option<u8>, min: u16 }
+struct Node { op: Op, hit: Hit, next: Hit, required: Option<u8>, min: u16, anchored: bool }
 
 struct Automaton { mask: [u64; 258], follow: [u64; 64], starts: u64, ends: u64, budget: u32 }
 impl Automaton {
@@ -209,21 +209,21 @@ impl Grep {
     }
 
     fn push(&mut self, op: Op) -> usize {
-        let (required, min) = match op {
-            Byte(c) => (Some(c), 1),
-            Dot => (None, 1),
+        let (required, min, anchored) = match op {
+            Byte(c) => (Some(c), 1, false),
+            Dot => (None, 1, false),
             Cat(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                (b.required.or(a.required), a.min + b.min)
+                (b.required.or(a.required), a.min + b.min, a.anchored)
             }
             Alt(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                (if a.required == b.required { a.required } else { None }, a.min.min(b.min))
+                (if a.required == b.required { a.required } else { None }, a.min.min(b.min), a.anchored && b.anchored)
             }
-            Repeat(a, b'+', ..) => (self.node(a).required, self.node(a).min),
-            _ => (None, 0),
+            Repeat(a, b'+', ..) => (self.node(a).required, self.node(a).min, self.node(a).anchored),
+            _ => (None, 0, matches!(op, Start)),
         };
-        self.nodes.push(Node { op, hit: NO, next: NO, required, min });
+        self.nodes.push(Node { op, hit: NO, next: NO, required, min, anchored });
         self.nodes.len()-1
     }
 
@@ -384,9 +384,14 @@ impl Grep {
     pub fn matches(&mut self, s: &[u8]) -> Option<bool> {
         // Leave room for both sentinels above the last message offset.
         if s.len() + b"MESSAGE=".len() > 64 << 10 { return None; }
-        let root = self.nodes.len()-1;
-        let Some(max_start) = s.len().checked_sub(self.node(root).min as usize) else { return Some(false); };
-        let last = if let Some(b) = self.node(root).required {
+        let root = self.nodes.last()?;
+        let Some(max_start) = s.len().checked_sub(root.min as usize) else { return Some(false); };
+        let max_start = if root.anchored { 0 } else { max_start };
+        // PCRE2 skips the required-byte check on long anchored subjects.
+        // A missing byte must not mask a match-limit error in that case.
+        let last = if root.anchored && s.len() >= 5000 {
+            0
+        } else if let Some(b) = root.required {
             let mut at = rt::memrchr(s, b);
             if self.fold && b.is_ascii_lowercase() { at = at.max(rt::memrchr(s, b.to_ascii_uppercase())); }
             let Some(i) = at else { return Some(false); };
