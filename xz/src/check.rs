@@ -65,6 +65,7 @@ fn tail(mut x: u64, bytes: &[u8]) -> u64 {
 }
 
 fn crc64(sum: u64, bytes: &[u8]) -> u64 {
+    #[expect(unsafe_code, reason = "PCLMULQDQ checked before dispatch")]
     if bytes.len() >= 64 && rt::cpu().one & 2 != 0 { !unsafe { fold(!sum, bytes) } }
     else { !tail(!sum, bytes) }
 }
@@ -77,14 +78,14 @@ const fn power(mut n: usize) -> u64 {
 }
 
 #[target_feature(enable = "pclmulqdq")]
-unsafe fn fold(sum: u64, bytes: &[u8]) -> u64 {
+fn fold(sum: u64, bytes: &[u8]) -> u64 {
     let wide = _mm_set_epi64x(const { power(511) as i64 }, const { power(575) as i64 });
     let narrow = _mm_set_epi64x(const { power(127) as i64 }, const { power(191) as i64 });
     let mul = |x, y, k| _mm_xor_si128(y, _mm_xor_si128(
         _mm_clmulepi64_si128(x, k, 0), _mm_clmulepi64_si128(x, k, 17)));
     let (chunks, rest) = bytes.as_chunks::<64>();
     let (first, chunks) = chunks.split_first().unwrap();
-    let vectors = |b: &[u8; 64]| core::mem::transmute::<[u8; 64], [__m128i; 4]>(*b);
+    let vectors = |b: &[u8; 64]| core::array::from_fn(|i| bare::simd::load16(&b.as_chunks::<16>().0[i]));
     let [mut a, mut b, mut c, mut d] = vectors(first);
     a = _mm_xor_si128(a, _mm_cvtsi64_si128(sum as i64));
     for block in chunks {
@@ -95,5 +96,5 @@ unsafe fn fold(sum: u64, bytes: &[u8]) -> u64 {
         d = mul(d, h, wide);
     }
     let x = mul(mul(mul(a, b, narrow), c, narrow), d, narrow);
-    tail(tail(0, &core::mem::transmute::<__m128i, [u8; 16]>(x)), rest)
+    tail(tail(0, &bare::simd::bytes16(x)), rest)
 }

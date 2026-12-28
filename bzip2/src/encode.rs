@@ -104,6 +104,7 @@ impl Writer {
         let (mut alphabet, used) = alphabet(masks);
         let alphabet = &mut alphabet[..used];
         let len = if rt::has(2) {
+            #[expect(unsafe_code, reason = "AVX-512BW checked before dispatch")]
             unsafe { ranks_wide(data, rows, alphabet) }
         } else {
             ranks(data, rows, alphabet[0], used, |b| {
@@ -235,7 +236,7 @@ fn lengths(freq: &mut [u32], lengths: &mut [u8]) {
 }
 
 #[target_feature(enable = "avx512f,avx512bw")]
-unsafe fn ranks_wide(data: &[u8], rows: &mut [u32], alphabet: &[u8]) -> usize {
+fn ranks_wide(data: &[u8], rows: &mut [u32], alphabet: &[u8]) -> usize {
     use core::arch::x86_64::*;
     let mut inverse = [0; 256];
     for (i, &b) in alphabet.iter().enumerate() { inverse[b as usize] = i as u8; }
@@ -243,9 +244,9 @@ unsafe fn ranks_wide(data: &[u8], rows: &mut [u32], alphabet: &[u8]) -> usize {
         let r = inverse[b as usize];
         let limit = _mm512_set1_epi8(r as i8);
         for chunk in inverse.as_chunks_mut::<64>().0 {
-            let v = _mm512_loadu_si512(chunk.as_ptr().cast());
+            let v = bare::simd::load64(chunk);
             let next = _mm512_mask_add_epi8(v, _mm512_cmplt_epu8_mask(v, limit), v, _mm512_set1_epi8(1));
-            _mm512_storeu_si512(chunk.as_mut_ptr().cast(), _mm512_maskz_mov_epi8(_mm512_cmpneq_epu8_mask(v, limit), next));
+            *chunk = bare::simd::bytes64(_mm512_maskz_mov_epi8(_mm512_cmpneq_epu8_mask(v, limit), next));
         }
         r as u32
     })

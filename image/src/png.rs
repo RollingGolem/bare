@@ -24,8 +24,9 @@ fn expand(mut src: &[u8], dst: &mut [Pixel], alpha: bool) -> usize {
                                6,6,7,7,8,8,-1,-1,9,9,10,10,11,11,-1,-1);
     let mut at = 0;
     let n = if alpha { 4 } else { 3 };
-    while at+4 <= dst.len() && src.len() >= 16 {
-        let raw = unsafe { _mm_loadu_si128(src.as_ptr().cast()) };
+    for out in dst.as_chunks_mut::<4>().0 {
+        let Some(raw) = src.first_chunk::<16>() else { break };
+        let raw = bare::simd::load16(raw);
         let v = if alpha {
             let p = _mm256_cvtepu8_epi16(raw);
             _mm256_or_si256(p,_mm256_slli_epi16::<8>(p))
@@ -33,7 +34,10 @@ fn expand(mut src: &[u8], dst: &mut [Pixel], alpha: bool) -> usize {
             let p = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(raw),map);
             _mm256_or_si256(p,_mm256_set1_epi64x(-1<<48))
         };
-        unsafe { _mm256_storeu_si256(dst[at..].as_mut_ptr().cast(),v); }
+        let bytes = bare::simd::bytes32(v);
+        for (pixel, data) in out.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            *pixel = data.as_chunks::<2>().0.first_chunk::<4>().unwrap().map(u16::from_le_bytes);
+        }
         at += 4;
         src = &src[4*n..];
     }
@@ -46,9 +50,8 @@ fn sub(row: &mut [u8], n: usize) -> usize {
     let tail = _mm_setr_epi8(12,13,14,12,13,14,12,13,14,12,13,14,12,13,14,-1);
     let mut carry = _mm_setzero_si128();
     let mut i = 0;
-    while i+16 <= row.len() {
-        let p = row[i..].as_mut_ptr().cast();
-        let raw = unsafe { _mm_loadu_si128(p) };
+    while let Some(p) = row[i..].first_chunk_mut::<16>() {
+        let raw = bare::simd::load16(p);
         let v = if n == 4 {
             let a = _mm_add_epi8(raw,_mm_slli_si128::<4>(raw));
             let b = _mm_add_epi8(a,_mm_slli_si128::<8>(a));
@@ -63,7 +66,7 @@ fn sub(row: &mut [u8], n: usize) -> usize {
             carry = _mm_shuffle_epi8(v,tail);
             _mm_blendv_epi8(v,raw,_mm_set_epi64x(-1<<56,0))
         };
-        unsafe { _mm_storeu_si128(p,v); }
+        *p = bare::simd::bytes16(v);
         i += if n == 4 { 16 } else { 15 };
     }
     i.max(n)
@@ -218,6 +221,7 @@ impl Png {
                 let alpha = self.kind == 6;
                 let n = if alpha { 4 } else { 3 };
                 let src = &row[x*n..];
+                #[expect(unsafe_code, reason = "AVX2 checked before dispatch")]
                 let at = if rt::has(1) { unsafe { expand(src,dst,alpha) } } else { 0 };
                 for (p,c) in dst[at..].iter_mut().zip(src[at*n..].chunks_exact(n)) {
                     *p = rgb(c);
@@ -310,6 +314,7 @@ fn unfilter(row: &mut [u8], prev: &[u8], n: usize) {
     match kind {
         0 => {}
         1 => {
+            #[expect(unsafe_code, reason = "AVX2 checked before dispatch")]
             let at = if matches!(n,3|4) && rt::has(1) { unsafe { sub(row,n) } } else { n };
             for i in at..row.len() { row[i] = row[i].wrapping_add(row[i-n]); }
         }

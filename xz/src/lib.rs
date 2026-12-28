@@ -1,5 +1,6 @@
 //! XZ streams with a single LZMA2 filter. File offsets are never advanced.
 #![no_std]
+#![deny(unsafe_code)]
 
 use bare::{fs, prelude::*};
 use check::{crc32, Check};

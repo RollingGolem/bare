@@ -1,4 +1,5 @@
 // FFmpeg's default B=0, C=3/5 cubic. Keep only a vertical filter's worth of rows.
+#![forbid(unsafe_code)]
 use super::*;
 use core::arch::x86_64::*;
 
@@ -82,7 +83,7 @@ impl Scale {
                     let mut a = _mm_setzero_si128();
                     for (v,c) in s.as_chunks::<8>().0.iter().zip(k.coefficients.as_chunks::<8>().0) {
                         let x = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(i64::from_le_bytes(*v)));
-                        let c = unsafe { _mm_loadu_si128(c.as_ptr().cast()) };
+                        let c = bare::simd::shorts(c);
                         a = _mm_add_epi32(a,_mm_madd_epi16(x,c));
                     }
                     let b = _mm_hadd_epi32(a,a);
@@ -102,13 +103,13 @@ impl Scale {
             for (i,out) in row[..head].as_chunks_mut::<16>().0.iter_mut().enumerate() {
                 let mut sum = _mm256_set1_epi16(self.bias);
                 for (src,&coeff) in rows[..taps].iter().zip(&kernel.coefficients) {
-                    let part = &src[i*16..i*16+16];
-                    let x = unsafe { _mm256_loadu_si256(part.as_ptr().cast()) };
+                    let [a,b] = &src.as_chunks::<8>().0.as_chunks::<2>().0[i];
+                    let x = _mm256_set_m128i(bare::simd::shorts(b), bare::simd::shorts(a));
                     sum = _mm256_add_epi16(sum,_mm256_mulhi_epi16(x,_mm256_set1_epi16(coeff)));
                 }
                 let v = _mm256_srai_epi16::<3>(sum);
                 let packed = _mm_packus_epi16(_mm256_castsi256_si128(v),_mm256_extracti128_si256::<1>(v));
-                unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(),packed); }
+                *out = bare::simd::bytes16(packed);
             }
             for (i,pixel) in row.iter_mut().enumerate().skip(head) {
                 let mut sum = 0;

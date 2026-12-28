@@ -108,7 +108,8 @@ fn dot<const ALPHA: bool>(weights: &[f64], uncertain: &mut bool, mut sample: imp
         let gain = if gamma == 0.0 { 0.0 } else { 1.0/gamma };
         sum = _mm256_mul_pd(sum,_mm256_set_pd(1.0,gain,gain,gain));
     }
-    unsafe { core::mem::transmute::<__m128,[f32;4]>(_mm256_cvtpd_ps(sum)) }
+    let bytes = bare::simd::bytes16(_mm_castps_si128(_mm256_cvtpd_ps(sum)));
+    bytes.as_chunks::<4>().0.first_chunk::<4>().unwrap().map(f32::from_le_bytes)
 }
 
 type Sample = [f32;4];
@@ -124,6 +125,7 @@ fn resample<const ALPHA: bool>(src: Source, (sw,sh): (usize,usize), (w,h): (usiz
     let (first,second,step,stride,len) = if horizontal { (x,y,1,sw,sh) } else { (y,x,sw,1,sw) };
     let mut line = vec![[0.0f32;4];len];
     let mut uncertain = false;
+    let load = |[r,g,b,a]: Sample| _mm256_cvtps_pd(_mm_setr_ps(r,g,b,a));
     let mut draw = |src: Source,i: usize,a: &Span,start: usize| {
         for (j,p) in line.iter_mut().enumerate() {
             let at = start*step+j*stride;
@@ -132,18 +134,17 @@ fn resample<const ALPHA: bool>(src: Source, (sw,sh): (usize,usize), (w,h): (usiz
                 match src {
                     Source::File(..) => unreachable!(),
                     Source::Input(data) => {
-                        let raw = unsafe { _mm_loadl_epi64(data[pos].as_ptr().cast()) };
-                        _mm256_cvtepi32_pd(_mm_cvtepu16_epi32(raw))
+                        let packed = data[pos].map(u16::to_le_bytes);
+                        let raw = i64::from_le_bytes(*packed.as_flattened().first_chunk().unwrap());
+                        _mm256_cvtepi32_pd(_mm_cvtepu16_epi32(_mm_cvtsi64_si128(raw)))
                     }
-                    Source::Pass(data) => _mm256_cvtps_pd(unsafe { _mm_loadu_ps(data[pos].as_ptr()) }),
+                    Source::Pass(data) => load(data[pos]),
                 }
             });
         }
         for (j,b) in second.iter().enumerate() {
-            let v = dot::<ALPHA>(&b.weights,&mut uncertain,|k| {
-                let p = &line[b.start+k];
-                _mm256_cvtps_pd(unsafe { _mm_loadu_ps(p.as_ptr()) })
-            });
+            let pixels = &line[b.start..][..b.weights.len()];
+            let v = dot::<ALPHA>(&b.weights,&mut uncertain,|k| load(pixels[k]));
             if ALPHA && v[3] != 0.0 && v[3].abs() < 0.5 { uncertain = true; }
             if horizontal { put(i,j,v); } else { put(j,i,v); }
         }
@@ -179,8 +180,11 @@ fn resample<const ALPHA: bool>(src: Source, (sw,sh): (usize,usize), (w,h): (usiz
 
 fn pass(src: Source, from: (usize,usize), to: (usize,usize), kernel: Kernel, alpha: bool, mut put: impl FnMut(usize,usize,Sample)) -> Option<()> {
     if !rt::has(1) || (to.0*from.1).max(to.1*from.0) > MAX_PIXELS { return None; }
-    if alpha { unsafe { resample::<true>(src,from,to,kernel,&mut put) } }
-    else { unsafe { resample::<false>(src,from,to,kernel,&mut put) } }
+    #[expect(unsafe_code, reason = "AVX2 checked before dispatch")]
+    unsafe {
+        if alpha { resample::<true>(src,from,to,kernel,&mut put) }
+        else { resample::<false>(src,from,to,kernel,&mut put) }
+    }
 }
 
 fn default_kernel(complex: bool, zoom: bool) -> Kernel {

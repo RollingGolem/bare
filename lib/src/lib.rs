@@ -23,6 +23,7 @@ pub mod regex;
 pub mod rt;
 pub mod scan;
 pub mod sha;
+pub mod simd;
 pub mod sys;
 mod tables;
 pub mod term;

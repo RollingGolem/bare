@@ -50,8 +50,9 @@ impl Pcm {
         if x <= -1.0 { return i32::MIN; }
         let bits = if self.bytes <= 2 { self.bytes * 8 } else { 32 };
         let scale = 1u32 << (bits-1);
-        use core::arch::x86_64::{_mm_cvtss_si32, _mm_set_ss};
-        let v = unsafe { _mm_cvtss_si32(_mm_set_ss(x * scale as f32)) };
+        // A double has unit spacing here. Adding the bias rounds ties to even.
+        const BIAS: f64 = (3u64 << 51) as f64;
+        let v = (f64::from(x) * f64::from(scale) + BIAS).to_bits() as i32;
         v.min((scale-1) as i32) << (32-bits)
     }
 }

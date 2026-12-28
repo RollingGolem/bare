@@ -1,6 +1,7 @@
 //! Ethernet CRC-32 for POSIX checksums and archive integrity checks.
+#![deny(unsafe_code)]
 use core::arch::x86_64::*;
-use crate::rt;
+use crate::{rt, simd};
 
 const fn bit(x: u32) -> u32 { (x << 1) ^ if x >> 31 == 0 { 0 } else { 0x04c11db7 } }
 const TABLE: [u32; 256] = {
@@ -29,14 +30,18 @@ const fn power(n: usize) -> u64 {
     while i < n { x = bit(x); i += 1; }
     x as u64
 }
-const fn factors(n: usize, reflect: bool) -> __m128i {
-    let k = if reflect { [power(n + 63).reverse_bits(), power(n - 1).reverse_bits()] }
-    else { [power(n), power(n + 64)] };
-    unsafe { core::mem::transmute::<[u64; 2], __m128i>(k) }
+const fn factors(n: usize, reflect: bool) -> [u64; 2] {
+    if reflect { [power(n + 63).reverse_bits(), power(n - 1).reverse_bits()] }
+    else { [power(n), power(n + 64)] }
+}
+#[target_feature(enable = "sse2")]
+fn factor<const N: usize, const REFLECT: bool>() -> __m128i {
+    let [lo,hi] = const { factors(N, REFLECT) };
+    _mm_set_epi64x(hi as i64, lo as i64)
 }
 
 #[target_feature(enable = "ssse3,pclmulqdq")]
-unsafe fn fold(a: __m128i, b: __m128i, k: __m128i) -> __m128i {
+fn fold(a: __m128i, b: __m128i, k: __m128i) -> __m128i {
     _mm_xor_si128(b, _mm_xor_si128(_mm_clmulepi64_si128(a, k, 0), _mm_clmulepi64_si128(a, k, 17)))
 }
 macro_rules! fold4 {
@@ -54,62 +59,65 @@ macro_rules! fold4 {
         (a, b, c, d, rest)
     }}
 }
-unsafe fn init<const REFLECT: bool>(sum: u32) -> __m128i {
+#[target_feature(enable = "sse2")]
+fn init<const REFLECT: bool>(sum: u32) -> __m128i {
     if REFLECT { _mm_cvtsi32_si128(sum.reverse_bits() as i32) } else { _mm_set_epi32(sum as i32, 0, 0, 0) }
 }
 #[target_feature(enable = "ssse3,pclmulqdq")]
-unsafe fn narrow<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
+fn narrow<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
     let flip = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
     let load = |p: &[u8], i| {
-        let x = _mm_loadu_si128(p.as_ptr().add(i).cast());
+        let x = simd::load16(p[i..].first_chunk().unwrap());
         if REFLECT { x } else { _mm_shuffle_epi8(x, flip) }
     };
-    let k: __m128i = const { factors(512, REFLECT) };
+    let k: __m128i = factor::<512, REFLECT>();
     let (a, b, c, d, rest) = fold4!(bytes, 16, init::<REFLECT>(sum), k, load, fold, _mm_xor_si128);
     finish::<REFLECT>([a, b, c, d], rest)
 }
 #[target_feature(enable = "ssse3,pclmulqdq")]
-unsafe fn finish<const REFLECT: bool>([a, b, c, d]: [__m128i; 4], rest: &[u8]) -> u32 {
-    let k: __m128i = const { factors(128, REFLECT) };
+fn finish<const REFLECT: bool>([a, b, c, d]: [__m128i; 4], rest: &[u8]) -> u32 {
+    let k: __m128i = factor::<128, REFLECT>();
     let mut x = fold(fold(fold(a, b, k), c, k), d, k);
     let (parts, rest) = rest.as_chunks::<16>();
     for p in parts {
-        let y = _mm_loadu_si128(p.as_ptr().cast());
+        let y = simd::load16(p);
         let flip = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
         x = fold(x, if REFLECT { y } else { _mm_shuffle_epi8(y, flip) }, k);
     }
-    let v: u128 = core::mem::transmute(x);
+    let v = u128::from_le_bytes(simd::bytes16(x));
     let last = if REFLECT { v.to_le_bytes() } else { v.to_be_bytes() };
     tail(tail(0, &last, REFLECT), rest, REFLECT)
 }
 #[target_feature(enable = "ssse3,pclmulqdq,avx2,vpclmulqdq")]
-unsafe fn avx2<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
+fn avx2<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
     let flip = _mm256_broadcastsi128_si256(_mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f));
     let load = |p: &[u8], i| {
-        let x = _mm256_loadu_si256(p.as_ptr().add(i).cast());
+        let x = simd::load32(p[i..].first_chunk().unwrap());
         if REFLECT { x } else { _mm256_shuffle_epi8(x, flip) }
     };
     let step = |a, b, k| _mm256_xor_si256(b, _mm256_xor_si256(_mm256_clmulepi64_epi128(a, k, 0), _mm256_clmulepi64_epi128(a, k, 17)));
-    let k = _mm256_broadcastsi128_si256(const { factors(1024, REFLECT) });
+    let k = _mm256_broadcastsi128_si256(factor::<1024, REFLECT>());
     let init = _mm256_zextsi128_si256(init::<REFLECT>(sum));
     let (a, b, c, d, rest) = fold4!(bytes, 32, init, k, load, step, _mm256_xor_si256);
-    let k = _mm256_broadcastsi128_si256(const { factors(512, REFLECT) });
-    finish::<REFLECT>(core::mem::transmute::<[__m256i; 2], [__m128i; 4]>([step(a, c, k), step(b, d, k)]), rest)
+    let k = _mm256_broadcastsi128_si256(factor::<512, REFLECT>());
+    let (x,y) = (step(a, c, k), step(b, d, k));
+    finish::<REFLECT>([_mm256_castsi256_si128(x), _mm256_extracti128_si256::<1>(x),
+        _mm256_castsi256_si128(y), _mm256_extracti128_si256::<1>(y)], rest)
 }
 #[target_feature(enable = "ssse3,pclmulqdq,avx512f,avx512bw,vpclmulqdq")]
-unsafe fn wide<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
+fn wide<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
     let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f));
     let load = |p: &[u8], i| {
-        let x = _mm512_loadu_si512(p.as_ptr().add(i).cast());
+        let x = simd::load64(p[i..].first_chunk().unwrap());
         if REFLECT { x } else { _mm512_shuffle_epi8(x, flip) }
     };
     let step = |a, b, k| _mm512_ternarylogic_epi32(b, _mm512_clmulepi64_epi128(a, k, 0), _mm512_clmulepi64_epi128(a, k, 17), 0x96);
-    let k = _mm512_broadcast_i32x4(const { factors(2048, REFLECT) });
+    let k = _mm512_broadcast_i32x4(factor::<2048, REFLECT>());
     let init = _mm512_zextsi128_si512(init::<REFLECT>(sum));
     let (a, b, c, d, rest) = fold4!(bytes, 64, init, k, load, step, _mm512_xor_si512);
-    let k = _mm512_broadcast_i32x4(const { factors(512, REFLECT) });
+    let k = _mm512_broadcast_i32x4(factor::<512, REFLECT>());
     let x = step(step(step(a, b, k), c, k), d, k);
-    finish::<REFLECT>(core::mem::transmute::<__m512i, [__m128i; 4]>(x), rest)
+    finish::<REFLECT>(simd::quarters(x), rest)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,6 +164,7 @@ impl Mode {
         !self.update::<true>(!crc.reverse_bits(), data).reverse_bits()
     }
     pub fn update<const REFLECT: bool>(self, sum: u32, data: &[u8]) -> u32 {
+        #[expect(unsafe_code, reason = "Mode records CPU and OS support")]
         unsafe {
             match self.0 {
                 Avx512 if data.len() >= 256 => wide::<REFLECT>(sum, data),

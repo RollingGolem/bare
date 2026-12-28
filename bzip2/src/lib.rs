@@ -1,5 +1,6 @@
 //! Streaming bzip2 with bounded block storage.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 use bare::{crc::Mode, prelude::*, rt, sys};

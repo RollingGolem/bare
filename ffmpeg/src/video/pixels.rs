@@ -196,7 +196,7 @@ impl Transform {
         if !self.cubic.is_empty() {
             for (i,scale) in self.cubic.iter_mut().enumerate() {
                 let p = self.dst.plane(i);
-                // Scale construction requires AVX2.
+                #[expect(unsafe_code, reason = "Scale construction requires AVX2")]
                 unsafe { scale.draw(input,&self.maps[i],&mut output[p.start..p.end()]); }
             }
             return;

@@ -102,16 +102,24 @@ fn dct<const FAST: bool, const SHIFT: i32>(mut p: [__m128i;8]) -> [__m128i;8] {
 
 #[target_feature(enable = "avx2")]
 fn transform<const FAST: bool>(src: &[i16;64], q: &Quant) -> Block {
-    let rows = unsafe { core::mem::transmute::<[i16;64],[__m128i;8]>(*src) };
+    let rows = core::array::from_fn(|i| bare::simd::shorts(&src.as_chunks::<8>().0[i]));
     let values = dct::<FAST,15>(dct::<FAST,11>(rows));
     let mut block = [0;64];
     for (i,row) in values.into_iter().enumerate() {
         let v = _mm256_cvtepi16_epi32(row);
-        let load = |data: &[i32;64]| unsafe { _mm256_loadu_si256(data[i*8..].as_ptr().cast()) };
+        let load = |data: &[i32;64]| {
+            let [a,b,c,d,e,f,g,h] = data.as_chunks::<8>().0[i];
+            _mm256_setr_epi32(a,b,c,d,e,f,g,h)
+        };
         let num = _mm256_add_epi32(_mm256_abs_epi32(v),load(&q.bias));
         let product = _mm256_mullo_epi32(num,load(&q.inverse));
         let n = _mm256_sign_epi32(_mm256_srlv_epi32(product,load(&q.shift)),v);
-        unsafe { _mm256_storeu_si256(block[i*8..].as_mut_ptr().cast(),n); }
+        block.as_chunks_mut::<8>().0[i] = [
+            _mm256_extract_epi32::<0>(n), _mm256_extract_epi32::<1>(n),
+            _mm256_extract_epi32::<2>(n), _mm256_extract_epi32::<3>(n),
+            _mm256_extract_epi32::<4>(n), _mm256_extract_epi32::<5>(n),
+            _mm256_extract_epi32::<6>(n), _mm256_extract_epi32::<7>(n),
+        ];
     }
     block
 }
@@ -186,6 +194,12 @@ fn planes<const N: usize>(band: &[Pixel], w: usize, h: usize, x: usize, gray: bo
 
 fn scan<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gray: bool, q: &[Quant;2]) -> Option<(Scan,bool)> {
     if !rt::has(1) { return None; }
+    #[expect(unsafe_code, reason = "AVX2 checked before dispatch")]
+    unsafe { scan_avx::<N,FAST>(input,w,h,gray,q) }
+}
+
+#[target_feature(enable = "avx2")]
+fn scan_avx<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gray: bool, q: &[Quant;2]) -> Option<(Scan,bool)> {
     let count = if gray { 1 } else if N == 8 { 3 } else { 6 };
     let mut scan = Scan { freq: [[0;257];4], tokens: Vec::new(), prev: [0;3] };
     scan.tokens.try_reserve_exact(w.div_ceil(N)*h.div_ceil(N)*count*64).ok()?;
@@ -194,7 +208,7 @@ fn scan<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gra
         let rows = band.len()/w;
         if !gray && !color { color = !band.iter().all(encode::gray); }
         for x in (0..w).step_by(N) {
-            let blocks = unsafe { planes::<N>(band,w,rows,x,gray) };
+            let blocks = planes::<N>(band,w,rows,x,gray);
             for (k,src) in blocks[..count].iter().enumerate() {
                 let c = k.saturating_sub(if N == 16 { 3 } else { 0 });
                 if c == 0 && (x+8*(k%2) >= w || 8*(k/2) >= rows) {
@@ -204,7 +218,7 @@ fn scan<const N: usize, const FAST: bool>(input: &Input, w: usize, h: usize, gra
                     scan.dc(c,q[c.min(1)].at(0,src[0] as i32*64));
                     scan.symbol(if c == 0 { 1 } else { 3 },0,0);
                 } else {
-                    scan.emit(c,&unsafe { transform::<FAST>(src,&q[c.min(1)]) });
+                    scan.emit(c,&transform::<FAST>(src,&q[c.min(1)]));
                 }
             }
         }

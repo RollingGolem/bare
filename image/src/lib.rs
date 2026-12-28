@@ -1,5 +1,6 @@
 //! Single-frame PNG workflows on Fedora ImageMagick 7.1.2-38 Q16-HDRI.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 
