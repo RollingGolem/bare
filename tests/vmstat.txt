@@ -1,0 +1,6 @@
+vmstat | awk 'NR < 3 {print} NR == 3 {print NF}'
+vmstat -awnt -S M -y 1 0
+vmstat -s -S m | awk '{$1=""; print}'
+vmstat -p /dev/no-such-vmstat-partition
+vmstat -S G
+vmstat 0
