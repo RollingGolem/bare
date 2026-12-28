@@ -7,6 +7,7 @@ pub mod cat;
 pub mod checksum;
 pub mod column;
 pub mod comm;
+pub mod cpio;
 pub mod cut;
 pub mod date;
 pub mod df;

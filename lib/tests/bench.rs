@@ -78,6 +78,7 @@ fn fixtures() {
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
+        write("names", b"small\ntext\nkeys\n");
         for name in ["out0", "out1", "err0", "err1", "é.txt", "É.txt", "e.txt", "世界"] { write(name, b""); }
         write("records", records.as_bytes());
         write("keys", keys.as_bytes());
@@ -206,6 +207,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     cli::write(b"command\tbare_ns\tbare_median_ns\tbare_cpu_us\tbare_median_cpu_us\tbare_KiB\tref_ns\tref_median_ns\tref_cpu_us\tref_median_cpu_us\tref_KiB\n");
     let mut total = 0;
     let mut tar_ready = false;
+    let mut cpio_ready = false;
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
         let words: Vec<_> = expanded.split_ascii_whitespace().collect();
@@ -222,6 +224,10 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
                 assert_eq!(run(&paths[1], &["tar", flags, name, "text"], &original_env, 1).0, 0);
             }
             tar_ready = true;
+        }
+        if tool == "cpio" && !cpio_ready {
+            assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);
+            cpio_ready = true;
         }
         // These originals launch gzip via PATH.
         let scripts = matches!(tool, "gunzip" | "zcat" | "tar");

@@ -26,6 +26,7 @@ static TOOLS: &[Tool] = &[
     ("column", "util-linux", files::column::main),
     ("comm", "coreutils", files::comm::main),
     ("cp", "coreutils", files::transfer::main),
+    ("cpio", "cpio", files::cpio::main),
     ("csplit", "coreutils", files::lines::main),
     ("curl", "curl", curl::main),
     ("cut", "coreutils", files::cut::main),

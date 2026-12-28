@@ -23,6 +23,9 @@ cmp text other
 column -t -s: text
 comm -12 keys keys
 cp text work/copy
+cpio -oHcrc --reproducible <names
+cpio -it <text.cpio
+cpio -i --only-verify-crc <text.cpio
 csplit -s -f work/p text 8192 16384
 curl -q -sS file://WORKDIR/text
 curl -q -fsS -r 17-47 -o /dev/null -w %{size_download} file://WORKDIR/text
