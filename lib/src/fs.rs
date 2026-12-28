@@ -1,5 +1,5 @@
-// All paths derived from archive bytes are relative to an open directory.
-use super::*;
+//! Owned file descriptors and operations relative to a pinned directory.
+use crate::{prelude::*, rt, sys::{self, Stat}};
 
 pub const CWD: i32 = -100;
 pub const DIRECTORY: i32 = 0o200000;
@@ -41,7 +41,7 @@ fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
 pub fn regular(dir: i32, path: &[u8], confined: bool) -> Io<Fd> {
     open2(dir, path, REGULAR, 0, if confined { 0x0c } else { 0 })
 }
-pub fn root(dirs: &[Arg]) -> Io<Fd> {
+pub fn root(dirs: &[&[u8]]) -> Io<Fd> {
     let mut base = Fd(CWD);
     for path in dirs { base = open(base.0, path, DIRECTORY | PATH, 0)?; }
     if base.0 == CWD { open(CWD, b".", DIRECTORY | PATH, 0) } else { Ok(base) }
@@ -109,8 +109,15 @@ impl Fd {
     pub fn chmod(&self, mode: u32) -> Io<()> {
         check(unsafe { rt::call(452, self.0 as usize, c"".as_ptr() as usize, mode as usize, AT_EMPTY, 0, 0) }).map(drop)
     }
-    pub fn mtime(&self, t: sys::Timespec) -> Io<()> {
-        let pair = [0, 0x3ffffffe, t.sec, t.nsec]; // UTIME_OMIT for atime
+    pub fn chown(&self, uid: u32, gid: u32) -> Io<()> {
+        check(unsafe { rt::call(260, self.0 as usize, c"".as_ptr() as usize, uid as usize, gid as usize, AT_EMPTY | 0x100, 0) }).map(drop)
+    }
+    pub fn truncate(&self, n: i64) -> Io<()> {
+        check(unsafe { rt::call(77, self.0 as usize, n as usize, 0, 0, 0, 0) }).map(drop)
+    }
+    pub fn times(&self, s: &Stat) -> Io<()> { self.set_times([s.atime, s.atimensec, s.mtime, s.mtimensec]) }
+    pub fn mtime(&self, t: sys::Timespec) -> Io<()> { self.set_times([0, 0x3ffffffe, t.sec, t.nsec]) } // omit atime
+    fn set_times(&self, pair: [i64; 4]) -> Io<()> {
         check(unsafe { rt::call(280, self.0 as usize, c"".as_ptr() as usize, pair.as_ptr() as usize, AT_EMPTY | 0x100, 0, 0) }).map(drop)
     }
 }

@@ -1,12 +1,10 @@
 // File and directory changes. Only preflight may hand the invocation back.
 use crate::*;
 use bare::cli::{Long, Options};
+use bare::fs::{Fd, Id, id, CWD, DIRECTORY as O_DIRECTORY, PATH as O_PATH, SYM as S_IFLNK};
 
 type Args<'a> = &'a [&'static [u8]];
-const CWD: i32 = -100;
-const O_DIRECTORY: i32 = 0o200000;
 const O_NOFOLLOW: i32 = 0o400000;
-const O_PATH: i32 = 0o10000000;
 const AT_EMPTY_PATH: usize = 0x1000;
 const EBADF: i32 = 9;
 const EACCES: i32 = 13;
@@ -15,7 +13,6 @@ const ENOTDIR: i32 = 20;
 const EISDIR: i32 = 21;
 const EROFS: i32 = 30;
 const ESTALE: i32 = 116;
-const S_IFLNK: u32 = 0o120000;
 
 macro_rules! opts {
     ($args:expr, $needs:literal $(, $name:literal $code:literal $takes:literal)* $(,)?) => {
@@ -53,8 +50,6 @@ fn join(dir: &[u8], file: &[u8]) -> Vec<u8> {
     let sep: &[u8] = if dir.ends_with(b"/") || dir.is_empty() { b"" } else { b"/" };
     [dir, sep, file].concat()
 }
-type Id = (u64, u64);
-fn id(st: &sys::Stat) -> Id { (st.dev, st.ino) }
 fn same(a: &sys::Stat, b: &sys::Stat) -> bool { id(a) == id(b) }
 fn result(r: isize) -> Result<i32, i32> { if r < 0 { Err(-r as i32) } else { Ok(r as i32) } }
 // An invalid descriptor tests the flag support without touching a file.
@@ -62,14 +57,6 @@ fn access_supported() -> bool {
     unsafe { sys::faccessat(-1, c"".as_ptr().cast(), 0, AT_EMPTY_PATH as i32 | 0x200) < 0 && sys::errno() == EBADF }
 }
 
-struct Fd(i32);
-impl Drop for Fd { fn drop(&mut self) { if self.0 >= 0 { unsafe { sys::close(self.0) }; } } }
-impl Fd {
-    fn close(mut self) -> Result<(), i32> {
-        let fd = core::mem::replace(&mut self.0, -1);
-        if unsafe { sys::close(fd) } == 0 { Ok(()) } else { Err(sys::errno()) }
-    }
-}
 fn openat(d: i32, p0: &[u8], flags: i32, mode: u32) -> Result<Fd, i32> {
     let fd = Fd(result(unsafe { rt::call(257, d as usize, p0.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, mode as usize, 0, 0) })?);
     if fd.0 >= 3 { return Ok(fd); }

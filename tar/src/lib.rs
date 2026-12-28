@@ -7,13 +7,12 @@ use bare::{cli, prelude::*, rt, sys::{self, Stat, S_IFDIR as DIR, S_IFREG as REG
 mod args;
 mod create;
 mod extract;
-mod fs;
 mod gzip;
 mod header;
 mod read;
 mod zstd;
 use args::*;
-use fs::*;
+use bare::fs::*;
 use header::*;
 
 type Arg = &'static [u8];

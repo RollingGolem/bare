@@ -108,7 +108,7 @@ pub(super) fn main(args: Args) -> i32 {
             Err(e) => { say(&[b"cannot open ", &named(f), b" for writing: ", &sys::strerr(e)]); failed = true; }
             Ok(fd) => {
                 failed |= !change.apply(fd.0, f);
-                if let Err(e) = fd.close() { say(&[b"failed to close ", &named(f), b": ", &sys::strerr(e)]); failed = true; }
+                if let Err(e) = fd.finish() { say(&[b"failed to close ", &named(f), b": ", &sys::strerr(e)]); failed = true; }
             }
         }
     }

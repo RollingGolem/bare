@@ -1,39 +1,18 @@
 // All changes below a directory use its open descriptor, even if the directory is renamed.
 use super::*;
 
-pub const CWD: i32 = -100;
-pub const DIRECTORY: i32 = 0o200000;
-pub const PATH: i32 = 0o10000000;
+pub use bare::fs::{Fd, CWD, DIRECTORY, PATH, SYM, Id, Io, id, kind, privileged};
 pub const NOFOLLOW: i32 = 0o400000;
 pub const NONBLOCK: i32 = 0o4000 | 0o400; // O_NONBLOCK | O_NOCTTY
-pub const AT_EMPTY: i32 = 0x1000;
 pub const NOREPLACE: u32 = 1;
 pub const EXCHANGE: u32 = 2;
-pub const SYM: u32 = 0o120000;
-pub type Id = (u64, u64);
-pub fn id(s: &Stat) -> Id { (s.dev, s.ino) }
-pub fn kind(s: &Stat) -> u32 { s.mode & sys::S_IFMT }
 pub fn isdir(s: &Stat) -> bool { kind(s) == DIR }
 pub fn trim(mut s: &[u8]) -> &[u8] { while s.len() > 1 && s.last() == Some(&b'/') { s = &s[..s.len() - 1]; } s }
 pub fn parent(s: &[u8]) -> &[u8] { match rt::memrchr(trim(s), b'/') { None => b".", Some(0) => b"/", Some(k) => trim(&s[..k]) } }
 pub fn relative(mut s: &[u8]) -> &[u8] { while s.starts_with(b"/") { s = &s[1..]; } s }
 pub fn leaf(s: &[u8]) -> &[u8] { cli::base(trim(s)) }
 
-pub type Io<T> = Result<T, i32>;
 pub fn check(r: isize) -> Io<()> { if r < 0 { Err(-r as i32) } else { Ok(()) } }
-pub struct Fd(pub i32);
-impl Drop for Fd { fn drop(&mut self) { if self.0 >= 0 { unsafe { sys::close(self.0); } } } }
-impl Fd {
-    pub fn finish(mut self) -> Io<()> { let fd = core::mem::replace(&mut self.0, -1); check(call!(3, fd)) }
-    pub fn stat(&self) -> Io<Stat> { sys::do_fstat(self.0).ok_or_else(sys::errno) }
-    pub fn chmod(&self, m: u32) -> Io<()> { check(call!(452, self.0, b"\0".as_ptr(), m, AT_EMPTY)) } // fchmodat2
-    pub fn chown(&self, u: u32, g: u32) -> Io<()> { check(call!(260, self.0, b"\0".as_ptr(), u, g, AT_EMPTY | 0x100)) }
-    pub fn times(&self, s: &Stat) -> Io<()> {
-        let t = [s.atime, s.atimensec, s.mtime, s.mtimensec];
-        check(call!(280, self.0, b"\0".as_ptr(), t.as_ptr(), AT_EMPTY | 0x100))
-    }
-    pub fn truncate(&self, n: i64) -> Io<()> { check(call!(77, self.0, n)) }
-}
 
 /// One NUL-terminated path, with the suffix relative to dir at off.
 #[derive(Clone)]
@@ -116,12 +95,4 @@ impl Path {
         if st[0] & 0x1000 == 0 { return None; }
         Some((st[17], st[18]))
     }
-}
-
-/// Delegate elevated invocations, including processes with file capabilities.
-pub fn privileged() -> bool {
-    let mut h = [0x20080522u32, 0];
-    let mut cap = [0u32; 6];
-    (unsafe { sys::geteuid() == 0 || sys::geteuid() != sys::getuid() || sys::getegid() != sys::getgid() })
-        || call!(125, h.as_mut_ptr(), cap.as_mut_ptr()) != 0 || cap[0] | cap[1] | cap[3] | cap[4] != 0
 }

@@ -5,6 +5,7 @@ mod owner;
 use crate::{about, die, named, prefix, say, usage1};
 use alloc::collections::BTreeSet;
 use bare::{cli::{self, Long, Options, Out}, prelude::*, quote::{quote, Style}, rt, sys::{self, Stat}};
+use bare::fs::{Fd, Id, id, CWD, PATH, DIRECTORY};
 use bits::Mode;
 use owner::{Accounts, Outcome::*, Owner, Pair, ANY};
 
@@ -23,11 +24,8 @@ const VERSION: Long = Long("version", 261, 0);
 const MODE_OPTIONS: &[Long] = &[CHANGES, DEREF, RECURSIVE, NO_DEREF, NO_PRESERVE, PRESERVE, QUIET, REFERENCE, SILENT, VERBOSE, HELP, VERSION];
 const OWNER_OPTIONS: &[Long] = &[RECURSIVE, CHANGES, DEREF, Long("from", 262, 1), NO_DEREF, NO_PRESERVE, PRESERVE, QUIET, SILENT, REFERENCE, VERBOSE, HELP, VERSION];
 const MINUS: &[u8] = b"ugoa+rwxXst=,01234567";
-const CWD: i32 = -100;
 const NOFOLLOW: usize = 0x100;
 const EMPTY: usize = 0x1000;
-const PATH: i32 = 0o10000000;
-const DIRECTORY: i32 = 0o200000;
 const LINK: u32 = 0o120000;
 const STALE: i32 = 116;
 const DONE: u8 = 255;
@@ -157,10 +155,6 @@ impl Report {
     }
 }
 
-type Id = (u64, u64);
-fn id(s: &Stat) -> Id { (s.dev, s.ino) }
-struct Fd(i32);
-impl Drop for Fd { fn drop(&mut self) { unsafe { sys::close(self.0); } } }
 #[derive(Clone, Copy)]
 struct File<'a> { fd: i32, name: &'a [u8], path: &'a [u8], flags: usize }
 impl File<'_> {
