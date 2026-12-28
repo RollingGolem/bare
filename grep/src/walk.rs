@@ -5,7 +5,7 @@ use bare::{cli, crew::{self, Crew, Job}, prelude::*, proc, rt, sys, thread::Lock
 use core::{cell::UnsafeCell, ptr::null_mut, sync::atomic::{AtomicBool, Ordering::*}};
 
 const CWD: i32 = -100;
-const BATCH: usize = 32;
+const BATCH: usize = 8;
 /// Files on disk like large writes.
 const FULL: usize = 256 << 10;
 /// An open folder. Its path ends in a slash, or is empty.
@@ -148,7 +148,7 @@ impl Walk {
         }
         src.split = src.regular && !stdin && !self.crew.alone() && o.max == usize::MAX && o.before.is_none() && o.after.is_none() && o.color.is_none() && !o.tab && o.rg.as_ref().map_or(true, |g| !(g.multi || g.json || g.heading || g.pass || g.halt || g.each || g.stats || g.paint.is_some() || g.link.is_some()));
         let start = if o.rg.as_ref().map_or(false, |g| g.stats || g.json) { Some(sys::now(1)) } else { None };
-        let mut f = w.file(o, path, &src, &mut |w, now| if slot.is_null() { w.printed += w.out.len().saturating_sub(w.from); w.from = 0; self.put(w); if now { unsafe { (*self.out.get()).flush() } } } else if w.out.len() > 1 << 20 { let n = (w.out.len().saturating_sub(w.from), w.out.len()); self.crew.early(self, slot, n.1 > 16 << 20, || self.put(w)); if w.out.len() < n.1 { w.printed += n.0; w.from = 0; } });
+        let mut f = w.file(o, path, &src, &mut |w, now| if slot.is_null() { w.printed += w.out.len().saturating_sub(w.from); w.from = 0; self.put(w); if now { unsafe { (*self.out.get()).flush() } } } else if w.out.len() > 128 << 10 { let n = (w.out.len().saturating_sub(w.from), w.out.len()); self.crew.early(self, slot, n.1 > 16 << 20, || self.put(w)); if w.out.len() < n.1 { w.printed += n.0; w.from = 0; } });
         f.skip = src.bin == Bin::Skip;
         if f.big > 0 {
             let big = Arc::new(Big { fd, path: path.to_vec(), size: f.big, bin: src.bin, lazy: src.lazy, hit: AtomicBool::new(false), sum: Default::default() });
@@ -344,6 +344,7 @@ impl Job for Walk {
     fn emit(&self, mut s: Piece) {
         if let Some(p) = s.part.take() { self.join(p, &mut s); }
         unsafe { (*self.out.get()).put(&mut s.out, &mut s.group, &mut s.notes) };
-        if s.out.capacity() > 0 { self.spare.with(|v| v.push(s.out)); }
+        // Not the big ones: they'd keep their memory for small results.
+        if s.out.capacity() > 0 && s.out.capacity() <= 256 << 10 { self.spare.with(|v| if v.len() < 32 { v.push(s.out) }); }
     }
 }

@@ -217,7 +217,7 @@ impl Searcher {
         let painted = r.paint.as_ref().filter(|p| fine && (!p.0[MATCH].is_empty() || !p.0[REST].is_empty()));
         if let Some(p) = painted {
             let rest = !p.0[REST].is_empty();
-            let plain = |out: &mut Vec<u8>, t: &[u8], first: bool| if rest { if first || !t.is_empty() { r.paint(out, REST, t); if first { out.truncate(out.len() - 4); } } } else { out.extend_from_slice(t) };
+            let plain = |out: &mut Vec<u8>, t: &[u8], first: bool| if rest { if first || !t.is_empty() { r.paint(out, REST, t); out.truncate(out.len() - 4); } } else { out.extend_from_slice(t) };
             let mut i = 0;
             let mut k = 0;
             while k < hits.len() {

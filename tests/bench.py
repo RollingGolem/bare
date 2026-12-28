@@ -11,7 +11,7 @@ def line(i): return f"2026-12-{i % 28 + 1:02d} 12:{i % 60:02d} src/{random.choic
 mid = '\n'.join(line(i) for i in range(20000)) + '\n'
 open('small', 'w').write(mid[:8000]); open('mid', 'w').write(mid); open('big', 'w').write(mid * 60)
 os.mkdir('many'); [open(f'many/file-{i * 7919 % 10007}.txt', 'w').close() for i in range(10000)]
-J = [l.split('|') for l in '''cat, small file|cat small
+J = [l.split('|', 1) for l in '''cat, small file|cat small
 cat, 100 MB|cat big
 cat to a pipe, 100 MB|cat big > pipe
 cat -n, 100 MB|cat -n big

@@ -11,7 +11,7 @@ const SMALL: usize = 512;
 const MAX: usize = 128 << 10;
 const CLASSES: usize = 33 + 8 * 4;
 const KEEP: usize = 8;
-const KEEP_MAX: usize = 32 << 20;
+const KEEP_MAX: usize = 4 << 20;
 /// One thread's free blocks. A block may be freed by another thread than the one that got it.
 #[repr(C)]
 pub struct Heap { /** The address of this struct, for reading at fs:0. */ me: usize, free: [*mut u8; CLASSES], cur: usize, end: usize, chunk: usize, kept: [(*mut u8, usize); KEEP] }
