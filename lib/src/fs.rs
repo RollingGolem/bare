@@ -26,6 +26,9 @@ pub fn peek_closed_stdin() -> Option<Vec<u8>> {
 }
 
 fn peek_pipe(closed: bool) -> Option<(Vec<u8>, bool)> {
+    // POLLHUP is final only on an anonymous pipe. A FIFO can acquire new writers.
+    let mut info = sys::Fs::default();
+    if unsafe { rt::call(138, 0, &mut info as *mut _ as usize, 0, 0, 0, 0) } != 0 || info.kind != 0x50495045 { return None; }
     if unsafe { sys::fcntl(0, 3, 0) } & 0o4000 != 0 { return None; }
     let capacity = unsafe { sys::fcntl(0, 1032, 0) }; // F_GETPIPE_SZ
     if !(1..=1 << 20).contains(&capacity) { return None; }

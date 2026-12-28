@@ -34,9 +34,6 @@ fn run(args: &[&[u8]]) -> Option<i32> {
     let stat = sys::do_fstat(0)?;
     let pipe = fs::kind(&stat) == sys::S_IFIFO;
     let src = if pipe {
-        // A named FIFO can acquire another writer after POLLHUP.
-        let mut info = sys::Fs::default();
-        if unsafe { rt::call(138, 0, &mut info as *mut _ as usize, 0, 0, 0, 0) } != 0 || info.kind != 0x50495045 { return None; }
         fs::peek_closed_stdin()?
     } else {
         if fs::kind(&stat) != sys::S_IFREG || fs::id(&stat) == fs::id(&sys::do_fstat(1)?) { return None; }
