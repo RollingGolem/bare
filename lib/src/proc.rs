@@ -20,6 +20,7 @@ pub fn local_pids() -> bool {
 }
 
 /// Keep process identity stable through inspection, delivery and waits.
+#[expect(unsafe_code, reason = "pidfd_open takes two scalars")]
 pub fn pidfd(pid: i32) -> Io<Fd> {
     fs::check(unsafe { rt::call(434, pid as usize, 0, 0, 0, 0, 0) }).map(|fd| Fd(fd as i32))
 }
@@ -32,10 +33,12 @@ fn queued(sig: i32, value: i32) -> [u64; 16] {
     info[3] = value as u32 as u64;
     info
 }
+#[expect(unsafe_code, reason = "rt_sigqueueinfo borrows an initialized siginfo_t")]
 pub fn sigqueue(pid: i32, sig: i32, value: i32) -> Io<()> {
     let info = queued(sig, value);
     fs::check(unsafe { rt::call(129, pid as usize, sig as usize, info.as_ptr() as usize, 0, 0, 0) }).map(|_| ())
 }
+#[expect(unsafe_code, reason = "pidfd_send_signal borrows the optional siginfo_t")]
 pub fn send_pidfd(fd: &Fd, sig: i32, value: Option<i32>) -> Io<()> {
     let info = value.map(|v| queued(sig, v));
     let ptr = info.as_ref().map_or(0, |s| s.as_ptr() as usize);
@@ -95,6 +98,7 @@ impl<'a> Exec<'a> {
         let args = Words::new(core::iter::once(shell).chain(args));
         Self { args, env }
     }
+    #[expect(unsafe_code, reason = "execve needs terminated pointer arrays which borrow their backing stores")]
     fn invoke(&self, path: &[u8], skip: usize) -> i32 {
         let envp = self.env.as_ref().map_or_else(rt::envp, |e| e.ptrs.as_ptr());
         let v = self.args.ptrs[skip..].as_ptr();
@@ -153,6 +157,7 @@ pub fn exec(path: &[u8], args: &[&[u8]]) -> i32 {
 
 /// The parent keeps the argument, stack and all buffers alive through execve
 /// or exit. Only the allocation-free child routines in this module run here.
+#[expect(unsafe_code, reason = "the child borrows the suspended caller’s closure until exec or exit")]
 fn launch_child<F: FnMut() -> i32>(f: &mut F) -> Io<i32> {
     extern "C" fn enter<F: FnMut() -> i32>(ctx: *mut c_void) -> i32 {
         (unsafe { &mut *ctx.cast::<F>() })()
@@ -293,6 +298,7 @@ impl Usage {
     pub fn system_us(&self) -> i64 { self.system[0] * 1_000_000 + self.system[1] }
 }
 pub fn monotonic_ns() -> i64 { let t = sys::now(1); t.sec * 1_000_000_000 + t.nsec }
+#[expect(unsafe_code, reason = "wait4 fills status and resource usage for the given child")]
 pub fn measured(pid: i32) -> Result<(i32, Usage), i32> {
     let (mut status, mut usage) = (0i32, Usage::default());
     loop {

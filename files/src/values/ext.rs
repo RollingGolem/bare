@@ -10,6 +10,7 @@ pub(super) struct Ext { pub m: u64, se: u16 }
 macro_rules! op {
     ($name:ident, $instruction:literal) => {
         #[inline]
+        #[expect(unsafe_code, reason = "x87 long double rounds each operation to 64 significant bits")]
         pub fn $name(self, other: Self) -> Self {
             let mut v = Self::ZERO;
             unsafe { core::arch::asm!(

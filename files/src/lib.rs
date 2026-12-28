@@ -1,5 +1,6 @@
 // File, text and system tools. The dispatcher checks the locale before entering a tool.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 mod login;

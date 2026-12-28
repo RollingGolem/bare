@@ -177,6 +177,7 @@ impl Vectors {
     /// The first sequence at or after `from`, where s[low..] is what may belong to it, and whether that is a match.
     #[inline]
     #[target_feature(enable = "avx2")]
+    #[expect(unsafe_code, reason = "the wide tail only exists when AVX-512 is enabled")]
     fn next(&self, s: &[u8], low: usize) -> Option<(usize, bool)> {
         let mut from = low;
         // Most are near, and the wide loop takes a while to start.
@@ -435,7 +436,7 @@ impl Scan {
     pub fn find(&mut self, s: &[u8], mut from: usize) -> Option<(usize, usize)> {
         while from < s.len() {
             let (i, sure) = if self.all { (from, true) } else if let Some(v) = &self.vec {
-                // Scan::new only constructs Vectors on AVX2.
+                #[expect(unsafe_code, reason = "Scan::new only constructs Vectors on AVX2")]
                 unsafe { v.next(s, from) }?
             } else { (self.dfa(s, from)?, true) };
             let (a, b) = self.line(s, from, i);

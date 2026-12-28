@@ -22,6 +22,7 @@ pub fn digits(mut n: u64, d: &mut [u8; 20]) -> &[u8] {
 
 /// SSE2 is part of x86-64. Core alone has no f64::sqrt.
 #[inline]
+#[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
 pub fn sqrt(x: f64) -> f64 {
     use core::arch::x86_64::*;
     unsafe { let v = _mm_set_sd(x); _mm_cvtsd_f64(_mm_sqrt_sd(v, v)) }

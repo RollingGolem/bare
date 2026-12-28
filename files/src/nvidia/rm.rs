@@ -12,6 +12,7 @@ fn node(path: &[u8], minor: u64) -> Option<Fd> {
         && sys::faccessat(fd.0, b"\0", 6, 0x1000) == 0).then_some(fd)
 }
 
+#[expect(unsafe_code, reason = "NVIDIA ioctl borrows the exact driver request struct")]
 fn ioctl<T>(ctl: &Fd, nr: u8, data: &mut T) -> Option<()> {
     let request = 0xc0004600 | (size_of::<T>() << 16) | nr as usize; // _IOWR('F', nr, T)
     (unsafe { rt::call(16, ctl.0 as usize, request, data as *mut _ as usize, 0, 0, 0) } == 0).then_some(())
@@ -52,9 +53,11 @@ const THERMAL: u64 = 16;
 
 struct Page { base: usize, oldest: u64, newest: u64 }
 impl Drop for Page {
+    #[expect(unsafe_code, reason = "unmap the telemetry page owned by this handle")]
     fn drop(&mut self) { unsafe { rt::call(11, self.base, LEN, 0, 0, 0, 0); } }
 }
 impl Page {
+    #[expect(unsafe_code, reason = "map the device telemetry page read-only")]
     fn open(ctl: &Fd, client: u32, gpu: u32, mut mask: u64) -> Option<Self> {
         let mut features = 0u32;
         get(ctl, client, gpu, 0x208001ea, &mut features)?; // RUSD_GET_SUPPORTED_FEATURES
@@ -71,8 +74,9 @@ impl Page {
         (base > 0).then(|| Self { base: base as usize, oldest: u64::MAX, newest: 0 })
     }
     // RUSD_READ_DATA. A timestamp brackets each update, with a load fence on either side of the copy.
+    #[expect(unsafe_code, reason = "the driver updates the aligned telemetry fields asynchronously")]
     fn sample<const N: usize>(&mut self, offset: usize) -> Option<[u32; N]> {
-        if offset % 8 != 0 || offset + 8 + N * 4 > LEN { return None; }
+        if offset % 8 != 0 || offset > LEN - 8 || N > (LEN - 8 - offset) / 4 { return None; }
         let stamp = (self.base + offset) as *const u64;
         for _ in 0..10 {
             let time = unsafe { stamp.read_volatile() };

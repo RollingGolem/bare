@@ -1,5 +1,6 @@
 // Tools with the same security label share one executable.
 #![no_std]
+#![forbid(unsafe_code)]
 #![no_main]
 extern crate alloc;
 use bare::{cli, path, sys};

@@ -1,5 +1,6 @@
 // GNU bc batch calculations. Commit stdin and output only after the whole program succeeds.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 

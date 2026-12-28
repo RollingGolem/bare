@@ -1,5 +1,6 @@
 //! What our tools are built on: everything a C library would provide, and nothing from outside. x86-64 Linux.
 #![no_std]
+#![deny(unsafe_code)]
 #![allow(clippy::missing_safety_doc, suspicious_runtime_symbol_definitions)]
 #[macro_use]
 extern crate alloc;
@@ -8,7 +9,9 @@ pub mod crc;
 pub mod crew;
 pub mod date;
 pub mod decimal;
+#[expect(unsafe_code, reason = "Linux filesystem calls borrow file names and buffers for the duration of the syscall")]
 pub mod fs;
+#[expect(unsafe_code, reason = "GlobalAlloc owns raw pages and freelists outside the Rust allocator")]
 pub mod heap;
 pub mod ids;
 pub mod locale;
@@ -20,13 +23,16 @@ mod perl;
 pub mod proc;
 pub mod quote;
 pub mod regex;
+#[expect(unsafe_code, reason = "ELF entry, system call ABI, CPU detection and compiler memory intrinsics")]
 pub mod rt;
 pub mod scan;
 pub mod sha;
 pub mod simd;
+#[expect(unsafe_code, reason = "Linux ABI boundary for calls without libc")]
 pub mod sys;
 mod tables;
 pub mod term;
+#[expect(unsafe_code, reason = "clone, futexes and synchronized access to thread storage")]
 pub mod thread;
 pub mod time;
 pub mod unicode;
@@ -62,5 +68,5 @@ pub fn panicked(name: &str, i: &core::panic::PanicInfo) -> ! {
     sys::_exit(134)
 }
 // The prebuilt libraries reference the unwinder, but panics abort here.
-macro_rules! no_unwind { ($($n:ident)*) => { $(#[no_mangle] pub extern "C" fn $n() -> usize { 0 })* } }
+macro_rules! no_unwind { ($($n:ident)*) => { $(#[expect(unsafe_code, reason = "the compiler links the unmangled ABI symbol")] #[no_mangle] pub extern "C" fn $n() -> usize { 0 })* } }
 no_unwind! { rust_eh_personality _Unwind_Resume }

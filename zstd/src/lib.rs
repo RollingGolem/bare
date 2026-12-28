@@ -191,8 +191,7 @@ impl Tables {
         self.ml.set(&mut src, mode >> 2 & 3, ML, &MATCH, 9)?;
         let seq = Sequences { tables: [&self.ll, &self.ml, &self.off], src, literals, count, limit, window };
         if rt::has(1) && rt::cpu().seven_b & (1 << 8) != 0 {
-            // SAFETY: the CPU supports BMI2 and the OS has enabled AVX2 state.
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "CPU and OS support AVX2 and BMI2")]
             unsafe { seq.avx2(&mut self.recent, out) }
         } else { seq.expand(&mut self.recent, out) }
     }

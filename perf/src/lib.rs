@@ -1,5 +1,6 @@
 //! Read-only perf.data queries. No symbol search, trace scripts or event sources.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use] extern crate alloc;
 use bare::{cli, fs, prelude::*, rt, sys};
 use core::{fmt::Write, str::from_utf8};
