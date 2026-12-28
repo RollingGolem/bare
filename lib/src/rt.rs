@@ -2,7 +2,6 @@
 use core::arch::{asm, global_asm, x86_64::*};
 use core::ffi::c_void;
 
-pub static mut ERRNO: i32 = 0;
 pub static mut ENVP: *const *const u8 = core::ptr::null();
 
 global_asm!(
@@ -45,7 +44,7 @@ pub unsafe fn call(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f
 }
 /// Turns a kernel result into the C convention: -1 with errno set.
 #[inline]
-pub unsafe fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { ERRNO = -r as i32; -1 } else { r } }
+pub unsafe fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { crate::sys::set_errno(-r as i32); -1 } else { r } }
 pub fn getenv(name: &[u8]) -> Option<&'static [u8]> {
     unsafe {
         let mut e = ENVP;

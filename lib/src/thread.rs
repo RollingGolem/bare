@@ -24,7 +24,9 @@ pub fn spawn(f: extern "C" fn(*mut c_void), arg: *mut c_void) -> bool {
         addr_of_mut!((*s).f).write(f);
         addr_of_mut!((*s).arg).write(arg);
         // CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM
-        rt::rt_clone(start, (p as *mut u8).add(STACK) as *mut c_void, 0x50f00, s as *mut c_void) > 0
+        if rt::rt_clone(start, (p as *mut u8).add(STACK) as *mut c_void, 0x50f00, s as *mut c_void) > 0 { return true; }
+        rt::call(11, p as usize, STACK, 0, 0, 0, 0);
+        false
     }
 }
 /// Something that one thread at a time may touch, for a moment.
@@ -47,20 +49,76 @@ impl<T> Lock<T> {
 /// Sleeps while a is v.
 pub fn wait(a: &AtomicU32, v: u32) { unsafe { rt::call(202, a as *const _ as usize, 128, v as usize, 0, 0, 0); } }
 pub fn wake(a: &AtomicU32, n: u32) { unsafe { rt::call(202, a as *const _ as usize, 129, n as usize, 0, 0, 0); } }
+// Only the reserver writes the job. WORK publishes it, DONE releases its borrowed data.
+struct Helper { state: AtomicU32, job: UnsafeCell<Option<(fn(usize), usize)>> }
+unsafe impl Sync for Helper {}
+const NEW: u32 = 0;
+const IDLE: u32 = 1;
+const RESERVED: u32 = 2;
+const WORK: u32 = 3;
+const DONE: u32 = 4;
+static TEAM: [Helper; 63] = [const { Helper { state: AtomicU32::new(NEW), job: UnsafeCell::new(None) } }; 63];
+impl Helper {
+    fn start(&'static self, f: fn(usize), arg: usize) -> bool {
+        let was = self.state.load(Relaxed);
+        if was > IDLE || self.state.compare_exchange(was, RESERVED, Acquire, Relaxed).is_err() { return false; }
+        unsafe { *self.job.get() = Some((f, arg)); }
+        self.state.store(WORK, Release);
+        if was == NEW {
+            if !spawn(Self::run, self as *const Self as *mut c_void) { self.state.store(NEW, Release); return false; }
+        } else { wake(&self.state, 1); }
+        true
+    }
+    extern "C" fn run(p: *mut c_void) {
+        let h = unsafe { &*(p as *const Helper) };
+        loop {
+            let state = h.state.load(Acquire);
+            if state != WORK { wait(&h.state, state); continue; }
+            let (f, arg) = unsafe { (*h.job.get()).unwrap() };
+            f(arg);
+            h.state.store(DONE, Release);
+            wake(&h.state, 1);
+        }
+    }
+    fn join(&self) {
+        while self.state.load(Acquire) != DONE { wait(&self.state, WORK); }
+        self.state.store(IDLE, Release);
+    }
+}
 /// Calls f for each item, on several threads if there are at least `min` for each.
 pub fn each<T: Send>(v: &mut [T], min: usize, f: &(dyn Fn(&mut T) + Sync)) {
-    struct Job<'a, T> { /** How many a thread takes at once. */ step: usize, next: AtomicUsize, left: AtomicU32, v: *mut T, n: usize, f: &'a (dyn Fn(&mut T) + Sync) }
-    impl<T> Job<'_, T> { fn work(&self) { loop { let i = self.next.fetch_add(self.step, Relaxed); if i >= self.n { return; } for k in i..(i + self.step).min(self.n) { (self.f)(unsafe { &mut *self.v.add(k) }); } } } }
-    let threads = cpus().min(v.len() / min.max(1));
-    let job = Job { step: (v.len() / (threads.max(1) * 8)).clamp(1, 32), next: AtomicUsize::new(0), left: AtomicU32::new(0), v: v.as_mut_ptr(), n: v.len(), f };
-    extern "C" fn go<T>(j: *mut c_void) { let j = unsafe { &*(j as *const Job<T>) }; j.work(); let l: *const AtomicU32 = &j.left; if unsafe { (*l).fetch_sub(1, AcqRel) } == 1 { wake(unsafe { &*l }, 1); } }
-    for _ in 1..threads { job.left.fetch_add(1, AcqRel); if !spawn(go::<T>, &job as *const _ as *mut c_void) { job.left.fetch_sub(1, AcqRel); break; } }
-    job.work();
-    loop { let l = job.left.load(Acquire); if l == 0 { return; } wait(&job.left, l); }
+    struct Job<'a, T> { step: usize, next: AtomicUsize, v: *mut T, n: usize, f: &'a (dyn Fn(&mut T) + Sync) }
+    fn work<T>(arg: usize) {
+        let j = unsafe { &*(arg as *const Job<T>) };
+        loop {
+            let i = j.next.fetch_add(j.step, Relaxed);
+            if i >= j.n { return; }
+            for k in i..(i + j.step).min(j.n) { (j.f)(unsafe { &mut *j.v.add(k) }); }
+        }
+    }
+    let count = v.len() / min.max(1);
+    let threads = if count < 2 { 1 } else { cpus().min(count) };
+    if threads < 2 { v.iter_mut().for_each(f); return; }
+    // Threads do not survive fork.
+    static PID: AtomicU32 = AtomicU32::new(0);
+    let pid = unsafe { crate::sys::getpid() } as u32;
+    if PID.load(Relaxed) != pid && PID.compare_exchange(0, pid, Relaxed, Relaxed).is_err_and(|old| old != pid) { v.iter_mut().for_each(f); return; }
+    let job = Job { step: (v.len() / (threads * 8)).clamp(1, 32), next: AtomicUsize::new(0), v: v.as_mut_ptr(), n: v.len(), f };
+    let arg = &job as *const _ as usize;
+    let mut hired = 0u64;
+    for (i, h) in TEAM.iter().enumerate() {
+        if h.start(work::<T>, arg) { hired |= 1 << i; } else if h.state.load(Relaxed) == NEW { break; }
+        if hired.count_ones() as usize + 1 >= threads { break; }
+    }
+    work::<T>(arg);
+    while hired != 0 {
+        TEAM[hired.trailing_zeros() as usize].join();
+        hired &= hired - 1;
+    }
 }
 /// Processors this process may use.
 pub fn cpus() -> usize {
     let mut m = [0u64; 128];
     let n = unsafe { rt::call(204, 0, 1024, m.as_mut_ptr() as usize, 0, 0, 0) };
-    if n <= 0 { 1 } else { m.iter().map(|w| w.count_ones() as usize).sum() }
+    if n <= 0 { 1 } else { m[..n as usize / 8].iter().map(|w| w.count_ones() as usize).sum() }
 }

@@ -167,7 +167,9 @@ pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFIFO: u32 = 0o010000;
 
-pub fn errno() -> i32 { unsafe { rt::ERRNO } }
+pub fn errno() -> i32 { unsafe { crate::heap::errno().read_volatile() } }
+#[cold]
+pub fn set_errno(e: i32) { unsafe { crate::heap::errno().write_volatile(e) } }
 
 /// Copies to a NUL-terminated buffer, cutting at an embedded NUL.
 pub fn cstr(s: &[u8]) -> Vec<u8> {

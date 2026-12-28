@@ -105,7 +105,7 @@ unsafe fn dial(ip: Ip, port: u16, kind: usize) -> Result<i32, i32> {
         while sys::poll(&mut p, 1, -1) < 0 {}
         let (mut e, mut l) = (0i32, 4u32);
         call(55, fd as usize, 1, 4, &mut e as *mut _ as usize, &mut l as *mut _ as usize, 0);
-        if e == 0 { r = 0; } else { crate::rt::ERRNO = e; }
+        if e == 0 { r = 0; } else { crate::sys::set_errno(e); }
     }
     if r < 0 { let e = sys::errno(); sys::close(fd as i32); return Err(e); }
     Ok(fd as i32)

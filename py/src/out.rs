@@ -38,7 +38,7 @@ fn send(fd: i32, b: &[u8]) {
 }
 fn timer(ms: i64) { let t = [0i64, 0, 0, ms * 1000]; unsafe { rt::call(38, 0, t.as_ptr() as usize, 0, 0, 0, 0); } } // setitimer
 /// The time is up. If something is being put in line just now, the next one lets it go.
-extern "C" fn alarm(_: i32) { if unsafe { BUSY } { timer(5); } else { let e = sys::errno(); release(); unsafe { rt::ERRNO = e; } } }
+extern "C" fn alarm(_: i32) { if unsafe { BUSY } { timer(5); } else { let e = sys::errno(); release(); sys::set_errno(e); } }
 fn put(fd: i32, b: &[u8]) { let o = &mut g().out; if fd == 1 && o.broken { return; } o.shown[fd as usize] += b.len(); if let Err(e) = sys::write_all(fd, b) { if fd == 1 { o.broken = true; o.why = e; } } }
 fn release() { let o = &mut g().out; if o.open { return; } o.open = true; for (fd, b) in &o.held { put(*fd, b); } }
 /// What's left once all is shown that the original would have shown by now.

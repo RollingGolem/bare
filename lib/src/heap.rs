@@ -4,7 +4,7 @@
 // with a few freed blocks kept, because faulting fresh pages in costs more than anything else here.
 use crate::rt;
 use alloc::alloc::{GlobalAlloc, Layout};
-use core::{ptr::{addr_of, addr_of_mut, null_mut}, sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}}};
+use core::{ptr::{addr_of, addr_of_mut, null_mut}, sync::atomic::{AtomicBool, AtomicPtr, Ordering::{Acquire, Relaxed, Release}}};
 
 pub struct Alloc<const THREADS: bool>;
 const SMALL: usize = 512;
@@ -14,16 +14,21 @@ const KEEP: usize = 8;
 const KEEP_MAX: usize = 4 << 20;
 /// One thread's free blocks. A block may be freed by another thread than the one that got it.
 #[repr(C)]
-pub struct Heap { /** The address of this struct, for reading at fs:0. */ me: usize, free: [*mut u8; CLASSES], /** Bytes in each list, about. */ held: [u32; CLASSES], cur: usize, end: usize, chunk: usize, kept: [(*mut u8, usize); KEEP] }
+pub struct Heap { /** The address of this struct, for reading at fs:0. */ me: usize, free: [*mut u8; CLASSES], /** Bytes in each list, about. */ held: [u32; CLASSES], errno: i32, cur: usize, end: usize, chunk: usize, kept: [(*mut u8, usize); KEEP] }
 #[repr(C, align(16))]
 struct First([u8; 48 << 10]);
 static mut FIRST: First = First([0; 48 << 10]);
-static mut MAIN: Heap = Heap { me: 0, free: [null_mut(); CLASSES], held: [0; CLASSES], cur: 0, end: 0, chunk: 128 << 10, kept: [(null_mut(), 0); KEEP] };
+static mut MAIN: Heap = Heap { me: 0, free: [null_mut(); CLASSES], held: [0; CLASSES], errno: 0, cur: 0, end: 0, chunk: 128 << 10, kept: [(null_mut(), 0); KEEP] };
 /// Lists that a thread had too much of, for any that has none. The second word of a list's first block leads to the next list.
-static mut SPARE: [*mut u8; CLASSES] = [null_mut(); CLASSES];
+static SPARE: [AtomicPtr<u8>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static LOCK: AtomicBool = AtomicBool::new(false);
 const SHARE: u32 = 12 << 10;
-unsafe fn spare<R>(f: impl FnOnce(&mut [*mut u8; CLASSES]) -> R) -> R { while LOCK.swap(true, Acquire) { core::hint::spin_loop(); } let r = f(&mut *addr_of_mut!(SPARE)); LOCK.store(false, Release); r }
+fn spare<R>(c: usize, f: impl FnOnce(&AtomicPtr<u8>) -> R) -> R {
+    while LOCK.swap(true, Acquire) { core::hint::spin_loop(); }
+    let r = f(&SPARE[c]);
+    LOCK.store(false, Release);
+    r
+}
 static THREADED: AtomicBool = AtomicBool::new(false);
 /// Makes h, which is zeroed or the main heap, the calling thread's.
 unsafe fn adopt(h: *mut Heap) { (*h).me = h as usize; if (*h).chunk == 0 { (*h).chunk = 128 << 10; } rt::call(158, 0x1002, h as usize, 0, 0, 0, 0); } // arch_prctl, SET_FS
@@ -51,7 +56,7 @@ unsafe fn unmap(p: *mut u8, n: usize) { rt::call(11, p as usize, n, 0, 0, 0, 0);
 impl Heap {
     #[cold]
     unsafe fn refill(&mut self, c: usize, n: usize) -> *mut u8 {
-        let p = if (*addr_of!(SPARE))[c].is_null() { null_mut() } else { spare(|s| { let p = s[c]; if !p.is_null() { s[c] = *(p as *mut *mut u8).add(1); } p }) };
+        let p = if SPARE[c].load(Relaxed).is_null() { null_mut() } else { spare(c, |s| { let p = s.load(Relaxed); if !p.is_null() { s.store(*(p as *mut *mut u8).add(1), Relaxed); } p }) };
         if !p.is_null() { self.free[c] = *(p as *mut *mut u8); self.held[c] = SHARE / 2; return p; }
         if self.cur == 0 && addr_of!(*self) == addr_of!(MAIN) { self.cur = addr_of!(FIRST) as usize; self.end = self.cur + (48 << 10); }
         if self.cur + n > self.end {
@@ -72,7 +77,7 @@ impl Heap {
         self.held[c] = 0;
         if !THREADED.load(Relaxed) { return; }
         let p = core::mem::replace(&mut self.free[c], null_mut());
-        spare(|s| { *(p as *mut *mut u8).add(1) = s[c]; s[c] = p; });
+        spare(c, |s| { *(p as *mut *mut u8).add(1) = s.load(Relaxed); s.store(p, Relaxed); });
     }
     /// A large block, and whether it is known to be zero.
     unsafe fn big(&mut self, n: usize) -> (*mut u8, bool) {
@@ -102,7 +107,7 @@ impl Heap {
         let (c, n) = class(l.size());
         let p = self.free[c];
         if !p.is_null() { self.free[c] = *(p as *mut *mut u8); self.held[c] = self.held[c].saturating_sub(n as u32); return p; }
-        if self.cur + n > self.end || self.cur == 0 || !(*addr_of!(SPARE))[c].is_null() { return self.refill(c, n); }
+        if self.cur + n > self.end || self.cur == 0 || !SPARE[c].load(Relaxed).is_null() { return self.refill(c, n); }
         self.cur += n;
         (self.cur - n) as *mut u8
     }
@@ -135,12 +140,15 @@ impl Heap {
 }
 /// The calling thread's heap.
 #[inline(always)]
-unsafe fn mine<const THREADS: bool>() -> &'static mut Heap {
-    if !THREADS || !THREADED.load(Relaxed) { return &mut *addr_of_mut!(MAIN); }
+unsafe fn local<const THREADS: bool>() -> *mut Heap {
+    if !THREADS || !THREADED.load(Relaxed) { return addr_of_mut!(MAIN); }
     let h: *mut Heap;
     core::arch::asm!("mov {}, fs:[0]", out(reg) h, options(nostack, readonly, preserves_flags));
-    &mut *h
+    h
 }
+#[inline(always)]
+unsafe fn mine<const THREADS: bool>() -> &'static mut Heap { &mut *local::<THREADS>() }
+pub(crate) unsafe fn errno() -> *mut i32 { addr_of_mut!((*local::<true>()).errno) }
 unsafe impl<const THREADS: bool> GlobalAlloc for Alloc<THREADS> {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 { mine::<THREADS>().get(l) }
