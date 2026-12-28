@@ -40,6 +40,15 @@ pub fn push_utf8(o: &mut Vec<u8>, c: u32) {
 }
 
 static BLOB: &[u8] = include_bytes!("locale.bin");
+/// Terminal columns of a decoded character. Controls and undecodable bytes take none.
+pub fn width(c: u32) -> usize {
+    if c < 128 { return (32..127).contains(&c) as usize; }
+    if c >= 0x110000 { return 0; }
+    let c = c as usize;
+    let page = BLOB[t::PLANES + (c >> 11)] as usize;
+    let block = BLOB[t::PAGES + 16 * page + (c >> 7 & 15)] as usize;
+    (BLOB[t::WIDTHS + 32 * block + (c >> 2 & 31)] >> (2 * (c & 3)) & 3) as usize
+}
 fn varint(i: &mut usize) -> u32 { let (mut n, mut s) = (0, 0); loop { let b = BLOB[*i]; *i += 1; n |= ((b & 127) as u32) << s; if b < 128 { return n; } s += 7; } }
 fn unzig(n: u32) -> i32 { (n >> 1) as i32 ^ -((n & 1) as i32) }
 /// A set of characters as the points where membership flips, with every 64th point indexed.

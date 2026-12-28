@@ -87,7 +87,18 @@ for c in range(128):
 rs.append(f'/// Level 1, level 3 and level 4 weights; level 2 is always 2.\npub static ASCII: [(u16, u8, u16); 128] = {asc};\n')
 err = [L.strerror(i).decode() for i in range(134)]
 rs.append('pub static ERRORS: [&str; 134] = [' + ', '.join('"' + ('' if e.startswith('Unknown') else e) + '"' for e in err) + '];\n')
+# Two bits per character. Identical blocks of 128 characters and of 16 indices share storage.
+def blocks(data, size):
+    seen = {}
+    index = bytes(seen.setdefault(data[i:i+size], len(seen)) for i in range(0, len(data), size))
+    return index, b''.join(seen)
+cells = [max(0, L.wcwidth(c)) for c in range(0x110000)]
+index, widths = blocks(bytes(a | b << 2 | c << 4 | d << 6 for a, b, c, d in zip(*[iter(cells)] * 4)), 32)
+top, pages = blocks(index, 16)
+for name, data in [('PLANES', top), ('PAGES', pages), ('WIDTHS', widths)]:
+    rs.append(f'pub const {name}: usize = {len(blob)};\n')
+    blob += data
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src')
 rs.insert(1, 'use crate::locale::Edges;\n')
-open(root + '/tables.rs', 'w').write(''.join(rs).replace("(", "(").replace('[(', '[(')); open(root + '/locale.bin', 'wb').write(blob)
+open(root + '/tables.rs', 'w').write(''.join(rs)); open(root + '/locale.bin', 'wb').write(blob)
 print('blob', len(blob), 'collation', len(blob) - start, 'chars', len(D), 'runs', len(runs), 'tables.rs', sum(map(len, rs)))
