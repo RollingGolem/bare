@@ -179,6 +179,7 @@ sync -d work/f
 tac text
 tail -n 5000 text
 tar -cf - text
+tar -cf - -T names
 tar -tf text.tar
 tar -tzf text.tgz
 tar -xOzf text.tgz

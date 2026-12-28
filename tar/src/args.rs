@@ -10,6 +10,7 @@ pub struct Flags {
     pub sort: bool, pub flat: bool, pub hard: bool, pub ustar: bool,
     pub record: usize, pub mtime: Option<i64>, pub uid: Option<u32>, pub gid: Option<u32>,
     pub zstd: bool, pub gzip: bool,
+    pub input: Option<&'static Snapshot>,
     include: Vec<Rule>, exclude: Vec<Rule>,
 }
 
@@ -65,8 +66,32 @@ pub fn decimal(s: &[u8]) -> Option<usize> {
     s.iter().try_fold(0usize, |v, &c| v.checked_mul(10)?.checked_add(c.checked_sub(b'0').filter(|n| *n <= 9)? as usize))
 }
 
+// Operand lists live as long as argv. Keep stdin intact until the whole plan is safe.
+#[derive(Default)]
+struct Lists {
+    seen: Vec<Id>, bytes: usize, names: bool, null: bool, verbatim: bool,
+}
+impl Lists {
+    fn read(&mut self, f: &mut Flags, path: Arg) -> Option<Arg> {
+        if self.seen.len() >= 64 { return None; }
+        let file;
+        let fd = if path == b"-" { 0 } else {
+            file = regular(CWD, path, false).ok()?;
+            file.0
+        };
+        let key = id(&sys::do_fstat(fd)?);
+        if self.seen.contains(&key) { return None; }
+        self.seen.push(key);
+        let batch = Box::leak(Box::new(Snapshot::read(fd, (4 << 20) - self.bytes)?));
+        self.bytes += batch.data.len();
+        if fd == 0 { f.input = Some(batch); }
+        Some(&batch.data)
+    }
+}
+
 pub fn parse(args: &[Arg]) -> Option<Flags> {
     let mut f = Flags { record: 20 * BLOCK, ..Flags::default() };
+    let mut lists = Lists::default();
     let mut it = args.get(1..)?.iter().copied().peekable();
     // Old-style option letters each take a separate following word, even before another letter.
     let old = it.peek().is_some_and(|a| !a.starts_with(b"-"));
@@ -103,7 +128,7 @@ pub fn parse(args: &[Arg]) -> Option<Flags> {
         } else {
             name = &letters[..1];
             letters = &letters[1..];
-            if !separate && !letters.is_empty() && b"fCbH".contains(&name[0]) { value = Some(core::mem::take(&mut letters)); }
+            if !separate && !letters.is_empty() && b"fCbHTX".contains(&name[0]) { value = Some(core::mem::take(&mut letters)); }
         }
         let mut arg = || value.take().or_else(|| it.next());
         let have_names = !f.files.is_empty();
@@ -114,6 +139,29 @@ pub fn parse(args: &[Arg]) -> Option<Flags> {
             b"x" | b"extract" | b"get" => { if f.op != 0 { return None; } f.op = b'x'; }
             b"f" | b"file" => { if app.replace(arg()?).is_some() { return None; } }
             b"C" | b"directory" => { later_dir |= have_names; f.dirs.push(arg()?); }
+            b"null" | b"no-null" if !have_names => {
+                lists.null = name == b"null";
+                lists.verbatim = lists.null;
+            }
+            b"verbatim-files-from" | b"no-verbatim-files-from" if !have_names && !lists.null => {
+                lists.verbatim = name == b"verbatim-files-from";
+            }
+            b"add-file" => {
+                let word = arg()?;
+                if word.is_empty() || word.contains(&b'\\') { return None; }
+                f.files.push((word, f.dirs.len()));
+            }
+            b"T" | b"files-from" => {
+                let data = lists.read(&mut f, arg()?)?;
+                lists.names = true;
+                if !lists.null && data.contains(&0) { return None; }
+                let sep = if lists.null { 0 } else { b'\n' };
+                for word in data.split(|&c| c == sep).filter(|s| !s.is_empty()) {
+                    if f.files.len() >= 65536 || !lists.verbatim && (word.trim_ascii_start().starts_with(b"-")
+                        || unquote && word.contains(&b'\\')) { return None; }
+                    f.files.push((word, f.dirs.len()));
+                }
+            }
             b"v" | b"verbose" => f.verbose += 1,
             b"O" | b"to-stdout" => f.stdout = true,
             b"p" | b"same-permissions" | b"preserve-permissions" => f.preserve = true,
@@ -146,6 +194,17 @@ pub fn parse(args: &[Arg]) -> Option<Flags> {
                 if s.is_empty() || s.contains(&b'\\') { return None; }
                 positional |= have_names;
                 f.exclude.push(exclude(s));
+            }
+            b"X" | b"exclude-from" => {
+                positional |= have_names;
+                let data = lists.read(&mut f, arg()?)?;
+                if data.contains(&0) { return None; }
+                for line in data.split(|&c| c == b'\n') {
+                    let s = line.trim_ascii_end();
+                    if s.is_empty() { continue; }
+                    if s.contains(&b'\\') || s.len() > 4096 || f.exclude.len() >= 4096 { return None; }
+                    f.exclude.push(exclude(s));
+                }
             }
             b"exclude-vcs" | b"exclude-backups" => {
                 positional |= have_names;
@@ -192,9 +251,9 @@ pub fn parse(args: &[Arg]) -> Option<Flags> {
             else if f.archive != b"-" && !f.archive.ends_with(b".tar") { return None; }
         }
         if positional || short_o || f.stdout || f.zstd || f.gzip && rt::getenv(b"GZIP").is_some()
-            || f.mtime.is_some() && f.verbose > 0 || f.files.last()?.1 != f.dirs.len() { return None; }
+            || f.mtime.is_some() && f.verbose > 0 || f.files.last().map_or(!lists.names || !f.dirs.is_empty(), |w| w.1 != f.dirs.len()) { return None; }
     } else {
-        if later_dir || f.uid.is_some() || f.gid.is_some() || f.mtime.is_some() { return None; }
+        if later_dir || f.uid.is_some() || f.gid.is_some() || f.mtime.is_some() || f.input.is_some() && f.archive == b"-" { return None; }
         for &(word, _) in &f.files {
             if word.contains(&b'\\') { return None; }
             f.include.push(Rule::new(trim(word), anchored.unwrap_or(true), wild, icase));

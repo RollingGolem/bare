@@ -56,6 +56,9 @@ pub fn run(f: &mut Flags) -> Option<i32> {
         open(t.dir.0, b".", 0o20200000 | sys::O_WRONLY, 0o666).ok()? // O_TMPFILE
     } else { Fd(sys::dup_high(1)) };
     if out.0 < 0 { return None; }
+    if let Some(input) = f.input {
+        if let Err(e) = input.commit_stdin()? { return Some(fatal(f, b"Cannot read", e)); }
+    }
     Some(match tree.write(f, &out).and_then(|_| out.finish()) {
         Ok(()) => 0,
         Err(0) => failure(),

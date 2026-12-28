@@ -2,6 +2,9 @@ tar --version
 tar --show-defaults
 tar --sort=name --numeric-owner --mtime=@0 -cf - dir
 tar -cvf - -C dir run.sh -C sub deep/z.c
+!printf 'dir/a b\0odd/new\nline\0bin\0' > names && tar -cf a.tar --null -T names && tar -tf a.tar
+!printf 't\nnonl\n' > names && tar -cf a.tar -T - < names && tar -xOf a.tar -T names
+!printf '*.c\n*.h\n' > skip && tar --sort=name -cf - -X skip dir
 !tar --sort=name -cf a.tar dir odd && tar tvf a.tar --exclude='*.h' --wildcards 'dir/*' 'odd/*'
 !tar --format=ustar -cf a.tar dir/sub dir/run.sh && tar -tf - --show-transformed-names --strip-components=1 < a.tar
 !tar -cf a.tar t empty bin nonl && tar -xOv -f a.tar bin nonl

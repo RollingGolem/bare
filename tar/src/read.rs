@@ -163,7 +163,7 @@ pub fn run(f: &mut Flags) -> Option<i32> {
     } else {
         match regular(CWD, f.archive, false) {
             Ok(fd) => (fd, 0),
-            Err(e @ (2 | 13 | 20)) => return Some(fatal(f, b"Cannot open", e)),
+            Err(e @ (2 | 13 | 20)) if f.input.is_none() => return Some(fatal(f, b"Cannot open", e)),
             Err(_) => return None,
         }
     };
@@ -187,7 +187,9 @@ pub fn run(f: &mut Flags) -> Option<i32> {
     let after = a.fd.stat().ok()?;
     if (before.size, before.ctime, before.ctimensec) != (after.size, after.ctime, after.ctimensec) { return None; }
 
-    if stdin {
+    if let Some(input) = f.input {
+        if let Err(e) = input.commit_stdin()? { return Some(fatal(f, b"Cannot read", e)); }
+    } else if stdin {
         let stop = base + if f.zstd || f.gzip { len } else { len.min(scan.pos.next_multiple_of(f.record)) };
         if let Some(bytes) = pipe {
             if let Err(e) = consume_stdin(&bytes[..stop]) { return Some(fatal(f, b"Cannot read", e)); }
