@@ -5,13 +5,13 @@
 extern crate alloc;
 use bare::{locale::Coll, regex::{Mode, Regex, Syn, Whole}, rt, scan::Scan, sys};
 bare::program!(main);
-unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
+fn main(_: bare::rt::Args) -> i32 {
     // perf_event_open: this program's cycles, without the kernel's.
     let mut a = [0u32; 32];
     (a[1], a[10]) = (128, 1 << 5 | 1 << 6);
-    let fd = rt::call(298, a.as_ptr() as usize, 0, usize::MAX, usize::MAX, 0, 0);
+    let fd = unsafe { rt::call(298, a.as_ptr() as usize, 0, usize::MAX, usize::MAX, 0, 0) };
     if fd < 0 { let _ = sys::write_all(2, b"speed: no access to the cycle counter\n"); return 1; }
-    let now = || { let mut t = 0u64; rt::call(0, fd as usize, &mut t as *mut _ as usize, 8, 0, 0, 0); t };
+    let now = || { let mut b = [0; 8]; assert_eq!(sys::read(fd as i32, &mut b), 8); u64::from_ne_bytes(b) };
     // Lines of 50, without what is searched for.
     let text: alloc::vec::Vec<u8> = (0..(8 << 20)).map(|i| if i % 50 == 49 { b'\n' } else { b"the quick brown fox jumps over a lazy dog, "[i * 7 % 43] }).collect();
     let scan = |p: &[&[u8]]| Scan::new(Regex::any(p, Mode { utf8: false, coll: Coll::Code, icase: false }, Syn::Ere, Whole::No).ok().unwrap(), b'\n');

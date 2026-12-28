@@ -67,38 +67,19 @@ pub(crate) fn locale_errno() -> i32 {
         .find_map(|k| rt::getenv(k).filter(|v| !v.is_empty())) != Some(b"C.utf8") { sys::ENOENT } else { 0 }
 }
 
-/// execvp, including shell scripts without #!. The argument and environment slices
-/// end just before the NUL left by the kernel or supplied by the caller.
+/// execvp, including shell scripts without #!.
 pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32 {
     let name = cmd[0];
     if name.is_empty() { return sys::ENOENT; }
-    let mut argv = Vec::with_capacity(cmd.len() + 2);
-    argv.push(c"/bin/sh".as_ptr().cast::<u8>());
-    argv.push(argv0.unwrap_or(name).as_ptr());
-    argv.extend(cmd[1..].iter().map(|a| a.as_ptr()));
-    argv.push(core::ptr::null());
-    let mut envp = vec![];
-    let ep = if let Some(v) = vars {
-        envp.reserve_exact(v.len() + 1);
-        envp.extend(v.iter().map(|a| a.as_ptr()));
-        envp.push(core::ptr::null());
-        envp.as_ptr()
-    } else { rt::envp() };
-    let mut run = |p: *const u8| unsafe {
-        sys::execve(p, argv[1..].as_ptr(), ep);
-        if sys::errno() == sys::ENOEXEC {
-            argv[1] = p;
-            sys::execve(argv[0], argv.as_ptr(), ep);
-            argv[1] = argv0.unwrap_or(name).as_ptr();
-        }
-        sys::errno()
-    };
-    if name.contains(&b'/') { return run(name.as_ptr()); }
+    let args = core::iter::once(argv0.unwrap_or(name)).chain(cmd[1..].iter().copied());
+    let mut program = bare::proc::Exec::new(args, vars);
+    if name.contains(&b'/') { return program.or_sh(name); }
     if name.len() > 255 { return 36; } // execvp checks NAME_MAX before searching PATH.
     let path = match vars {
         Some(v) => v.iter().find_map(|s| s.strip_prefix(b"PATH=")),
         None => rt::getenv(b"PATH"),
     }.unwrap_or(b"/usr/bin");
+    let path = path.strip_suffix(&[0]).unwrap_or(path);
     let mut p = Vec::with_capacity(name.len() + 64);
     let mut denied = false;
     let mut err = None;
@@ -111,7 +92,7 @@ pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32
         if !dir.is_empty() { p.extend(dir); p.push(b'/'); }
         p.extend(name);
         p.push(0);
-        let e = run(p.as_ptr());
+        let e = program.or_sh(&p);
         err = Some(e);
         match e {
             13 => denied = true,
@@ -259,6 +240,6 @@ fn stdbuf(args: Args) -> i32 {
     }
     let old = rt::getenv(b"LD_PRELOAD");
     set.push([&b"LD_PRELOAD="[..], old.unwrap_or_default(), if old.is_some() { b":" } else { b"" }, lib, b"\0"].concat());
-    let vars = env::changed(false, &[], &set.iter().map(|s| &s[..s.len() - 1]).collect::<Vec<_>>());
+    let vars = env::changed(false, &[], &set.iter().map(Vec::as_slice).collect::<Vec<_>>());
     failed(cmd, exec(&o.free, None, Some(&vars)))
 }

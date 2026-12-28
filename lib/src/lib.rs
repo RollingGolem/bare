@@ -34,14 +34,14 @@ pub mod unicode;
 /// What std's prelude would provide.
 pub mod prelude { pub use alloc::{borrow::ToOwned, boxed::Box, string::{String, ToString}, vec::Vec}; }
 
-/// Declares a program: `program!(main)`, with `unsafe fn main(argc, argv, envp) -> i32`.
+/// Declares a program: `program!(main)`, with `fn main(args: bare::rt::Args) -> i32`.
 #[macro_export]
 macro_rules! program {
     ($main:path) => {
         #[global_allocator]
         static ALLOC: $crate::heap::Alloc = $crate::heap::Alloc;
         #[no_mangle]
-        unsafe fn bare_main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 { $main(argc, argv, envp) }
+        fn bare_main(args: $crate::rt::Args) -> i32 { $main(args) }
         #[panic_handler]
         fn panic(i: &core::panic::PanicInfo) -> ! { $crate::panicked(env!("CARGO_PKG_NAME"), i) }
     };

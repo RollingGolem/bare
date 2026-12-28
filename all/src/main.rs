@@ -257,10 +257,10 @@ fn list(args: &[&[u8]]) -> i32 {
     if bad { 127 } else { 0 }
 }
 
-unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
-    let mut args = cli::args(argc, argv);
+fn main(argv: bare::rt::Args) -> i32 {
+    let mut args = argv.iter().collect::<bare::prelude::Vec<_>>();
     // exec -a can name a different tool. The executable takes precedence.
-    let file = cli::file(envp).unwrap_or_default();
+    let file = bare::rt::executable().unwrap_or_default();
     let mut selected = tool(file);
     if selected.is_none() && cli::base(file) != b"bare" {
         selected = bare::path::readlink(b"/proc/self/exe").ok().as_deref().and_then(tool);

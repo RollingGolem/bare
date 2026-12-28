@@ -5,7 +5,7 @@ The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 | File | Role |
 |---|---|
 | `rt.rs` | Program entry, system calls, memory and byte-search primitives |
-| `heap.rs` | Per-thread allocator without headers or locks |
+| `heap.rs` | Per-thread allocator and shared free lists |
 | `thread.rs`, `crew.rs` | Threads, futexes, locks and ordered parallel work |
 | `cli.rs`, `quote.rs` | Options, diagnostics, GNU quoting and handoff to an original executable |
 | `proc.rs` | Child processes, argument limits, exit status and resource usage |
@@ -22,7 +22,7 @@ The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 | `term.rs` | Compiled terminfo entries |
 | `crc.rs`, `sha.rs` | Integrity checks shared by checksums, archive readers and Git |
 
-A program is `bare::program!(main, threads);` and `unsafe fn main(argc, argv, envp) -> i32`. One that does nothing is 616 bytes.
+Declare `bare::program!(main);` and `fn main(args: bare::rt::Args) -> i32`. `args.iter()` borrows the original argument bytes.
 
 `tests/fuzz.py [KINDS] [N] [SEED]` compares the library with glibc on random input and dates with `date`. To regenerate the locale tables from glibc, run `rustc --edition=2021 -O tools/gen_tables.rs -o ../target/gen_tables && ../target/gen_tables` from this directory. `tools/gen_unicode.py` generates Unicode properties from regex-syntax.
 

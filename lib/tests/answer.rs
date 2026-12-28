@@ -5,7 +5,7 @@
 extern crate alloc;
 use bare::{date, locale as loc, net, num, prelude::*, regex, rt, sys, time};
 bare::program!(main);
-unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
+fn main(_: bare::rt::Args) -> i32 {
     let mut b = vec![];
     let _ = sys::read_all(0, &mut b);
     let mut o = vec![];
@@ -25,7 +25,7 @@ unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     0
 }
 fn int(s: &[u8]) -> i64 { core::str::from_utf8(s).unwrap().trim().parse().unwrap() }
-unsafe fn answer(op: u8, f: &[&[u8]]) -> Vec<u8> {
+fn answer(op: u8, f: &[&[u8]]) -> Vec<u8> {
     match op {
         b'R' => {
             loc::set(0, f[0]);

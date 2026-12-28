@@ -45,31 +45,110 @@ pub fn send_pidfd(fd: &Fd, sig: i32, value: Option<i32>) -> Io<()> {
 /// Keep borrowed and copied strings live for the complete execve call.
 struct Words<'a> {
     ptrs: Vec<*const u8>,
-    copies: Vec<Vec<u8>>,
+    _storage: Vec<u8>,
     borrowed: core::marker::PhantomData<&'a [u8]>,
 }
 impl<'a> Words<'a> {
     fn new(words: impl Iterator<Item = &'a [u8]>) -> Self {
-        let mut v = Self { ptrs: Vec::with_capacity(words.size_hint().0 + 1), copies: vec![], borrowed: core::marker::PhantomData };
+        let mut ptrs = Vec::with_capacity(words.size_hint().0 + 1);
+        let mut copy = vec![];
+        let mut bytes = 0;
         for w in words {
-            let p = if w.last() == Some(&0) { w.as_ptr() } else {
-                let b = sys::cstr(w);
-                let p = b.as_ptr();
-                v.copies.push(b);
-                p
-            };
-            v.ptrs.push(p);
+            if w.last() == Some(&0) { ptrs.push(w.as_ptr()); } else {
+                bytes += w.len() + 1;
+                copy.push(w);
+                ptrs.push(null());
+            }
         }
-        v.ptrs.push(null());
-        v
+        Self::pack(ptrs, copy, bytes)
+    }
+    #[inline(never)]
+    fn pack(mut ptrs: Vec<*const u8>, copy: Vec<&[u8]>, bytes: usize) -> Self {
+        // Allocate once before deriving pointers. Each string occupies a
+        // disjoint range and its terminating byte is already zero.
+        let mut storage = vec![0; bytes];
+        let mut tail = storage.as_mut_slice();
+        if bytes != 0 {
+            for (p, w) in ptrs.iter_mut().filter(|p| p.is_null()).zip(copy) {
+                let (dst, rest) = tail.split_at_mut(w.len() + 1);
+                dst[..w.len()].copy_from_slice(w);
+                *p = dst.as_ptr();
+                tail = rest;
+            }
+        }
+        ptrs.push(null());
+        Self { ptrs, _storage: storage, borrowed: core::marker::PhantomData }
+    }
+}
+
+/// All pointer lists, strings and their terminators live through the system call.
+/// The spare leading argument is also available for scripts without a shebang.
+pub struct Exec<'a> {
+    args: Words<'a>,
+    env: Option<Words<'a>>,
+}
+impl<'a> Exec<'a> {
+    pub fn new(args: impl Iterator<Item = &'a [u8]>, env: Option<&[&'a [u8]]>) -> Self {
+        Self::prepare(b"/bin/sh\0", args, env.map(|v| Words::new(v.iter().copied())))
+    }
+    fn prepare<'b: 'a>(shell: &'static [u8], args: impl Iterator<Item = &'b [u8]>, env: Option<Words<'a>>) -> Self {
+        let args = Words::new(core::iter::once(shell).chain(args));
+        Self { args, env }
+    }
+    fn invoke(&self, path: &[u8], skip: usize) -> i32 {
+        let envp = self.env.as_ref().map_or_else(rt::envp, |e| e.ptrs.as_ptr());
+        let v = self.args.ptrs[skip..].as_ptr();
+        // Words owns terminated strings or borrows them for 'a. No errno
+        // write into the suspended parent's thread state on exec failure.
+        -unsafe { rt::call(59, sys::terminated(path).as_ptr() as usize, v as usize, envp as usize, 0, 0, 0) } as i32
+    }
+    /// Only returns on failure, with errno.
+    pub fn run(&self, path: &[u8]) -> i32 { self.invoke(path, 1) }
+    fn script(&mut self, shell: &[u8], path: &[u8]) -> i32 {
+        if self.args.ptrs.len() < 3 { return 22; }
+        let path = sys::terminated(path);
+        let old = core::mem::replace(&mut self.args.ptrs[1], path.as_ptr());
+        let e = self.invoke(shell, 0);
+        self.args.ptrs[1] = old;
+        e
+    }
+    pub fn or_sh(&mut self, path: &[u8]) -> i32 {
+        let e = self.run(path);
+        if e == sys::ENOEXEC { self.script(b"/bin/sh\0", path) } else { e }
+    }
+    /// Start a specific executable, with no PATH search or shell fallback.
+    pub fn spawn(mut self, path: &[u8], pipes: &[(i32, i32)]) -> Io<i32> {
+        self.launch(&[sys::cstr(path)], false, -1, pipes)
+    }
+    fn launch(&mut self, paths: &[Vec<u8>], search: bool, dir: i32, pipes: &[(i32, i32)]) -> Io<i32> {
+        let mut error = 0;
+        let pid = launch_child(&mut || {
+            let setup = || -> Io<()> {
+                if dir >= 0 { sys::fchdir(dir)?; }
+                for &(from, to) in pipes { if from >= 0 { redirect(from, to)?; } }
+                Ok(())
+            };
+            if let Err(e) = setup() { error = e; return 127; }
+            let mut why = sys::ENOENT;
+            for p in paths {
+                let e = self.run(p);
+                if !search { why = e; continue; }
+                if e == sys::ENOEXEC { why = self.script(b"/bin/sh\0", p); break; }
+                if !matches!(e, 2 | 20) { why = e; if e != 13 { break; } }
+            }
+            error = why;
+            127
+        })?;
+        if error != 0 { wait(pid); return Err(error); }
+        Ok(pid)
     }
 }
 
 /// Exec with the original environment. Return only on error, with errno set.
 pub fn exec(path: &[u8], args: &[&[u8]]) -> i32 {
-    let argv = Words::new(args.iter().copied());
-    // Both vectors and all strings are terminated and live until execve returns.
-    unsafe { sys::execve(sys::cstr(path).as_ptr(), argv.ptrs.as_ptr(), rt::envp()) }
+    let e = Exec::new(args.iter().copied(), None).run(path);
+    sys::set_errno(e);
+    -1
 }
 
 /// The parent keeps the argument, stack and all buffers alive through execve
@@ -98,21 +177,17 @@ pub fn redirect(from: i32, to: i32) -> Io<()> {
 /// shell with the script path in argv[1].
 pub struct ShellExec<'a> {
     path: alloc::borrow::Cow<'a, [u8]>,
-    args: Words<'a>,
-    env: Words<'a>,
+    program: Exec<'a>,
 }
 impl<'a> ShellExec<'a> {
     pub fn new(path: &'a [u8], args: &'a [Vec<u8>], env: &'a [Vec<u8>]) -> Self {
-        let args = Words::new(core::iter::once(b"agentsh\0".as_slice()).chain(args.iter().map(Vec::as_slice)));
-        Self { path: sys::terminated(path), args, env: Words::new(env.iter().map(Vec::as_slice)) }
+        let env = Words::new(env.iter().map(Vec::as_slice));
+        let program = Exec::prepare(b"agentsh\0", args.iter().map(Vec::as_slice), Some(env));
+        Self { path: sys::terminated(path), program }
     }
     /// Only returns on failure, with errno. No allocation after clone.
     pub fn run(&mut self) -> i32 {
-        let env = self.env.ptrs.as_ptr();
-        let argv = &mut self.args.ptrs;
-        if argv.len() < 3 { return 22; }
-        // All strings are terminated, and both pointer lists end in null.
-        let e = -unsafe { rt::call(59, self.path.as_ptr() as usize, argv[1..].as_ptr() as usize, env as usize, 0, 0, 0) } as i32;
+        let e = self.program.run(&self.path);
         if e != sys::ENOEXEC { return e; }
         // Read only the part used to distinguish a binary from a script.
         let mut head = [0; 80];
@@ -122,9 +197,7 @@ impl<'a> ShellExec<'a> {
             sys::close(fd);
             if head[..n].iter().take_while(|&&b| b != b'\n').any(|&b| b == 0) { return e; }
         }
-        let old = core::mem::replace(&mut argv[1], self.path.as_ptr());
-        unsafe { sys::execve(c"/proc/self/exe".as_ptr().cast(), argv.as_ptr(), env); }
-        argv[1] = old;
+        self.program.script(b"/proc/self/exe\0", &self.path);
         e
     }
     /// The parent reports errors on inherited stderr. Complex redirections
@@ -163,35 +236,6 @@ impl ExecError {
     }
 }
 
-struct Start<'a> { search: bool, paths: &'a [Vec<u8>], argv: &'a mut [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
-fn child(s: &mut Start) -> i32 {
-    if s.dir >= 0 {
-        if let Err(e) = sys::fchdir(s.dir) { s.error = e; return 127; }
-    }
-    for (k, &fd) in s.io.iter().enumerate() {
-        if fd < 0 { continue; }
-        if let Err(e) = redirect(fd, k as i32) { s.error = e; return 127; }
-    }
-    let mut why = sys::ENOENT;
-    let run = |p: *const u8, v: &[*const u8]| {
-        // start supplies NUL-terminated paths, argv and envp.
-        -unsafe { rt::call(59, p as usize, v.as_ptr() as usize, s.envp as usize, 0, 0, 0) } as i32
-    };
-    for p in s.paths {
-        let e = run(p.as_ptr(), &s.argv[1..]);
-        if !s.search { why = e; continue; }
-        if e == sys::ENOEXEC {
-            // A script without #! is the shell's. argv[0] was reserved for it.
-            s.argv[1] = p.as_ptr();
-            why = run(s.argv[0], s.argv);
-            break;
-        }
-        if !matches!(e, 2 | 20) { why = e; if e != 13 { break; } }
-    }
-    s.error = why;
-    127
-}
-
 /// Start a program, looking in PATH. Negative descriptors and an absent environment are inherited.
 pub fn start<'a>(args: impl Iterator<Item = &'a [u8]>, env: Option<&[Vec<u8>]>, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
     let mut args = args.peekable();
@@ -214,13 +258,8 @@ pub fn start_exact<'a>(paths: impl Iterator<Item = &'a [u8]>, args: &[&[u8]], io
 
 fn launch<'a>(paths: &[Vec<u8>], search: bool, args: impl Iterator<Item = &'a [u8]>,
               env: Option<&[Vec<u8>]>, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
-    let mut argv = Words::new(core::iter::once(b"/bin/sh\0".as_slice()).chain(args));
     let vars = env.map(|v| Words::new(v.iter().map(Vec::as_slice)));
-    let envp = vars.as_ref().map_or_else(rt::envp, |v| v.ptrs.as_ptr());
-    let mut s = Start { search, paths, argv: &mut argv.ptrs, envp, dir, io, error: 0 };
-    let pid = launch_child(&mut || child(&mut s))?;
-    if s.error != 0 { wait(pid); return Err(s.error); }
-    Ok(pid)
+    Exec::prepare(b"/bin/sh\0", args, vars).launch(paths, search, dir, &[(io[0], 0), (io[1], 1)])
 }
 /// Waits for a process, or for any with -1: which, and its status as the system gives it.
 pub fn wait(pid: i32) -> (i32, i32) { let mut st = 0; loop { let r = sys::waitpid(pid, &mut st, 0); if r >= 0 || sys::errno() != sys::EINTR { return (r, st); } } }

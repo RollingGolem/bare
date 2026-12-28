@@ -4,8 +4,8 @@
 #![no_main]
 #[macro_use]
 extern crate alloc;
-use bare::{cli, prelude::*, rt, sys};
-use core::{ptr, str};
+use bare::{cli, fs, prelude::*, proc, rt, sys};
+use core::str;
 mod measure;
 bare::program!(main);
 
@@ -17,7 +17,7 @@ fn open(path: &str, flags: i32) -> i32 {
 }
 fn close(fd: i32) { sys::close(fd); }
 fn mkdir(name: &str) {
-    assert_eq!(unsafe { rt::call(83, sys::cstr(name.as_bytes()).as_ptr() as usize, 0o700, 0, 0, 0, 0) }, 0);
+    fs::mkdir(fs::CWD, name.as_bytes(), 0o700).unwrap();
 }
 fn create(name: &str) -> i32 { open(name, sys::O_WRONLY | sys::O_CREAT | sys::O_TRUNC) }
 fn write(path: &str, data: &[u8]) {
@@ -145,7 +145,7 @@ fn fixtures() {
         let mut other = text.into_bytes();
         for line in other.split_mut(|c| *c == b'\n').step_by(997) { if !line.is_empty() { line[0] = b'X'; } }
         write("other", &other);
-        assert_eq!(unsafe { rt::call(88, c"small".as_ptr() as usize, c"link".as_ptr() as usize, 0, 0, 0, 0) }, 0);
+        fs::symlink(b"small", fs::CWD, b"link").unwrap();
         cli::exit(0);
     }
     assert_eq!(bare::proc::wait(pid), (pid, 0));
@@ -166,7 +166,7 @@ fn absolute(dir: &str) -> String {
     String::from_utf8(sys::realpath(dir.as_bytes()).unwrap_or_else(|_| panic!("{dir}"))).unwrap()
 }
 
-unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i32, [i64; 3]) {
+fn run(exe: &[u8], words: &[&str], envp: &[&[u8]], side: usize) -> (i32, [i64; 3]) {
     let tool = words[0];
     let changes = words.iter().any(|s| s.starts_with("work/") || s.starts_with("of=work/"));
     if changes {
@@ -188,15 +188,15 @@ unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i
     } else { create(out) };
     let error = create(["err0", "err1", "decode.err"][side]);
     let args: Vec<_> = words.iter().take_while(|w| !w.starts_with('<')).map(|w| sys::cstr(w.as_bytes())).collect();
-    let argv: Vec<_> = args.iter().map(|s| s.as_ptr()).chain([ptr::null()]).collect();
+    let program = proc::Exec::new(args.iter().map(Vec::as_slice), Some(envp));
     let start = measure::now();
-    let pid = sys::fork();
+    let pid = unsafe { sys::fork() };
     assert!(pid >= 0);
     if pid == 0 {
         for (i, fd) in [input, output, error].into_iter().enumerate() {
             if sys::dup2(fd, i as i32) < 0 { sys::_exit(126); }
         }
-        sys::execve(exe.as_ptr(), argv.as_ptr(), envp.as_ptr());
+        program.run(exe);
         sys::_exit(127);
     }
     close(input);
@@ -226,8 +226,8 @@ fn stats(samples: &[[i64; 3]]) -> String {
     let ((w, wm), (c, cm), (_, mem)) = (collect(0), collect(1), collect(2));
     format!("{w}\t{wm}\t{c}\t{cm}\t{mem}")
 }
-unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
-    let args = cli::args(argc, argv);
+fn main(argv: bare::rt::Args) -> i32 {
+    let args = argv.iter().collect::<bare::prelude::Vec<_>>();
     let n: usize = env(b"N").unwrap_or("15").parse().unwrap();
     assert!(n > 0);
     cli::set_name(b"bench");
@@ -240,14 +240,14 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
     let home = sys::cstr(format!("HOME={dir}").as_bytes());
     let config = sys::cstr(format!("XDG_CONFIG_HOME={dir}").as_bytes());
-    let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
-        c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), home.as_ptr(), config.as_ptr(), ptr::null()];
+    let envp: [&[u8]; 7] = [b"PATH=/usr/bin:/bin\0", b"LC_ALL=en_US.UTF-8\0",
+        b"TZ=America/Chicago\0", b"BARE_ONLY=1\0", b"TERM=xterm-256color\0", &home, &config];
     let roots = [&ours, baseline.as_ref().unwrap_or(&reference)];
     let helper_paths = [roots[0], roots[1], &reference]
         .map(|root| sys::cstr(format!("PATH={root}:/usr/bin:/bin").as_bytes()));
     let helper_env = helper_paths.each_ref().map(|path| {
         let mut e = envp;
-        e[0] = path.as_ptr();
+        e[0] = path;
         e
     });
     let original_env = &helper_env[2];
@@ -275,7 +275,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         let words: Vec<_> = if case.starts_with("sqlite3 ") { expanded.splitn(3, ' ').collect() }
             else { expanded.split_ascii_whitespace().collect() };
         let tool = words[0];
-        if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
+        if args.len() > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
         let paths = roots.map(|root| sys::cstr(format!("{root}/{tool}").as_bytes()));
         if paths.iter().any(|p| sys::access(&p, 1) != 0) {
             cli::say(&[b"missing ", tool.as_bytes()]);
@@ -288,7 +288,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             let name = sys::entries(&files).map(|(_, _, n)| &n[..n.len()-1])
                 .filter(|n| n.starts_with(b"coreutils-") && n.ends_with(b".rpm")).max().unwrap();
             let rpm = sys::cstr(&[cache.as_bytes(), b"/", name].concat());
-            assert_eq!(rt::call(88, rpm.as_ptr() as usize, c"core.rpm".as_ptr() as usize, 0, 0, 0, 0), 0);
+            fs::symlink(&rpm, fs::CWD, b"core.rpm").unwrap();
             rpm_ready = true;
         }
         let fixture = || sys::cstr(format!("{reference}/{tool}").as_bytes());
@@ -356,6 +356,6 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     }
     cleanup(".");
     assert_eq!(sys::chdir(b"/\0"), 0);
-    assert_eq!(rt::call(84, path.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
+    fs::unlink(fs::CWD, &path, true).unwrap();
     (failed || total == 0) as i32
 }

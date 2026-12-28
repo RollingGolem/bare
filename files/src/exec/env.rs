@@ -16,13 +16,14 @@ pub(super) fn changed<'a>(clear: bool, unset: &[Arg], set: &[&'a [u8]]) -> Vec<&
     let find = |k: &[u8]| names.binary_search(&k).ok();
     for k in unset { slot[find(k).unwrap()] = Some(usize::MAX); }
     if !clear {
-        for s in rt::env() {
+        for raw in rt::env_c() {
+            let s = raw.to_bytes();
             let k = key(s);
             if let Some(i) = find(k).filter(|_| k.len() < s.len()) {
                 if slot[i] == Some(usize::MAX) { continue; }
                 slot[i].get_or_insert(vars.len());
             }
-            vars.push(s);
+            vars.push(raw.to_bytes_with_nul());
         }
     }
     for &s in set {
@@ -166,7 +167,7 @@ pub(super) fn run(args: Args) -> i32 {
         if dir.is_some() { mistake(&[b"must specify command with --chdir (-C)"]); }
         if first.is_some() { mistake(&[b"must specify command with --argv0 (-a)"]); }
         let end = if null { 0 } else { b'\n' };
-        if let Some(v) = vars { output(v.into_iter(), end); } else { output(rt::env(), end); }
+        if let Some(v) = vars { output(v.into_iter().map(|s| s.strip_suffix(&[0]).unwrap_or(s)), end); } else { output(rt::env(), end); }
         return 0;
     }
     if null { mistake(&[b"cannot specify --null (-0) with command"]); }

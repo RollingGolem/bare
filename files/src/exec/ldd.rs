@@ -1,30 +1,21 @@
+#![forbid(unsafe_code)]
 // Ask the installed loaders which libraries they actually resolve, including hwcaps and RUNPATH.
 use super::*;
 use bare::{fs, proc};
-use core::ptr::null;
 
 const LOADERS: &[&[u8]] = &[b"/lib64/ld-linux-x86-64.so.2\0", b"/lib/ld-linux.so.2\0", b"/libx32/ld-linux-x32.so.2\0"];
 
 // Never execute the operand or its PT_INTERP. Relay the trace over a pipe for SELinux terminals.
-fn loader(ld: &[u8], file: &[u8], trace: Option<&[*const u8]>) -> i32 {
+fn loader(ld: &[u8], file: &[u8], trace: Option<&[&[u8]]>) -> i32 {
     let Some((r, w)) = sys::pipe() else { return 1 };
     let read = fs::Fd(r);
     let write = fs::Fd(w);
-    let pid = unsafe { sys::fork() };
-    if pid == 0 {
-        unsafe {
-            if sys::dup2(w, 1) < 0 || trace.is_some() && sys::dup2(w, 2) < 0 { sys::_exit(1); }
-            let verify = [ld.as_ptr(), c"--verify".as_ptr().cast(), file.as_ptr(), null()];
-            let run = [ld.as_ptr(), file.as_ptr(), null()];
-            let (argv, envp) = match trace {
-                Some(vars) => (run.as_ptr(), vars.as_ptr()),
-                None => (verify.as_ptr(), rt::envp()),
-            };
-            sys::execve(ld.as_ptr(), argv, envp);
-            sys::_exit(127);
-        }
-    }
-    if pid < 0 { return 1; }
+    let verify = [ld, b"--verify\0", file];
+    let run = [ld, file];
+    let args = if trace.is_some() { run.as_slice() } else { verify.as_slice() };
+    let pipes = [(w, 1), (w, 2)];
+    let program = proc::Exec::new(args.iter().copied(), trace);
+    let Ok(pid) = program.spawn(ld, &pipes[..1 + trace.is_some() as usize]) else { return 1 };
     drop(write);
     let mut buf = [0; 8192];
     let mut failed = false;
@@ -39,7 +30,7 @@ fn loader(ld: &[u8], file: &[u8], trace: Option<&[*const u8]>) -> i32 {
     if failed || got != pid { 1 } else { proc::exit_status(status) }
 }
 
-fn one(file: &[u8], vars: &[*const u8]) -> bool {
+fn one(file: &[u8], vars: &[&[u8]]) -> bool {
     let Some(st) = sys::do_stat(file, true) else { say(&[file, b": No such file or directory"]); return false; };
     if fs::kind(&st) != sys::S_IFREG { say(&[file, b": not regular file"]); return false; }
     let path = sys::cstr(file);
@@ -84,7 +75,6 @@ pub(super) fn run(args: Args) -> i32 {
     vars.push(if bind { b"LD_BIND_NOW=yes\0" } else { b"LD_BIND_NOW=\0" });
     vars.push(if verbose { b"LD_VERBOSE=yes\0" } else { b"LD_VERBOSE=\0" });
     if unused { vars.push(b"LD_DEBUG=unused\0"); }
-    let envp: Vec<_> = vars.iter().map(|s| s.as_ptr()).chain([null()]).collect();
     sys::set_signal(sys::SIGCHLD, sys::SIG_DFL);
     let mut failed = false;
     for &name in files {
@@ -94,7 +84,7 @@ pub(super) fn run(args: Args) -> i32 {
             prefixed = [b"./".as_slice(), name].concat();
             &prefixed
         } else { name };
-        failed |= !one(file, &envp);
+        failed |= !one(file, &vars);
     }
     failed as i32
 }

@@ -1,9 +1,11 @@
 // Program entry, raw system calls and memory primitives: what a C library would provide. x86-64 Linux; AVX where the processor has it.
 use core::arch::{asm, global_asm, x86_64::*};
-use core::ffi::c_void;
+use core::ffi::{c_void, CStr};
 use crate::simd::{load16, load32};
 
-static mut ENVP: *const *const u8 = core::ptr::null();
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering::Relaxed};
+
+static ENVP: AtomicPtr<*const u8> = AtomicPtr::new(core::ptr::null_mut());
 
 global_asm!(
     ".globl _start", "_start:", "xor ebp, ebp",
@@ -59,39 +61,74 @@ fn apply_relr(relr: &[usize], data: &mut [usize], base: usize, offset: usize) ->
 unsafe extern "C" fn start(sp: *const usize) -> ! {
     let argc = *sp;
     let argv = sp.add(1) as *const *const u8;
-    ENVP = argv.add(argc + 1);
-    CPU = detect();
-    extern "Rust" { fn bare_main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32; }
-    crate::sys::_exit(bare_main(argc as i32, argv, ENVP))
+    ENVP.store(argv.add(argc + 1).cast_mut(), Relaxed);
+    detect();
+    extern "Rust" { fn bare_main(args: Args) -> i32; }
+    crate::sys::_exit(bare_main(Args(core::slice::from_raw_parts(argv, argc))))
+}
+
+/// Only start constructs this from Linux's immutable initial stack.
+pub struct Args(&'static [*const u8]);
+impl Args {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'static [u8]> {
+        self.0.iter().map(|&p| unsafe { CStr::from_ptr(p.cast()).to_bytes() })
+    }
+}
+
+/// Linux leaves AT_EXECFN in the auxiliary vector after the environment.
+pub fn executable() -> Option<&'static [u8]> {
+    let mut p = envp();
+    if p.is_null() { return None; }
+    unsafe {
+        while !(*p).is_null() { p = p.add(1); }
+        let mut aux = p.add(1).cast::<usize>();
+        while *aux != 0 {
+            if *aux == 31 { return Some(CStr::from_ptr(*aux.add(1) as *const _).to_bytes()); }
+            aux = aux.add(2);
+        }
+    }
+    None
 }
 
 /// CPUID words used by several commands. Check the OS state too before using AVX.
 #[derive(Clone, Copy)]
-pub struct Cpu { pub one: u32, pub seven_b: u32, pub seven_c: u32, pub avx: bool, width: u8 }
+pub struct Cpu { pub one: u32, pub seven_b: u32, pub seven_c: u32, pub avx: bool }
 impl Cpu {
     #[inline]
     pub fn sha(self) -> bool {
         self.seven_b & (1 << 29) != 0 && self.one & (1 << 9) != 0 && self.one & (1 << 19) != 0
     }
 }
-static mut CPU: Cpu = Cpu { one: 0, seven_b: 0, seven_c: 0, avx: false, width: 0 };
+// Installed before the first command or worker. Independent relaxed loads
+// compile to ordinary loads on x86-64.
+static ONE: AtomicU32 = AtomicU32::new(0);
+static SEVEN_B: AtomicU32 = AtomicU32::new(0);
+static SEVEN_C: AtomicU32 = AtomicU32::new(0);
+static WIDTH: AtomicU8 = AtomicU8::new(0);
 #[inline]
-pub fn cpu() -> Cpu { unsafe { CPU } }
+pub fn cpu() -> Cpu {
+    let one = ONE.load(Relaxed);
+    Cpu { one, seven_b: SEVEN_B.load(Relaxed), seven_c: SEVEN_C.load(Relaxed), avx: one & (1 << 28) != 0 }
+}
 /// 1 for AVX2 and POPCNT, 2 for AVX-512 with byte permutations (VBMI, VBMI2).
 #[inline]
-pub fn has(w: u8) -> bool { unsafe { CPU.width >= w } }
-unsafe fn detect() -> Cpu {
-    let (one, x) = (__cpuid(1).ecx, __cpuid_count(7, 0));
-    let on: u32 = if one >> 27 & 1 == 0 { 0 } else {
-        let lo;
-        asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") _, options(nomem, nostack));
-        lo
-    };
+pub fn has(w: u8) -> bool { WIDTH.load(Relaxed) >= w }
+fn detect() {
+    let one = __cpuid(1).ecx;
+    let (b, c) = if __cpuid(0).eax >= 7 {
+        let x = __cpuid_count(7, 0);
+        (x.ebx, x.ecx)
+    } else { (0, 0) };
+    // OSXSAVE permits XGETBV, and XCR0 reports which registers the OS saves.
+    let on = if one & (1 << 27) == 0 { 0 } else { unsafe { _xgetbv(0) } };
     let avx = on & 6 == 6 && one >> 28 & 1 != 0;
-    let width = if x.ebx >> 5 & one >> 23 & 1 == 0 || !avx { 0 }
-        else if x.ebx >> 16 & x.ebx >> 30 & x.ecx >> 1 & x.ecx >> 6 & 1 == 0 || on & 0xe6 != 0xe6 { 1 }
+    let width = if b >> 5 & one >> 23 & 1 == 0 || !avx { 0 }
+        else if b >> 16 & b >> 30 & c >> 1 & c >> 6 & 1 == 0 || on & 0xe6 != 0xe6 { 1 }
         else { 2 };
-    Cpu { one, seven_b: x.ebx, seven_c: x.ecx, avx, width }
+    ONE.store(if avx { one } else { one & !(1 << 28) }, Relaxed);
+    SEVEN_B.store(b, Relaxed);
+    SEVEN_C.store(c, Relaxed);
+    WIDTH.store(width, Relaxed);
 }
 
 #[inline]
@@ -105,21 +142,22 @@ pub unsafe fn call(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f
 #[inline]
 pub fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { crate::sys::set_errno(-r as i32); -1 } else { r } }
 // Initial stack strings are NUL-terminated and immutable for the life of the process.
-pub fn envp() -> *const *const u8 { unsafe { ENVP } }
-fn variables(first: Option<u8>) -> impl Iterator<Item = &'static [u8]> {
+pub(crate) fn envp() -> *const *const u8 { ENVP.load(Relaxed) }
+fn variables(first: Option<u8>) -> impl Iterator<Item = &'static CStr> {
     let mut e = envp();
     core::iter::from_fn(move || unsafe {
         while !e.is_null() && !(*e).is_null() {
             let p = *e;
             e = e.add(1);
-            if first.is_none_or(|c| *p == c) { return Some(core::slice::from_raw_parts(p, strlen(p))); }
+            if first.is_none_or(|c| *p == c) { return Some(CStr::from_ptr(p.cast())); }
         }
         None
     })
 }
-pub fn env() -> impl Iterator<Item = &'static [u8]> { variables(None) }
+pub fn env_c() -> impl Iterator<Item = &'static CStr> { variables(None) }
+pub fn env() -> impl Iterator<Item = &'static [u8]> { env_c().map(CStr::to_bytes) }
 pub fn getenv(name: &[u8]) -> Option<&'static [u8]> {
-    variables(name.first().copied()).find_map(|s| s.strip_prefix(name)?.strip_prefix(b"="))
+    variables(name.first().copied()).find_map(|s| s.to_bytes().strip_prefix(name)?.strip_prefix(b"="))
 }
 
 // ---- memory ----
@@ -315,7 +353,7 @@ fn memrchr32(h: &[u8], c: u8) -> Option<usize> {
 }
 /// How many times a byte occurs.
 pub fn count(h: &[u8], c: u8) -> usize {
-    if h.len() >= 32 && has(1) && cpu().one & (1 << 23) != 0 { return unsafe { count32(h,c) }; }
+    if h.len() >= 32 && has(1) { return unsafe { count32(h,c) }; }
     unsafe { count16(h,c) }
 }
 #[target_feature(enable = "sse2")]

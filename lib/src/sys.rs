@@ -2,7 +2,6 @@
 use crate::prelude::*;
 use crate::{rt, time};
 pub use crate::net::connect_to;
-pub use crate::rt::strlen;
 use core::ffi::{c_void, CStr};
 pub type CStr0 = *const u8;
 
@@ -45,16 +44,14 @@ pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mo
 #[derive(Clone, Copy)]
 pub struct Pollfd { pub fd: i32, pub events: i16, pub revents: i16 }
 
-macro_rules! syscalls { ($($n:ident($($a:ident: $t:ty),*) -> $r:ty = $nr:expr;)*) => { $(#[inline] pub unsafe fn $n($($a: $t),*) -> $r { sc!($nr $(, $a)*) as $r })* } }
 macro_rules! sc {
     ($n:expr) => { sc!($n, 0, 0, 0, 0, 0, 0) }; ($n:expr, $a:expr) => { sc!($n, $a, 0, 0, 0, 0, 0) }; ($n:expr, $a:expr, $b:expr) => { sc!($n, $a, $b, 0, 0, 0, 0) };
     ($n:expr, $a:expr, $b:expr, $c:expr) => { sc!($n, $a, $b, $c, 0, 0, 0) }; ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr) => { sc!($n, $a, $b, $c, $d, 0, 0) };
     ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr) => { rt::ret(rt::call($n, $a as usize, $b as usize, $c as usize, $d as usize, $e as usize, $f as usize)) };
 }
-syscalls! {
-    fork() -> i32 = 57;
-    execve(p: CStr0, argv: *const CStr0, envp: *const CStr0) -> i32 = 59;
-}
+/// # Safety
+/// Only a single-threaded caller can continue running Rust in the child.
+pub unsafe fn fork() -> i32 { sc!(57) as i32 }
 
 // The ABI takes scalars or borrows a complete buffer for the duration of the call.
 #[inline] pub fn close(fd: i32) -> i32 { unsafe { sc!(3, fd) as i32 } }
@@ -178,10 +175,6 @@ pub fn cstr(s: &[u8]) -> Vec<u8> {
     v.extend_from_slice(match find_byte(s, 0) { Some(n) => &s[..n], None => s });
     v.push(0);
     v
-}
-pub unsafe fn from_c(p: CStr0) -> Vec<u8> {
-    if p.is_null() { return Vec::new(); }
-    core::slice::from_raw_parts(p, strlen(p)).to_vec()
 }
 pub fn strerr(e: i32) -> Vec<u8> { match crate::tables::ERRORS.get(e as usize) { Some(m) if !m.is_empty() => m.as_bytes().to_vec(), _ => format!("Unknown error {}", e).into_bytes() } }
 pub fn find_byte(h: &[u8], c: u8) -> Option<usize> { rt::memchr(h, c) }
