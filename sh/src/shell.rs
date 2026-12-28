@@ -173,7 +173,7 @@ impl Shell {
         if self.capture { return true; }
         if self.out_fd != 1 || self.shared { return false; }
         if self.defer == 0 {
-            let ok = sys::do_fstat(1).map_or(false, |s| matches!(s.mode & sys::S_IFMT, sys::S_IFREG | sys::S_IFIFO)) && sys::get_signal(sys::SIGPIPE) == 0;
+            let ok = sys::do_fstat(1).map_or(false, |s| matches!(s.mode & sys::S_IFMT, sys::S_IFREG | sys::S_IFIFO)) && sys::get_signal(sys::SIGPIPE).defaulted();
             self.defer = if ok { 1 } else { 2 };
         }
         self.defer == 1

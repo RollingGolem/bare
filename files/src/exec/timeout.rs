@@ -76,16 +76,16 @@ pub(super) fn run(args: Args) -> i32 {
     if sig != 0 && !matches!(sig, 9 | 19 | 21 | 22 | 32 | 33) { watch |= bit(sig); }
     let old = mask(0, Some(&watch)) & !ALWAYS;
     watch &= !old;
-    sys::set_signal(CHLD, 0);
-    sys::set_signal(ALRM, 0);
-    if sig != 0 && !matches!(sig, 9 | 19 | 32 | 33) { sys::set_signal(sig, 0); }
-    sys::set_signal(21, 1);
-    sys::set_signal(22, 1);
+    sys::set_signal(CHLD, sys::SIG_DFL);
+    sys::set_signal(ALRM, sys::SIG_DFL);
+    if sig != 0 && !matches!(sig, 9 | 19 | 32 | 33) { sys::set_signal(sig, sys::SIG_DFL); }
+    sys::set_signal(21, sys::SIG_IGN);
+    sys::set_signal(22, sys::SIG_IGN);
     let pid = unsafe { sys::fork() };
     if pid < 0 { die(125, &[b"fork system call failed: ", &sys::strerr(sys::errno())]); }
     if pid == 0 {
-        sys::set_signal(21, 0);
-        sys::set_signal(22, 0);
+        sys::set_signal(21, sys::SIG_DFL);
+        sys::set_signal(22, sys::SIG_DFL);
         mask(2, Some(&old));
         cli::exit(failed(cmd[0], exec(cmd, None, None)));
     }
@@ -115,7 +115,7 @@ pub(super) fn run(args: Args) -> i32 {
                 bare::proc::wait(pid);
                 die(125, &[b"error waiting for signal: ", &sys::strerr(-n)]);
             }
-            n if sys::get_signal(n) == 1 => continue,
+            n if sys::get_signal(n).ignored() => continue,
             n => n,
         };
         if after != 0 {
@@ -151,7 +151,7 @@ pub(super) fn run(args: Args) -> i32 {
         // Preserve signal death for the invoking shell without a second core.
         unsafe {
             rt::call(157, 4, 0, 0, 0, 0, 0); // prctl(PR_SET_DUMPABLE, 0)
-            sys::set_signal(signal, 0);
+            sys::set_signal(signal, sys::SIG_DFL);
             mask(1, Some(&bit(signal)));
             sys::kill(sys::getpid(), signal);
         }

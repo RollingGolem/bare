@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use alloc::collections::BTreeMap;
 use bare::{cli::{Long, Options, Out}, ids::Names, time};
@@ -151,7 +152,7 @@ impl Report {
             b'b' => s.blocks, b'B' => 512,
             b'C' => {
                 let mut label = [0u8; 4096];
-                let n = unsafe { rt::call(if self.follow { 191 } else { 192 }, path.as_ptr() as usize, b"security.selinux\0".as_ptr() as usize, label.as_mut_ptr() as usize, label.len(), 0, 0) };
+                let n = sys::getxattr(&path, self.follow, b"security.selinux\0", &mut label);
                 if n < 0 { self.error(b"failed to get security context of ", name, -n as i32); return f.text(out, b"?"); }
                 let l = &label[..n as usize]; return f.text(out, l.strip_suffix(b"\0").unwrap_or(l));
             }
@@ -187,7 +188,7 @@ impl Report {
                 self.quoted(out, f, name);
                 if kind == 0o120000 {
                     let mut link = [0u8; 4096];
-                    let n = unsafe { rt::call(89, path.as_ptr() as usize, link.as_mut_ptr() as usize, link.len(), 0, 0, 0) }; // readlink
+                    let n = sys::readlink_at(-100, &path, &mut link);
                     if n < 0 { self.error(b"cannot read symbolic link ", name, -n as i32); return; }
                     out.extend(b" -> ");
                     self.quoted(out, f, &link[..n as usize]);

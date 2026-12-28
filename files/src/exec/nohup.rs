@@ -62,7 +62,7 @@ pub(super) fn run(args: Args) -> i32 {
         if sys::dup2(target, 2) < 0 { die(failure(), &[b"failed to redirect standard error: ", &sys::strerr(sys::errno())]); }
         if closed { sys::close(target); }
     }
-    sys::set_signal(1, 1);
+    sys::set_signal(1, sys::SIG_IGN);
     let e = exec(&o.free, None, None);
     if saved >= 0 { sys::dup2(saved, 2); }
     failed(cmd, e)

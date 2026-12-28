@@ -243,7 +243,7 @@ pub fn run(o: Options, mut patterns: Patterns) -> Option<i32> {
     let base = if let Some(p) = o.base {
         if !sys::is_dir(p) {
             let why = format!("[fd error]: The '--base-directory' path {:?} is not a directory.\n", core::str::from_utf8(p).ok()?);
-            sys::set_signal(sys::SIGPIPE, 1);
+            sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
             let _ = sys::write_all(2, why.as_bytes());
             return Some(1);
         }
@@ -284,7 +284,7 @@ pub fn run(o: Options, mut patterns: Patterns) -> Option<i32> {
     }
     if !valid { errors.extend_from_slice(b"[fd error]: No valid search paths given.\n"); }
     if valid { errors.extend_from_slice(&patterns.error); }
-    sys::set_signal(sys::SIGPIPE, 1);
+    sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
     let _ = sys::write_all(2, &errors);
     if !valid || !patterns.error.is_empty() || o.quiet { return Some((results.count == 0) as i32); }
     Some(results.write(&o))

@@ -1101,7 +1101,7 @@ fn trap(sh: &mut Shell, a: &[B]) -> i32 {
         let which: Vec<usize> = if i < a.len() { a[i..].iter().filter_map(|x| sig_num(x)).collect() } else { (0..68).collect() };
         for n in which {
             let t = sh.traps[n].clone().or_else(|| sh.shown.get(n).cloned().flatten());
-            let t = t.or_else(|| if (1..65).contains(&n) && n != 32 && n != 33 && !(sh.bg_ign && matches!(n, 2 | 3)) && sys::get_signal(n as i32) == 1 { Some(B::new()) } else { None });
+            let t = t.or_else(|| if (1..65).contains(&n) && n != 32 && n != 33 && !(sh.bg_ign && matches!(n, 2 | 3)) && sys::get_signal(n as i32).ignored() { Some(B::new()) } else { None });
             if let Some(t) = t { let l = if bare { [&t[..], b"\n"].concat() } else { [&b"trap -- "[..], &squote(&t)[..], b" ", if n == 0 || n > 64 { b"" } else { b"SIG" }, sig_name(n).as_bytes(), b"\n"].concat() }; sh.w(&l); }
         }
         return 0;
@@ -1112,12 +1112,12 @@ fn trap(sh: &mut Shell, a: &[B]) -> i32 {
     for x in sigs {
         let Some(n) = sig_num(x) else { sh.errf(&[b"trap: ", x, b": invalid signal specification"]); st = 1; continue; };
         // A signal this shell was started ignoring stays ignored.
-        if (1..65).contains(&n) && sh.traps[n].is_none() && !(sh.bg_ign && matches!(n, 2 | 3)) && sys::get_signal(n as i32) == 1 { continue; }
+        if (1..65).contains(&n) && sh.traps[n].is_none() && !(sh.bg_ign && matches!(n, 2 | 3)) && sys::get_signal(n as i32).ignored() { continue; }
         sh.traps[n] = act.clone();
         if n == T_DEBUG { sh.any_dbg = act.is_some(); }
-        if n == 0 && act.is_some() { for s in [1, 2, 15] { if sh.traps[s].is_none() && sys::get_signal(s as i32) == 0 { sys::set_signal(s as i32, on_signal as *const () as usize); } } }
+        if n == 0 && act.is_some() { for s in [1, 2, 15] { if sh.traps[s].is_none() && sys::get_signal(s as i32).defaulted() { sys::set_signal(s as i32, sys::Sigaction::handler(on_signal)); } } }
         if (1..65).contains(&n) && n != 9 && n != 19 {
-            let h = match &act { None => if sh.traps[0].is_some() && matches!(n, 1 | 2 | 15) { on_signal as *const () as usize } else { 0 }, Some(t) if t.is_empty() => 1, _ => on_signal as *const () as usize };
+            let h = match &act { None => if sh.traps[0].is_some() && matches!(n, 1 | 2 | 15) { sys::Sigaction::handler(on_signal) } else { sys::SIG_DFL }, Some(t) if t.is_empty() => sys::SIG_IGN, _ => sys::Sigaction::handler(on_signal) };
             sys::set_signal(n as i32, h);
             if n == 13 { sh.flush(); sh.defer = 0; }
         }

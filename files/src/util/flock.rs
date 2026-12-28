@@ -116,19 +116,19 @@ fn timeout(s: &[u8]) -> Timespec {
 }
 
 static EXPIRED: AtomicBool = AtomicBool::new(false);
-unsafe extern "C" fn alarm(_: i32, info: *const i32, _: usize) {
-    if *info.add(2) == -2 { EXPIRED.store(true, Ordering::Relaxed); } // SI_TIMER, not an outside SIGALRM
+extern "C" fn alarm(_: i32, info: &[i32; 3], _: usize) {
+    if info[2] == -2 { EXPIRED.store(true, Ordering::Relaxed); } // SI_TIMER, not an outside SIGALRM
 }
 
 fn arm(t: Timespec) -> i32 {
     let fail = || die(71, &[b"cannot set up timer: ", &sys::strerr(sys::errno())]);
-    let action = sys::Sigaction { handler: alarm as *const () as usize, flags: 0x04000004, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 };
+    let action = sys::Sigaction::info(alarm);
     let mut id = 0i32;
     // Repeat in case the first alarm arrives just before we enter the lock syscall.
     let interval = Timespec { sec: t.sec / 100, nsec: if t.sec == 0 { 1 } else { t.sec % 100 } * 10_000_000 };
     let spec = [interval, t];
     unsafe {
-        if sys::sigaction(14, &action, core::ptr::null_mut()) < 0 ||
+        if !sys::set_signal(14, action) ||
             rt::ret(rt::call(222, 1, 0, &mut id as *mut _ as usize, 0, 0, 0)) < 0 || // timer_create(CLOCK_MONOTONIC)
             rt::ret(rt::call(223, id as usize, 0, spec.as_ptr() as usize, 0, 0, 0)) < 0 { fail(); }
     }
@@ -260,7 +260,7 @@ pub(super) fn run(args: Args) -> i32 {
     }
     let mut status = 0;
     if !cmd.is_empty() {
-        sys::set_signal(sys::SIGCHLD, 0);
+        sys::set_signal(sys::SIGCHLD, sys::SIG_DFL);
         if replace { execute(cmd, false); }
         let pid = unsafe { sys::fork() };
         if pid == 0 {

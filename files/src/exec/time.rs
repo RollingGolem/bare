@@ -80,15 +80,10 @@ Fields include %C command, %x exit status, %e seconds, %E elapsed,
         if e == 0 { cli::die(126, &[b"cannot run ", cmd[0]]); }
         cli::die(if e == sys::ENOENT { 127 } else { 126 }, &[b"cannot run ", cmd[0], b": ", &sys::strerr(e)]);
     }
-    let signals = [sys::SIGINT, sys::SIGQUIT].map(|n| {
-        let mut old = unsafe { core::mem::zeroed::<sys::Sigaction>() };
-        let ignore = sys::Sigaction { handler: 1, flags: 0, restorer: 0, mask: 0 };
-        unsafe { sys::sigaction(n, &ignore, &mut old); }
-        (n, old)
-    });
+    let signals = [sys::SIGINT, sys::SIGQUIT].map(|n| (n, sys::replace_signal(n, sys::SIG_IGN)));
     let (status, u) = proc::measured(pid).unwrap_or_else(|e| cli::die(1, &[b"error waiting for child process: ", &sys::strerr(e)]));
     let elapsed = (proc::monotonic_ns() - start) / 1000;
-    for (n, old) in signals { unsafe { sys::sigaction(n, &old, core::ptr::null_mut()); } }
+    for (n, old) in signals { if let Some(old) = old { sys::set_signal(n, old); } }
     let mut out = Output { fd, file: path.is_some(), buf: Vec::new() };
     if !quiet && !portable {
         if status & 127 != 0 { out.buf.extend(format!("Command terminated by signal {}\n", status & 127).bytes()); }

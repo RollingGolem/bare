@@ -23,7 +23,22 @@ pub struct Timespec { pub sec: i64, pub nsec: i64 }
 #[derive(Clone, Copy, Default)]
 pub struct Rusage { pub utime: Timeval, pub stime: Timeval, _r: [i64; 14] }
 #[repr(C)]
-pub struct Sigaction { pub handler: usize, pub flags: u64, pub restorer: usize, pub mask: u64 }
+#[derive(Clone, Copy)]
+pub struct Sigaction { handler: usize, flags: u64, restorer: usize, mask: u64 }
+pub const SIG_DFL: Sigaction = Sigaction { handler: 0, flags: 0, restorer: 0, mask: 0 };
+pub const SIG_IGN: Sigaction = Sigaction { handler: 1, ..SIG_DFL };
+impl Sigaction {
+    pub fn handler(f: extern "C" fn(i32)) -> Self {
+        Self { handler: f as *const () as usize, flags: 0x04000000, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 }
+    }
+    /// SA_SIGINFO supplies a siginfo_t beginning with signo, errno and code.
+    pub fn info(f: extern "C" fn(i32, &[i32; 3], usize)) -> Self {
+        Self { handler: f as *const () as usize, flags: 0x04000004, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 }
+    }
+    pub fn masked(self) -> Self { Self { mask: !0, ..self } }
+    pub fn ignored(self) -> bool { self.handler == 1 }
+    pub fn defaulted(self) -> bool { self.handler == 0 }
+}
 #[derive(Clone)]
 pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, pub isdst: i32, pub gmtoff: i64, pub zone: time::Name }
 #[repr(C)]
@@ -106,7 +121,6 @@ pub fn realpath(p: &[u8]) -> Result<Vec<u8>, i32> {
     let fd = crate::fs::open(crate::fs::CWD, p, crate::fs::PATH, 0)?;
     crate::path::readlink(format!("/proc/self/fd/{}", fd.0).as_bytes())
 }
-pub unsafe fn sigaction(s: i32, a: *const Sigaction, o: *mut Sigaction) -> i32 { sc!(13, s, a, o, 8) as i32 }
 pub fn isatty(fd: i32) -> i32 { (tcgetattr(fd, &mut [0; 16]) == 0) as i32 }
 /// Linux TIOCGWINSZ and TIOCSWINSZ. Return zero or the negated errno.
 #[inline]
@@ -321,18 +335,20 @@ pub fn signal_mask(how: usize, set: Option<&u64>) -> Result<u64, i32> {
     let r = unsafe { rt::call(14, how, set.map_or(0, |s| s as *const _ as usize), &mut old as *mut _ as usize, 8, 0, 0) };
     if r < 0 { Err(-r as i32) } else { Ok(old) }
 }
-pub fn set_signal(sig: i32, handler: usize) {
-    unsafe {
-        let a = Sigaction { handler, flags: 0x4000000, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 };
-        sigaction(sig, &a, core::ptr::null_mut());
-    }
+fn sigaction(sig: i32, a: Option<&Sigaction>, old: Option<&mut Sigaction>) -> bool {
+    let a = a.map_or(core::ptr::null(), core::ptr::from_ref);
+    let old = old.map_or(core::ptr::null_mut(), core::ptr::from_mut);
+    unsafe { sc!(13, sig, a, old, 8) == 0 }
 }
-pub fn get_signal(sig: i32) -> usize {
-    unsafe {
-        let mut a = Sigaction { handler: 0, flags: 0, restorer: 0, mask: 0 };
-        sigaction(sig, core::ptr::null(), &mut a);
-        a.handler
-    }
+pub fn set_signal(sig: i32, action: Sigaction) -> bool { sigaction(sig, Some(&action), None) }
+pub fn replace_signal(sig: i32, action: Sigaction) -> Option<Sigaction> {
+    let mut old = SIG_DFL;
+    sigaction(sig, Some(&action), Some(&mut old)).then_some(old)
+}
+pub fn get_signal(sig: i32) -> Sigaction {
+    let mut old = SIG_DFL;
+    sigaction(sig, None, Some(&mut old));
+    old
 }
 pub fn resolution(clock: i32) -> Result<Timespec, i32> {
     let mut t = Timespec::default();
@@ -432,6 +448,9 @@ pub fn statx_at(dir: i32, path: &[u8], flags: usize, mask: usize) -> Result<Stat
 }
 pub fn readlink_at(dir: i32, path: &[u8], buf: &mut [u8]) -> isize {
     unsafe { rt::call(267, dir as usize, terminated(path).as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) }
+}
+pub fn listxattr(path: &[u8], follow: bool, buf: &mut [u8]) -> isize {
+    unsafe { rt::call(if follow { 194 } else { 195 }, terminated(path).as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) }
 }
 pub fn getxattr(path: &[u8], follow: bool, key: &[u8], buf: &mut [u8]) -> isize {
     unsafe { rt::call(if follow { 191 } else { 192 }, terminated(path).as_ptr() as usize, terminated(key).as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0) }

@@ -117,15 +117,15 @@ impl Top {
     }
 }
 
-extern "C" fn finish(_: i32) -> ! { cli::exit(0) }
+extern "C" fn finish(_: i32) { cli::exit(0) }
 
 pub(super) fn run(args: Args) -> i32 {
     let top = Top::parse(args).unwrap_or_else(|| cli::original(args));
     let mut old = top.cpus().unwrap_or_else(|| cli::original(args));
     if sys::do_stat(b"/proc/meminfo", true).is_none() || sys::do_stat(b"/proc/uptime", true).is_none() { cli::original(args); }
     // Batch mode ignores SIGHUP and exits cleanly when a pipe closes.
-    sys::set_signal(1, 1);
-    for sig in [2, 3, 10, 12, 13, 14, 15] { sys::set_signal(sig, finish as *const () as usize); }
+    sys::set_signal(1, sys::SIG_IGN);
+    for sig in [2, 3, 10, 12, 13, 14, 15] { sys::set_signal(sig, sys::Sigaction::handler(finish)); }
     let mut names = ids::Names::default();
     let mut buf = Buf::new(if top.cmdline { ARG_MAX } else { 8192 });
     let mut out = Vec::with_capacity(4096);

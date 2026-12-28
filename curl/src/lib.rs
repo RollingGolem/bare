@@ -145,7 +145,7 @@ pub fn main(args: &[Arg]) -> i32 {
     let Some(opt) = Options::parse(args) else { cli::original(args) };
     let mut info = Info { version: b"0", ..Info::default() };
     let Some(source) = prepare(&opt, &mut info) else { cli::original(args) };
-    sys::set_signal(sys::SIGPIPE, 1);
+    sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
     if opt.warn_range {
         let _ = sys::write_all(2, b"Warning: A specified range MUST include at least one dash (-). Appending one \nWarning: for you\n");
     }

@@ -173,7 +173,7 @@ fn search(args: &[Arg]) -> Option<i32> {
     if fs::privileged() || args.len() > 256 || args.iter().any(|a| a.len() >= 4096 || core::str::from_utf8(a).is_err()) { return None; }
     if (0..=2).any(|fd| sys::do_fstat(fd).is_none()) { return None; }
     if matches!(args.get(1..), Some([b"-V" | b"--version"])) {
-        sys::set_signal(sys::SIGPIPE, 1);
+        sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
         let _ = sys::write_all(1, b"fd 10.5.2\n");
         return Some(0);
     }

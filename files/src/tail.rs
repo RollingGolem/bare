@@ -224,7 +224,7 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
         // Nobody may be reading any more.
         let mut p = [sys::Pollfd { fd: 1, events: 0, revents: 0 }, sys::Pollfd { fd: note, events: 1, revents: 0 }];
         sys::poll(&mut p[..1 + all as usize], if all && pids.is_empty() { -1 } else { wait });
-        if p[0].revents & 0x18 != 0 { sys::set_signal(sys::SIGPIPE, 0); sys::kill(sys::getpid(), sys::SIGPIPE); return; }
+        if p[0].revents & 0x18 != 0 { sys::set_signal(sys::SIGPIPE, sys::SIG_DFL); sys::kill(sys::getpid(), sys::SIGPIPE); return; }
         if p[1].revents != 0 { let _ = b.fill(note, SIZE); }
     }
 }

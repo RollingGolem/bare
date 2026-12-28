@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options, Out}, ids::Names, locale as loc, quote::{printable, quote, Style}, thread, time};
 use core::cmp::Ordering;
@@ -67,7 +68,7 @@ fn usage2() -> ! { usage(2) }
 
 // ---- entries ----
 /// The names last as long as the listing. `quoted` is empty if it's the same as the name.
-struct Entry { name: &'static [u8], st: Info, known: bool, given: bool, /** Where links lead and all is unknown until looked at. */ error: i32, acl: u8, /** S_IFMT bits, from the folder if nothing else. */ kind: u32, /** The mode of what a link leads to. */ to: Option<u32>, ino: u64, more: Option<Box<More>>, quoted: Box<[u8]>, head: u128 }
+struct Entry<'a> { name: &'a [u8], st: Info, known: bool, given: bool, /** Where links lead and all is unknown until looked at. */ error: i32, acl: u8, /** S_IFMT bits, from the folder if nothing else. */ kind: u32, /** The mode of what a link leads to. */ to: Option<u32>, ino: u64, more: Option<Box<More>>, quoted: Box<[u8]>, head: u128 }
 #[derive(Default)]
 struct More { link: Option<Vec<u8>>, link_error: i32, context: Vec<u8> }
 /// The part of stat that matters, with the one time that is asked for.
@@ -222,12 +223,17 @@ impl Opts {
             // Attributes go by path only.
             let full = sys::cstr(&if folder.is_empty() { path.to_vec() } else { join(folder, path) });
             let mut b = [0u8; 1024];
-            let (list, get) = if self.deref == 3 { (194, 191) } else { (195, 192) }; // (l)listxattr, (l)getxattr
-            let n = unsafe { rt::call(list, full.as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0, 0) };
-            let has = |a: &[u8]| n > 0 && b[..n as usize].split(|c| *c == 0).any(|x| x == a);
+            let mut large;
+            let mut n = sys::listxattr(&full, self.deref == 3, &mut b);
+            let names = if n == -34 {
+                large = vec![0; 65536];
+                n = sys::listxattr(&full, self.deref == 3, &mut large);
+                &large[..]
+            } else { &b[..] };
+            let has = |a: &[u8]| n > 0 && names[..n as usize].split(|c| *c == 0).any(|x| x == a);
             if has(b"system.posix_acl_access") || has(b"system.posix_acl_default") { e.acl = b'+'; } else if has(b"security.selinux") { e.acl = b'.'; }
             if self.context {
-                let n = unsafe { rt::call(get, full.as_ptr() as usize, b"security.selinux\0".as_ptr() as usize, b.as_mut_ptr() as usize, 1024, 0, 0) };
+                let n = sys::getxattr(&full, self.deref == 3, b"security.selinux\0", &mut b);
                 e.more.get_or_insert_default().context = if n > 0 { let t = &b[..n as usize]; t.strip_suffix(b"\0").unwrap_or(t).to_vec() } else { b"?".to_vec() };
             }
         }
@@ -238,7 +244,7 @@ impl Ls {
     fn at(&self) -> usize { self.sent }
     fn fail(&mut self, st: i32, m: &[&[u8]]) { self.out.flush(); say(m); self.status = self.status.max(st); }
     fn stats(&self) -> bool { self.o.format == Format::Long || self.o.blocks || matches!(self.o.sort, Sort::Size | Sort::Time) }
-    fn run(&mut self, files: Vec<&'static [u8]>) {
+    fn run(&mut self, files: Vec<&[u8]>) {
         let (mut list, mut dirs) = (vec![], vec![]);
         let alone = files.len() == 1;
         for f in files {
@@ -277,11 +283,9 @@ impl Ls {
         *first = false;
         self.here = path.to_vec();
         let raw = match sys::list(fd) { Ok(l) => l, Err((l, e)) => { self.fail(bad, &[b"reading directory ", &named(path), b": ", &sys::strerr(e)]); l } };
-        // Everything that refers to it is gone before it is.
-        let names: &'static [u8] = unsafe { &*(&raw[..] as *const [u8]) };
         let (mut list, stats) = (Vec::with_capacity(raw.len() / 40), self.stats());
         let o = &self.o;
-        for (ino, t, n) in sys::entries(names) {
+        for (ino, t, n) in sys::entries(&raw) {
             let n = &n[..n.len() - 1];
             if n[0] == b'.' && (o.all == 0 || o.all == 1 && (n == b"." || n == b"..")) { continue; }
             if o.ignore.iter().any(|p| p.matches(n) && (n[0] != b'.' || p.dot())) || o.all == 0 && o.hide.iter().any(|p| p.matches(n)) { continue; }
@@ -325,7 +329,7 @@ impl Ls {
                 let c = match o.sort {
                     Sort::None => return Ordering::Equal, Sort::Name => name(a, b), Sort::Size => b.st.size.cmp(&a.st.size).then_with(|| name(a, b)), Sort::Time => time(b).cmp(&time(a)).then_with(|| name(a, b)),
                     Sort::Version => version(a.name, b.name).then_with(|| a.name.cmp(b.name)), Sort::Width => a.head.cmp(&b.head).then_with(|| if l.iso { loc::compare(a.name, b.name, l) } else { a.name.cmp(b.name) }),
-                    Sort::Ext => { let x = |e: &'_ Entry| rt::memrchr(e.name, b'.').map_or(vec![], |k| e.name[k..].to_vec()); let (x, y) = (x(a), x(b)); (if l.iso { loc::compare(&x, &y, l) } else { x.cmp(&y) }).then_with(|| name(a, b)) }
+                    Sort::Ext => { let (x, y) = (a.extension(), b.extension()); (if l.iso { loc::compare(x, y, l) } else { x.cmp(y) }).then_with(|| name(a, b)) }
                 };
                 if o.reverse { c.reverse() } else { c }
             });
@@ -515,8 +519,9 @@ impl Ls {
         self.status
     }
 }
-impl Entry {
-    fn new(name: &'static [u8]) -> Entry { Entry { name, st: Info::default(), known: false, given: false, error: 0, acl: 0, kind: 0, to: None, ino: 0, more: None, quoted: Box::new([]), head: 0 } }
+impl<'a> Entry<'a> {
+    fn extension(&self) -> &[u8] { rt::memrchr(self.name, b'.').map_or(b"", |i| &self.name[i..]) }
+    fn new(name: &'a [u8]) -> Self { Entry { name, st: Info::default(), known: false, given: false, error: 0, acl: 0, kind: 0, to: None, ino: 0, more: None, quoted: Box::new([]), head: 0 } }
     fn shown(&self) -> &[u8] { if self.quoted.is_empty() { self.name } else { &self.quoted } }
     fn marked(&self) -> bool { !self.quoted.is_empty() && matches!(self.quoted[0], b'\'' | b'"') }
     fn context(&self) -> &[u8] { self.more.as_ref().map_or(b"", |m| &m.context) }

@@ -95,7 +95,7 @@ pub fn commit() {
     }
     COMMITTED.store(true, Relaxed);
     bare::RESCUE.with(|r| *r = None);
-    sys::set_signal(sys::SIGPIPE, 1);
+    sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
     if let Some(input) = out.input {
         if !matches!(input.commit_stdin(), Some(Ok(()))) { cli::die(1, &[b"standard input changed"]); }
     }

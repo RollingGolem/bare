@@ -1,6 +1,8 @@
+#![forbid(unsafe_code)]
 use super::*;
-use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::*};
+use alloc::{collections::VecDeque, sync::Arc};
+use bare::thread::Lock;
+use core::sync::atomic::{AtomicUsize, Ordering::*};
 
 const LONG: &[Long] = &[
     Long("digits", l(b'n'), 1), Long("quiet", l(b's'), 0), Long("silent", l(b's'), 0),
@@ -69,7 +71,7 @@ pub(super) fn run(args: Args) -> i32 {
     let fd = open(f).unwrap_or_else(|e| die(1, &[b"cannot open ", &named(f), b" for reading: ", &sys::strerr(e)]));
     let mut rules = Rule::parse(specs, patterns.into_iter());
     let mut input = Input { fd, records: Records::new(), pending: VecDeque::new(), spare: vec![], at: 1, search: 1 };
-    let files = Files { names, count: AtomicUsize::new(0) };
+    let files = Arc::new(Files { names, count: AtomicUsize::new(0) });
     if !keep { files.listen(); }
     let mut out = Piece { files: &files, fd: -1, path: [0;4096], len: 0, bytes: 0, buf: vec![], sizes: (!quiet).then(Reports::default), elide };
     let r = input.split(&mut rules, &mut out, suppress);
@@ -77,7 +79,7 @@ pub(super) fn run(args: Args) -> i32 {
     out.finish();
     close(fd);
     if r != Ok(true) && !keep { files.remove(); }
-    ACTIVE.store(core::ptr::null_mut(), Release);
+    if !keep { ACTIVE.with(|p| *p = None); }
     if let Some(sizes) = out.sizes { sizes.finish(); }
     (r != Ok(true)) as i32
 }
@@ -246,20 +248,20 @@ impl Format {
 
 // An interrupt can reconstruct all names on the stack without allocating.
 struct Files { names: Format, count: AtomicUsize }
-static ACTIVE: AtomicPtr<Files> = AtomicPtr::new(core::ptr::null_mut());
+static ACTIVE: Lock<Option<Arc<Files>>> = Lock::new(None);
 extern "C" fn interrupted(sig: i32) {
-    let p = ACTIVE.swap(core::ptr::null_mut(), AcqRel);
-    if !p.is_null() { unsafe { &*p }.remove(); }
-    sys::set_signal(sig, 0);
+    // If interrupted during disarm the command is already finished.
+    ACTIVE.try_with(|p| { if let Some(files) = p { files.remove(); } });
+    sys::set_signal(sig, sys::SIG_DFL);
     sys::kill(sys::getpid(), sig);
 }
-fn unlink(path: &[u8]) -> isize { unsafe { rt::call(87, path.as_ptr() as usize, 0, 0, 0, 0, 0) } }
+fn unlink(path: &[u8]) -> i32 { sys::unlink_at(-100, path, false) }
 impl Files {
-    fn listen(&self) {
-        ACTIVE.store(core::ptr::from_ref(self).cast_mut(), Release);
-        let act = sys::Sigaction { handler: interrupted as *const () as usize, flags: 0x4000000, restorer: rt::rt_sigreturn as *const () as usize, mask: !0 };
+    fn listen(self: &Arc<Self>) {
+        ACTIVE.with(|p| *p = Some(self.clone()));
+        let act = sys::Sigaction::handler(interrupted).masked();
         for sig in [1,2,3,4,5,6,7,8,10,11,12,13,14,15,16,24,25,26,27,29,30,31] {
-            if sys::get_signal(sig) != 1 { unsafe { sys::sigaction(sig, &act, core::ptr::null_mut()); } }
+            if !sys::get_signal(sig).ignored() { sys::set_signal(sig, act); }
         }
     }
     fn remove(&self) {
@@ -274,7 +276,7 @@ struct Piece<'a> {
 impl Piece<'_> {
     fn fail(&self, e: i32) -> ! {
         say(&[&prefix(&self.path[..self.len]), b": ", &sys::strerr(e)]);
-        if !ACTIVE.load(Acquire).is_null() { self.files.remove(); }
+        if ACTIVE.with(|p| p.is_some()) { self.files.remove(); }
         cli::exit(1)
     }
     fn start(&mut self) {

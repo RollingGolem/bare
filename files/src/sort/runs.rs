@@ -98,7 +98,7 @@ impl<'a> Temps<'a> {
             match filter(program, fd, false) {
                 Ok((pid, to)) => {
                     let signal = sys::get_signal(sys::SIGPIPE);
-                    sys::set_signal(sys::SIGPIPE, 1);
+                    sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
                     let mut out = Output { fd: to, name: self.dirs[i], temp: true, bytes: 0, buf: vec![] };
                     write(&mut out);
                     out.finish();

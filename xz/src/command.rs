@@ -174,7 +174,7 @@ fn run(mut o: Options) -> Option<i32> {
     if stdin.is_some_and(|s| !s.commit()) { return Some(1); }
     for Piece { bytes, last } in output {
         if let Err(e) = write(&bytes, o.sparse, last) {
-            if e == 32 && sys::get_signal(sys::SIGPIPE) == 1 { return Some(0); }
+            if e == 32 && sys::get_signal(sys::SIGPIPE).ignored() { return Some(0); }
             if o.quiet < 2 { cli::say(&[b"(stdout): Write error: ", &sys::strerr(e)]); }
             return Some(1);
         }

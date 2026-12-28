@@ -86,9 +86,9 @@ impl Changes {
             let b = bit(n);
             if self.action & b == 0 { continue; }
             let ignore = self.ignore & b != 0;
-            let a = sys::Sigaction { handler: ignore as usize, flags: 0, restorer: 0, mask: 0 };
+            let a = if ignore { sys::SIG_IGN } else { sys::SIG_DFL };
             let reserved = b & RESERVED != 0;
-            let failed = reserved || unsafe { sys::sigaction(n, &a, core::ptr::null_mut()) } < 0;
+            let failed = reserved || !sys::set_signal(n, a);
             if failed && self.required & b != 0 {
                 let op = if reserved { "get" } else { "set" };
                 die(125, &[format!("failed to {op} signal action for signal {n}: ").as_bytes(), &sys::strerr(if reserved { 22 } else { sys::errno() })]);
@@ -110,7 +110,7 @@ impl Changes {
             let blocked = mask(0, None);
             for n in 1..=64 {
                 if bit(n) & RESERVED != 0 { continue; }
-                let what = match (blocked & bit(n) != 0, sys::get_signal(n) == 1) {
+                let what = match (blocked & bit(n) != 0, sys::get_signal(n).ignored()) {
                     (true, true) => "BLOCK,IGNORE", (true, false) => "BLOCK", (false, true) => "IGNORE", _ => continue,
                 };
                 log(format!("{:<10} ({n:2}): {what}\n", name(n)));

@@ -254,7 +254,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     mkdir(&dir);
     let path = sys::cstr(dir.as_bytes());
     assert_eq!(sys::chdir(&path), 0);
-    sys::set_signal(sys::SIGPIPE, 0);
+    sys::set_signal(sys::SIGPIPE, sys::SIG_DFL);
     assert_eq!(sys::setrlimit(1, &[128 << 20; 2]), 0);
     assert_eq!(sys::setrlimit(4, &[0; 2]), 0);
     fixtures();

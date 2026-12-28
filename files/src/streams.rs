@@ -95,8 +95,8 @@ fn tee(args: &[&'static [u8]]) -> i32 {
         }
     }
     let nopipe = matches!(mode, Some(1 | 3));
-    if ignore { sys::set_signal(sys::SIGINT, 1); }
-    if mode.is_some() { sys::set_signal(sys::SIGPIPE, 1); }
+    if ignore { sys::set_signal(sys::SIGINT, sys::SIG_IGN); }
+    if mode.is_some() { sys::set_signal(sys::SIGPIPE, sys::SIG_IGN); }
     let mut status = 0;
     let mut fail = |name: &[u8], e| {
         if e == 32 && (nopipe || mode.is_none()) { return; }

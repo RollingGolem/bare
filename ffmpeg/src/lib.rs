@@ -133,7 +133,7 @@ impl Sink {
             Target::Pipe(out) => {
                 let mut p = sys::Pollfd { fd: 1, events: 0, revents: 0 };
                 if p.poll(0) != 0 { return None; }
-                sys::set_signal(sys::SIGPIPE, 1);
+                sys::set_signal(sys::SIGPIPE, sys::SIG_IGN);
                 sys::write_all(1, &out)
             }
             Target::New { dir,leaf,tmp } => {

@@ -41,6 +41,10 @@ pub struct Lock<T>(AtomicBool, UnsafeCell<T>);
 unsafe impl<T: Send> Sync for Lock<T> {}
 impl<T> Lock<T> {
     pub const fn new(t: T) -> Self { Lock(AtomicBool::new(false), UnsafeCell::new(t)) }
+    /// A signal handler must never spin on the interrupted thread.
+    pub fn try_with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if self.0.swap(true, Acquire) { None } else { Some(self.locked(f)) }
+    }
     #[inline]
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let mut n = 0;
@@ -48,6 +52,11 @@ impl<T> Lock<T> {
             // The holder may have lost its processor: sched_yield.
             while self.0.load(Relaxed) { n += 1; if n < 200 { core::hint::spin_loop() } else { unsafe { rt::call(24, 0, 0, 0, 0, 0, 0) }; } }
         }
+        self.locked(f)
+    }
+    // Private callers hold the acquire lock. Bare aborts on panic.
+    #[inline]
+    fn locked<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let r = f(unsafe { &mut *self.1.get() });
         self.0.store(false, Release);
         r

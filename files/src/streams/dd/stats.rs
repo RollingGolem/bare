@@ -17,8 +17,8 @@ fn now() -> usize { let t = sys::now(1); t.sec as usize * SECOND + t.nsec as usi
 
 impl Stats {
     pub fn new(level: Level) -> Self {
-        let handler = signal as *const () as usize;
-        if sys::get_signal(sys::SIGINT) != 1 { sys::set_signal(sys::SIGINT, handler); }
+        let handler = sys::Sigaction::handler(signal);
+        if !sys::get_signal(sys::SIGINT).ignored() { sys::set_signal(sys::SIGINT, handler); }
         if rt::getenv(b"POSIXLY_CORRECT").is_none() { sys::set_signal(10, handler); }
         Stats { level, ..Stats::default() }
     }
@@ -34,7 +34,7 @@ impl Stats {
         let pending = PENDING.swap(0, Relaxed);
         self.report();
         if pending & 2 != 0 {
-            sys::set_signal(sys::SIGINT, 0);
+            sys::set_signal(sys::SIGINT, sys::SIG_DFL);
             sys::kill(sys::getpid(), sys::SIGINT);
             cli::exit(130);
         }

@@ -9,7 +9,7 @@ pub fn get(fd: i32, key: &[u8], buf: &mut [u8]) -> Io<usize> {
     if key.is_empty() {
         let r = unsafe { rt::call(196, fd as usize, p, n, 0, 0, 0) };
         if r != -9 { return check(r); }
-        return check(unsafe { rt::call(194, proc_fd(fd).as_ptr() as usize, p, n, 0, 0, 0) });
+        return check(sys::listxattr(&proc_fd(fd), true, buf));
     }
     let name = terminated(key);
     let r = unsafe { rt::call(193, fd as usize, name.as_ptr() as usize, p, n, 0, 0) };

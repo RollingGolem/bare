@@ -131,7 +131,7 @@ impl Shell {
                     self.run_exit_trap();
                     self.flush();
                     self.write_reports(None);
-                    sys::set_signal(i as i32, 0);
+                    sys::set_signal(i as i32, sys::SIG_DFL);
                     { sys::kill(sys::getpid(), i as i32); sys::_exit(128 + i as i32); }
                 }
             }
@@ -1022,7 +1022,7 @@ impl Shell {
         self.restore_signals();
         self.exec_now(&p, &a, login)
     }
-    fn restore_signals(&mut self) { for i in 1..65 { if self.traps[i].as_ref().map_or(false, |t| !t.is_empty()) { sys::set_signal(i as i32, 0); } } }
+    fn restore_signals(&mut self) { for i in 1..65 { if self.traps[i].as_ref().map_or(false, |t| !t.is_empty()) { sys::set_signal(i as i32, sys::SIG_DFL); } } }
 
     // ---- processes ----
     /// Forks a subshell. In the child, resets everything a subshell must not inherit.
@@ -1047,7 +1047,7 @@ impl Shell {
             if bg { self.shared = true; }
             self.restore_signals();
             PENDING.store(0, Relaxed);
-            if self.traps[0].is_some() { for s in [1, 2, 15] { if self.traps[s].is_none() { sys::set_signal(s as i32, 0); } } }
+            if self.traps[0].is_some() { for s in [1, 2, 15] { if self.traps[s].is_none() { sys::set_signal(s as i32, sys::SIG_DFL); } } }
             // Trap texts stay visible to a bare `trap` until the child sets its own.
             self.trap_show = self.traps.iter().any(|t| t.is_some());
             if self.trap_show { self.shown = core::mem::take(&mut self.traps); self.traps = vec![None; 68];
@@ -1189,8 +1189,8 @@ impl Shell {
     fn devnull() -> i32 { sys::high(sys::open(b"/dev/null\0", sys::O_RDONLY | sys::O_CLOEXEC, 0)) }
     fn background_io(&mut self, stdin: bool) {
         self.bg_ign = true;
-        sys::set_signal(sys::SIGINT, 1);
-        sys::set_signal(sys::SIGQUIT, 1);
+        sys::set_signal(sys::SIGINT, sys::SIG_IGN);
+        sys::set_signal(sys::SIGQUIT, sys::SIG_IGN);
         if stdin && self.stdin_set == 0 { let n = Self::devnull(); if self.redirect(n, 0).is_err() { sys::_exit(1); } sys::close(n); }
     }
     fn collect(&mut self, procs: Vec<Proc>, v: &[Cmd]) -> Vec<i32> {

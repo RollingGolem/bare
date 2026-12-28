@@ -85,7 +85,7 @@ pub(super) fn run(args: Args) -> i32 {
     vars.push(if verbose { b"LD_VERBOSE=yes\0" } else { b"LD_VERBOSE=\0" });
     if unused { vars.push(b"LD_DEBUG=unused\0"); }
     let envp: Vec<_> = vars.iter().map(|s| s.as_ptr()).chain([null()]).collect();
-    sys::set_signal(sys::SIGCHLD, 0);
+    sys::set_signal(sys::SIGCHLD, sys::SIG_DFL);
     let mut failed = false;
     for &name in files {
         if files.len() > 1 { cli::write(&[name, b":\n"].concat()); }

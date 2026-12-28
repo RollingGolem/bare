@@ -135,7 +135,7 @@ impl<'a> ShellExec<'a> {
         let pid = launch_child(&mut || {
             let setup = || -> Io<()> {
                 for &(from, to) in pipes { redirect(from, to)?; }
-                if bg { sys::set_signal(sys::SIGINT, 1); sys::set_signal(sys::SIGQUIT, 1); }
+                if bg { sys::set_signal(sys::SIGINT, sys::SIG_IGN); sys::set_signal(sys::SIGQUIT, sys::SIG_IGN); }
                 if let Some((to, ref name, flags)) = open {
                     let fd = loop {
                         let fd = sys::open(name, flags | sys::O_CLOEXEC, 0o666);
