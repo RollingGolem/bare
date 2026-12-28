@@ -1,4 +1,4 @@
-//! Streaming bzip2. A block fits in one 32-bit word per transformed byte.
+//! Streaming bzip2 with bounded block storage.
 #![no_std]
 #[macro_use]
 extern crate alloc;

@@ -9,16 +9,16 @@ pub fn decode(fd: i32, start: usize, len: usize, limit: usize, mut emit: impl Fn
 type Emit<'a> = dyn FnMut(usize, &[u8]) -> Result<()> + 'a;
 pub(super) fn streams(input: Input, verbose: usize, limit: usize, emit: &mut Emit) -> Result<usize> {
     let mut bits = Bits { input, buf: vec![0; BUFFER + 8], at: 0, end: 0 };
-    let mut out = Output { emit, mode: Mode::new(false, false), limit, offset: 0, buf: Vec::with_capacity(CHUNK + 256) };
+    let mut out = Output { emit, mode: Mode::new(false, false), limit, offset: 0, used: 0, buf: vec![0; CHUNK + 259] };
     let mut tt = Vec::new();
     let mut first = true;
     loop {
         match bits.member(&mut tt, &mut out, verbose) {
-            Ok(()) => out.send(out.buf.len())?,
+            Ok(()) => out.send(out.used)?,
             Err(Magic) if !first => return Err(Trailing),
             Err(e @ (Short | Data)) => {
                 // The command publishes complete 5000-byte reads before an error.
-                let n = out.buf.len().saturating_sub((e == Data) as usize);
+                let n = out.used.saturating_sub((e == Data) as usize);
                 out.send(n - n % 5000)?;
                 return Err(e);
             }
@@ -42,7 +42,7 @@ impl Bits {
         self.end += n * 8;
         Ok(n != 0)
     }
-    #[inline]
+    #[inline(always)]
     fn peek(&self) -> u32 {
         let x = u64::from_be_bytes(*self.buf[self.at / 8..].first_chunk().unwrap());
         ((x << (self.at & 7)) >> 32) as u32
@@ -115,6 +115,7 @@ impl Bits {
         for _ in 0..groups { tables.push(Huffman::read(self, used + 2)?); }
         tt.clear();
         tt.try_reserve_exact(size).map_err(|_| Io(12))?;
+        let mut spans = Vec::new();
         let mut freq = [0usize; 256];
         let (mut run, mut weight) = (0, 1);
         let mut selected = selectors.into_iter();
@@ -130,6 +131,7 @@ impl Bits {
                     continue;
                 }
                 if run != 0 {
+                    if run >= 128 { spans.push((tt.len() as u32, run as u32)); }
                     freq[mtf[0] as usize] += run;
                     tt.resize(tt.len() + run, mtf[0] as u32);
                     (run, weight) = (0, 1);
@@ -144,16 +146,25 @@ impl Bits {
         // Stable sort the last column. The high bits link each first-column row to its successor.
         let mut sum = 0;
         for f in &mut freq { let n = *f; *f = sum; sum += n; }
-        for i in 0..tt.len() {
-            let row = &mut freq[tt[i] as u8 as usize];
-            tt[*row] |= (i as u32) << 8;
-            *row += 1;
+        let mut i = 0;
+        for (end, n) in spans.into_iter().chain(core::iter::once((tt.len() as u32, 0))) {
+            while i < end {
+                let row = &mut freq[tt[i as usize] as u8 as usize];
+                tt[*row] |= i << 8;
+                *row += 1;
+                i += 1;
+            }
+            if n == 0 { break; }
+            let row = &mut freq[tt[i as usize] as u8 as usize];
+            for (j, v) in tt[*row..*row + n as usize].iter_mut().enumerate() { *v |= (i + j as u32) << 8; }
+            *row += n as usize;
+            i += n;
         }
         Ok(())
     }
 }
 
-#[inline]
+#[inline(always)]
 fn move_front(list: &mut [u8], i: usize) -> u8 {
     let b = list[i];
     list.copy_within(..i, 1);
@@ -200,7 +211,7 @@ impl Huffman {
         }
         Ok(h)
     }
-    #[inline]
+    #[inline(always)]
     fn symbol(&self, bits: &mut Bits) -> Result<usize> {
         while bits.at + MAX > bits.end { if !bits.more()? { break; } }
         let x = bits.peek();
@@ -217,13 +228,13 @@ impl Huffman {
                 return Ok(self.symbols[(code as i32 + self.delta[width]) as usize] as usize);
             }
         }
-        Err(Data)
+        Err(if bits.at + MAX >= bits.end { Short } else { Data })
     }
 }
 
 const CHUNK: usize = 60000;
 struct Output<'a> {
-    emit: &'a mut Emit<'a>, mode: Mode, limit: usize, offset: usize, buf: Vec<u8>,
+    emit: &'a mut Emit<'a>, mode: Mode, limit: usize, offset: usize, used: usize, buf: Vec<u8>,
 }
 impl Output<'_> {
     fn send(&mut self, n: usize) -> Result<()> {
@@ -231,42 +242,128 @@ impl Output<'_> {
         if n > self.limit - self.offset { return Err(Stop); }
         (self.emit)(self.offset, &self.buf[..n])?;
         self.offset += n;
-        self.buf.copy_within(n.., 0);
-        self.buf.truncate(self.buf.len() - n);
+        self.buf.copy_within(n..self.used, 0);
+        self.used -= n;
         Ok(())
     }
-    fn expand(&mut self, tt: &[u32], start: usize, random: bool) -> Result<u32> {
-        let mut at = (tt[start] >> 8) as usize;
-        let (mut last, mut repeat) = (0, 0);
-        let (mut next, mut index) = (if random { RANDOM[0] as usize - 2 } else { usize::MAX }, 1);
-        let mut base = self.buf.len();
+    #[inline(never)]
+    fn expand(&mut self, tt: &mut [u32], start: usize, random: bool) -> Result<u32> {
+        let mut at = tt[start] >> 8;
+        let first = tt[at as usize] as u8;
+        let (pieces, stream) = if tt.len() >= 65536 {
+            at = MARK;
+            split(tt, start)
+        } else { (Vec::new(), Vec::new()) };
+        let mut carry = 0;
+        let (mut next, mut index) = (RANDOM[0] as usize - 2, 1);
+        let mut base = self.used;
         let mut crc = !0;
-        for i in 0..tt.len() {
-            let v = tt[at];
-            at = (v >> 8) as usize;
-            let mut b = v as u8;
-            if i == next {
-                b ^= 1;
-                next += RANDOM[index] as usize;
-                index = (index + 1) & 511;
+        let mut lane = 0;
+        let mut rows = &stream[..0];
+        let mut raw = [0; 4096];
+        let mut done = 0;
+        while done < tt.len() {
+            let n = (tt.len() - done).min(raw.len() - carry);
+            let data = &mut raw[carry..carry + n];
+            let mut pos = 0;
+            while pos < n {
+                if !rows.is_empty() {
+                    let k = rows.len().min(n - pos);
+                    for (slot, row) in data[pos..pos + k].iter_mut().zip(rows) { *slot = row[lane]; }
+                    rows = &rows[k..];
+                    pos += k;
+                } else if at >= MARK {
+                    let p = &pieces[(at - MARK) as usize];
+                    lane = p.begin % LANES;
+                    rows = &stream[p.begin / LANES..p.end];
+                    at = p.next;
+                } else {
+                    while at < MARK && pos < n {
+                        let v = tt[at as usize];
+                        at = v >> 8;
+                        data[pos] = v as u8;
+                        pos += 1;
+                    }
+                }
             }
-            if repeat == 4 {
-                self.buf.resize(self.buf.len() + b as usize, last);
-                repeat = 0;
-            } else {
-                repeat = if b == last { repeat + 1 } else { 1 };
-                last = b;
-                self.buf.push(b);
+            if random {
+                while next < done + n {
+                    data[next - done] ^= 1;
+                    next += RANDOM[index] as usize;
+                    index = (index + 1) & 511;
+                }
             }
-            if self.buf.len() > CHUNK {
-                crc = self.mode.update::<false>(crc, &self.buf[base..CHUNK]);
-                self.send(CHUNK)?;
-                base = 0;
+            done += n;
+            let end = carry + n;
+            let mut src = &raw[..end];
+            while src.len() >= 5 || done == tt.len() && !src.is_empty() {
+                let b = src[0];
+                if src.len() >= 4 && src[..4] == [b; 4] {
+                    // A missing count is detected after the transform wraps to its first byte.
+                    let len = 4 + src.get(4).copied().unwrap_or(first) as usize;
+                    self.buf[self.used..self.used + len].fill(b);
+                    self.used += len;
+                    if src.len() == 4 { return Err(Data); }
+                    src = &src[5..];
+                } else {
+                    self.buf[self.used] = b;
+                    self.used += 1;
+                    src = &src[1..];
+                }
+                if self.used > CHUNK {
+                    crc = self.mode.update::<false>(crc, &self.buf[base..CHUNK]);
+                    self.send(CHUNK)?;
+                    base = 0;
+                }
+            }
+            carry = src.len();
+            raw.copy_within(end - carry..end, 0);
+        }
+        Ok(!self.mode.update::<false>(crc, &self.buf[base..self.used]))
+    }
+}
+
+// Walk independent pieces of the inverse permutation in parallel. Sampled rows end
+// a piece. A marked successor links to its piece instead of the next raw row.
+const LANES: usize = 8;
+const MARK: u32 = 1 << 23;
+struct Piece { begin: usize, end: usize, next: u32 }
+
+fn split(tt: &mut [u32], start: usize) -> (Vec<Piece>, Vec<[u8; LANES]>) {
+    let mut pieces = Vec::with_capacity(2 + tt.len() / 4096);
+    for i in core::iter::once(start).chain((0..tt.len()).step_by(4096).filter(|&i| i != start)) {
+        let k = pieces.len();
+        pieces.push(Piece { begin: k % LANES, end: 0, next: tt[i] >> 8 });
+        tt[i] = ((MARK | k as u32) << 8) | (tt[i] & 255);
+    }
+    // Each row belongs to at most one piece. Finish the last partial batch in order.
+    let mut stream = Vec::with_capacity(tt.len() / LANES);
+    let mut active: [usize; LANES] = core::array::from_fn(|i| i);
+    let mut row: [u32; LANES] = core::array::from_fn(|i| pieces[i].next);
+    let mut free = LANES;
+    while free < pieces.len() {
+        let nodes = row.map(|r| tt[r as usize]);
+        row = nodes.map(|x| x >> 8);
+        stream.push(nodes.map(|x| x as u8));
+        if nodes.iter().fold(0, |a, b| a | b) >> 31 != 0 {
+            for i in 0..LANES {
+                if row[i] < MARK || free == pieces.len() { continue; }
+                let p = &mut pieces[active[i]];
+                p.end = stream.len();
+                p.next = row[i];
+                active[i] = free;
+                pieces[free].begin = stream.len() * LANES + i;
+                row[i] = pieces[free].next;
+                free += 1;
             }
         }
-        if repeat == 4 { return Err(Data); }
-        Ok(!self.mode.update::<false>(crc, &self.buf[base..]))
     }
+    for i in 0..LANES {
+        let p = &mut pieces[active[i]];
+        p.end = stream.len();
+        p.next = row[i];
+    }
+    (pieces, stream)
 }
 
 // Bit-flip intervals in legacy randomised blocks.
