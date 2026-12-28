@@ -1,5 +1,6 @@
 // GNU diffutils' four comparisons.
 #![no_std]
+#![deny(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 
@@ -90,16 +91,17 @@ impl Drop for Input { fn drop(&mut self) { if self.0 > 0 { sys::close(self.0); }
 
 fn prefix(a: &[u8], b: &[u8]) -> usize {
     let n = a.len().min(b.len());
-    let mut i = if n >= 64 && rt::has(1) { unsafe { common(a.as_ptr(), b.as_ptr(), n) } } else { 0 };
+    #[expect(unsafe_code, reason = "AVX2 dispatch after CPU and OS checks")]
+    let mut i = if n >= 64 && rt::has(1) { unsafe { common(a, b) } } else { 0 };
     while i < n && a[i] == b[i] { i += 1; }
     i
 }
 #[target_feature(enable = "avx2")]
-unsafe fn common(a: *const u8, b: *const u8, n: usize) -> usize {
+fn common(a: &[u8], b: &[u8]) -> usize {
     use core::arch::x86_64::*;
     let mut i = 0;
-    while i + 32 <= n {
-        let eq = _mm256_cmpeq_epi8(_mm256_loadu_si256(a.add(i).cast()), _mm256_loadu_si256(b.add(i).cast()));
+    for (a, b) in a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0) {
+        let eq = _mm256_cmpeq_epi8(bare::simd::load32(a), bare::simd::load32(b));
         let d = !_mm256_movemask_epi8(eq) as u32;
         if d != 0 { return i + d.trailing_zeros() as usize; }
         i += 32;

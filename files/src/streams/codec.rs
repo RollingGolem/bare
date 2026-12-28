@@ -175,22 +175,23 @@ fn decode(fd: i32, code: Code, ignore: bool, name: &[u8]) {
     // Match read-ahead on malformed input. basenc sizes its reads for 4200 output bytes.
     let size = match name { b"base64" => 4096, b"base32" => 8192, _ => 4200 / raw * digits };
     let mut input = Vec::with_capacity(size + digits);
-    let mut output = vec![];
+    // Reuse the decoded buffer, including a final full vector store.
+    let mut output = vec![0; 4096 + (size + digits).div_ceil(digits) * raw + 32];
+    let mut used = 0;
     loop {
         let start = input.len();
-        let end = fill(fd, &mut input, size).unwrap_or_else(|e| read_error(&output, e));
+        let end = fill(fd, &mut input, size).unwrap_or_else(|e| read_error(&output[..used], e));
         let new = &mut input[start..];
         // A + or / invalidates the entire URL block.
-        if url && (rt::memchr(new, b'+').is_some() || rt::memchr(new, b'/').is_some()) { failure(&output, true, &[b"invalid input"]); }
+        if url && (rt::memchr(new, b'+').is_some() || rt::memchr(new, b'/').is_some()) { failure(&output[..used], true, &[b"invalid input"]); }
         let n = start + translate(new, &t);
         let ready = if end { n } else { n - n % digits };
         let s = &input[..ready];
-        let pending = output.len();
-        output.resize(pending + ready.div_ceil(digits) * raw, 0);
+        let pending = used;
         let i = if code == Z85 { decode85(s, &mut output[pending..]) }
             else if rt::has(2) && s.len() >= 64 { unsafe { wide::decode(s, &mut output[pending..], code) } }
             else { 0 };
-        let mut used = pending + i / digits * raw;
+        used += i / digits * raw;
         for group in s[i..].chunks(digits) {
             let (count, ok) = unpack(code, group, &mut output[used..used + raw]);
             used += count;
@@ -199,8 +200,7 @@ fn decode(fd: i32, code: Code, ignore: bool, name: &[u8]) {
                 failure(&output[..used], buffered, &[b"invalid input"]);
             }
         }
-        output.truncate(used);
-        if end || used >= 4096 { write(&output); output.clear(); }
+        if end || used >= 4096 { write(&output[..used]); used = 0; }
         if end { break; }
         input.copy_within(ready..n, 0);
         input.truncate(n - ready);

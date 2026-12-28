@@ -107,9 +107,9 @@ fn empty(dir: i32, name: &[u8], follow: bool) -> bool {
     let Ok(d) = fs::open(dir, name, DIRECTORY | if follow { 0 } else { NOFOLLOW }, 0) else { return false };
     let mut buf = [0; 512];
     loop {
-        let n = unsafe { rt::call(217, d.0 as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) };
-        if n <= 0 { return n == 0; }
-        if sys::entries(&buf[..n as usize]).any(|(_, _, s)| !matches!(s, b".\0" | b"..\0")) { return false; }
+        let Ok(n) = sys::getdents(d.0, &mut buf) else { return false };
+        if n == 0 { return true; }
+        if sys::entries(&buf[..n]).any(|(_, _, s)| !matches!(s, b".\0" | b"..\0")) { return false; }
     }
 }
 

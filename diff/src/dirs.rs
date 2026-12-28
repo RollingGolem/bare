@@ -25,13 +25,7 @@ fn list(path: &[u8]) -> Result<Bytes, i32> {
     let dir = Input::open(path)?;
     sys::list(dir.0).map_err(|(_, e)| e)
 }
-fn link(path: &[u8]) -> Result<Bytes, i32> {
-    let mut b = Bytes::with_capacity(4096);
-    let n = unsafe { rt::call(89, sys::cstr(path).as_ptr() as usize, b.as_mut_ptr() as usize, b.capacity(), 0, 0, 0) };
-    if n < 0 { return Err(-n as i32); }
-    unsafe { b.set_len(n as usize); }
-    Ok(b)
-}
+use bare::path::readlink as link;
 
 fn folded(mut s: &[u8]) -> impl Iterator<Item = u32> + '_ {
     core::iter::from_fn(move || {

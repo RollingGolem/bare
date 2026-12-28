@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use super::*;
 
 // POSIX dd ASCII to EBCDIC. The reverse table is its inverse.
@@ -51,6 +52,7 @@ impl<'a> Converter<'a> {
     pub fn feed(&mut self, t: &mut Transfer, mut data: &mut [u8]) -> Result<(), ()> {
         let conv = t.cfg.conv;
         if conv & TRANSLATE != 0 {
+            #[expect(unsafe_code, reason = "SIMD dispatch after CPU and OS checks")]
             let at = if rt::has(2) && data.len() >= 64 { unsafe { translate(data, &self.map) } } else { 0 };
             for b in &mut data[at..] { *b = self.map[*b as usize]; }
         }
@@ -61,6 +63,7 @@ impl<'a> Converter<'a> {
                 self.held = Some(*tail);
                 data = rest;
             }
+            #[expect(unsafe_code, reason = "SIMD dispatch after CPU and OS checks")]
             let at = if rt::has(1) && data.len() >= 32 { unsafe { swab(data) } } else { 0 };
             for pair in data[at..].chunks_exact_mut(2) { pair.swap(0, 1); }
         }
@@ -142,26 +145,19 @@ impl<'a> Converter<'a> {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn swab(data: &mut [u8]) -> usize {
+fn swab(data: &mut [u8]) -> usize {
     use core::arch::x86_64::*;
     let mask = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14));
-    for block in data.chunks_exact_mut(32) {
-        let p = block.as_mut_ptr().cast();
-        _mm256_storeu_si256(p, _mm256_shuffle_epi8(_mm256_loadu_si256(p), mask));
+    for block in data.as_chunks_mut::<32>().0 {
+        *block = bare::simd::bytes32(_mm256_shuffle_epi8(bare::simd::load32(block), mask));
     }
     data.len() & !31
 }
 
 #[target_feature(enable = "avx512vbmi,avx512bw")]
-unsafe fn translate(data: &mut [u8], map: &[u8; 256]) -> usize {
-    use core::arch::x86_64::*;
-    let load = |n| _mm512_loadu_si512(map.as_ptr().add(n).cast());
-    let (a, b, c, d) = (load(0), load(64), load(128), load(192));
-    for block in data.chunks_exact_mut(64) {
-        let x = _mm512_loadu_si512(block.as_ptr().cast());
-        let lo = _mm512_permutex2var_epi8(a, x, b);
-        let hi = _mm512_permutex2var_epi8(c, x, d);
-        _mm512_storeu_si512(block.as_mut_ptr().cast(), _mm512_mask_mov_epi8(lo, _mm512_movepi8_mask(x), hi));
-    }
+fn translate(data: &mut [u8], map: &[u8; 256]) -> usize {
+    use bare::simd::{ByteMap, bytes64, load64};
+    let map = ByteMap::new(map);
+    for block in data.as_chunks_mut::<64>().0 { *block = bytes64(map.apply(load64(block))); }
     data.len() & !63
 }

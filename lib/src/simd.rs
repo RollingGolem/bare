@@ -56,3 +56,20 @@ pub fn bytes64(x: __m512i) -> [u8; 64] {
     parts[1] = bytes32(_mm512_extracti64x4_epi64::<1>(x));
     out
 }
+
+/// A lookup in a full byte alphabet using two 128-entry shuffles.
+pub struct ByteMap([__m512i; 4]);
+impl ByteMap {
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    pub fn new(map: &[u8; 256]) -> Self {
+        let [a,b,c,d] = map.as_chunks::<64>().0.first_chunk::<4>().unwrap();
+        Self([load64(a), load64(b), load64(c), load64(d)])
+    }
+    #[inline]
+    #[target_feature(enable = "avx512vbmi,avx512bw")]
+    pub fn apply(&self, x: __m512i) -> __m512i {
+        let [a,b,c,d] = self.0;
+        _mm512_mask_blend_epi8(_mm512_movepi8_mask(x), _mm512_permutex2var_epi8(a, x, b), _mm512_permutex2var_epi8(c, x, d))
+    }
+}

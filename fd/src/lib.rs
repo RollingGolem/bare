@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Non-interactive file searches.
 #![no_std]
 #[macro_use] extern crate alloc;

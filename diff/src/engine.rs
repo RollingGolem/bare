@@ -19,6 +19,7 @@ impl<'a> Lines<'a> {
     pub fn new(data: &'a [u8], base: usize) -> Self {
         let mut starts = Vec::with_capacity(1 + if data.len() > 4096 { rt::count(data, b'\n') + 1 } else { data.len() / 16 });
         starts.push(0);
+        #[expect(unsafe_code, reason = "AVX2 dispatch after CPU and OS checks")]
         let mut i = if data.len() >= 128 && rt::has(1) { unsafe { newlines(data, &mut starts) } } else { 0 };
         while let Some(k) = rt::memchr(&data[i..], b'\n') {
             i += k + 1;
@@ -33,12 +34,12 @@ impl<'a> Lines<'a> {
     pub fn body(&self, i: usize) -> &'a [u8] { body(self.raw(i)) }
 }
 #[target_feature(enable = "avx2")]
-unsafe fn newlines(data: &[u8], starts: &mut Vec<usize>) -> usize {
+fn newlines(data: &[u8], starts: &mut Vec<usize>) -> usize {
     use core::arch::x86_64::*;
     let nl = _mm256_set1_epi8(b'\n' as i8);
     let (words, tail) = data.as_chunks::<32>();
     for (i, word) in words.iter().enumerate() {
-        let eq = _mm256_cmpeq_epi8(_mm256_loadu_si256(word.as_ptr().cast()), nl);
+        let eq = _mm256_cmpeq_epi8(bare::simd::load32(word), nl);
         let mut mask = _mm256_movemask_epi8(eq) as u32;
         while mask != 0 {
             starts.push(32 * i + mask.trailing_zeros() as usize + 1);
@@ -51,13 +52,16 @@ pub fn body(s: &[u8]) -> &[u8] { s.strip_suffix(b"\n").unwrap_or(s) }
 
 // A run that can be copied as one byte per display column.
 pub fn printable(s: &[u8]) -> usize {
+    #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
+    unsafe { printable16(s) }
+}
+#[target_feature(enable = "sse2")]
+fn printable16(s: &[u8]) -> usize {
     use core::arch::x86_64::*;
     let mut i = 0;
-    while i + 16 <= s.len() {
-        let mask = unsafe {
-            let v = _mm_loadu_si128(s.as_ptr().add(i).cast());
-            _mm_movemask_epi8(_mm_or_si128(_mm_cmplt_epi8(v, _mm_set1_epi8(32)), _mm_cmpeq_epi8(v, _mm_set1_epi8(127)))) as u32
-        };
+    for block in s.as_chunks::<16>().0 {
+        let v = bare::simd::load16(block);
+        let mask = _mm_movemask_epi8(_mm_or_si128(_mm_cmplt_epi8(v, _mm_set1_epi8(32)), _mm_cmpeq_epi8(v, _mm_set1_epi8(127)))) as u32;
         if mask != 0 { return i + mask.trailing_zeros() as usize; }
         i += 16;
     }
