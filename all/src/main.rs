@@ -9,6 +9,7 @@ type Main = fn(&[&'static [u8]]) -> i32;
 // The package uses these same groups to install links and restore the previous programs.
 type Tool = (&'static str, &'static str, Main);
 static TOOLS: &[Tool] = &[
+    ("[", "coreutils", files::values::main),
     ("arch", "coreutils", files::identity::main),
     ("awk", "alias", awk::main),
     ("b2sum", "coreutils", files::checksum::main),
@@ -29,9 +30,12 @@ static TOOLS: &[Tool] = &[
     ("dircolors", "coreutils", files::dircolors::main),
     ("dirname", "coreutils", files::names::main),
     ("du", "coreutils", files::du::main),
+    ("echo", "coreutils", files::values::main),
     ("egrep", "bundled", grep::main),
     ("env", "coreutils", files::exec::main),
     ("expand", "coreutils", files::expand::main),
+    ("expr", "coreutils", files::values::main),
+    ("false", "coreutils", files::values::main),
     ("fgrep", "bundled", grep::main),
     ("find", "bundled", find::main),
     ("gawk", "gawk", awk::main),
@@ -53,10 +57,12 @@ static TOOLS: &[Tool] = &[
     ("mktemp", "coreutils", files::paths::main),
     ("nice", "coreutils", files::exec::main),
     ("nohup", "coreutils", files::exec::main),
+    ("numfmt", "coreutils", files::values::main),
     ("paste", "coreutils", files::paste::main),
     ("pathchk", "coreutils", files::names::main),
     ("pinky", "coreutils", files::sessions::main),
     ("printenv", "coreutils", files::exec::main),
+    ("printf", "coreutils", files::values::main),
     ("pwd", "coreutils", files::names::main),
     ("python", "alias", py::main),
     ("python3", "python3", py::main),
@@ -67,6 +73,7 @@ static TOOLS: &[Tool] = &[
     ("rmdir", "coreutils", files::paths::main),
     ("sdiff", "diffutils", diff::main),
     ("sed", "bundled", sed::main),
+    ("seq", "coreutils", files::values::main),
     ("sha1sum", "coreutils", files::checksum::main),
     ("sha224sum", "coreutils", files::checksum::main),
     ("sha256sum", "coreutils", files::checksum::main),
@@ -79,9 +86,11 @@ static TOOLS: &[Tool] = &[
     ("stty", "coreutils", files::exec::main),
     ("sum", "coreutils", files::checksum::main),
     ("tail", "coreutils", files::tail::main),
+    ("test", "coreutils", files::values::main),
     ("timeout", "coreutils", files::exec::main),
     ("touch", "coreutils", files::touch::main),
     ("tr", "coreutils", files::tr::main),
+    ("true", "coreutils", files::values::main),
     ("truncate", "coreutils", files::paths::main),
     ("tty", "coreutils", files::exec::main),
     ("uname", "coreutils", files::identity::main),
@@ -94,6 +103,7 @@ static TOOLS: &[Tool] = &[
     ("who", "coreutils", files::sessions::main),
     ("whoami", "coreutils", files::identity::main),
     ("xargs", "bundled", find::xargs::main),
+    ("yes", "coreutils", files::values::main),
 ];
 
 fn tool(name: &[u8]) -> Option<&'static Tool> {

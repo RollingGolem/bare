@@ -29,6 +29,7 @@ pub mod touch;
 pub mod tr;
 pub mod unexpand;
 pub mod uniq;
+pub mod values;
 pub mod wc;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
