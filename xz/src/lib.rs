@@ -14,6 +14,7 @@ pub const MAGIC: &[u8] = b"\xfd7zXZ\0";
 const BUFFER: usize = 128 << 10;
 const MAX_BLOCKS: usize = 65536;
 const MAX_SIZE: usize = 1 << 30;
+const MAX_INPUT: usize = 2 << 30;
 const RETAIN: usize = 64 << 20;
 
 #[derive(Clone, Copy)]
@@ -22,7 +23,11 @@ enum Input<'a> { File(i32), Bytes(&'a [u8]) }
 struct Reader<'a> {
     input: Input<'a>, start: usize, end: usize, base: usize, buf: Vec<u8>,
 }
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(input: Input<'a>, start: usize, end: usize) -> Self {
+        Self { input, start, end, base: 0, buf: Vec::new() }
+    }
+
     fn get(&mut self, pos: usize, n: usize, backwards: bool) -> Option<&[u8]> {
         if pos < self.start || n > self.end.checked_sub(pos)? { return None; }
         let fd = match self.input {
@@ -31,11 +36,15 @@ impl Reader<'_> {
         };
         if pos < self.base || pos + n > self.base + self.buf.len() {
             let len = BUFFER.max(n).min(self.end - self.start);
-            self.base = if backwards { (pos + n).saturating_sub(len).max(self.start) }
+            let base = if backwards { (pos + n).saturating_sub(len).max(self.start) }
                 else { pos.min(self.end - len) };
             self.buf.try_reserve_exact(len.saturating_sub(self.buf.len())).ok()?;
             self.buf.resize(len, 0);
-            fs::pread(fd, self.base, &mut self.buf).ok()?;
+            if fs::pread(fd, base, &mut self.buf).is_err() {
+                self.buf.clear();
+                return None;
+            }
+            self.base = base;
         }
         let i = pos - self.base;
         Some(&self.buf[i..i + n])
@@ -43,9 +52,9 @@ impl Reader<'_> {
 
     // Stream Padding is a multiple of four, even between concatenated Streams.
     fn unpad(&mut self, mut end: usize) -> Option<usize> {
-        for _ in 0..=256 {
-            let at = end.saturating_sub(4096).max(self.start);
-            if at == end { return None; }
+        let limit = end.saturating_sub((1 << 20) + 4).max(self.start);
+        while end > limit {
+            let at = end.saturating_sub(4096).max(limit);
             if let Some(i) = self.get(at, end - at, true)?.iter().rposition(|&b| b != 0) {
                 let tail = at + i + 1;
                 return ((end - tail) % 4 == 0).then_some(tail);
@@ -55,6 +64,7 @@ impl Reader<'_> {
         None
     }
 
+    // Work backwards, bounding the whole request before allocating any dictionary.
     fn index(&mut self, limit: usize) -> Option<(Vec<Block>, usize)> {
         let mut blocks = Vec::new();
         let mut total = 0;
@@ -69,6 +79,7 @@ impl Reader<'_> {
             let len = (u32::from_le_bytes(f[4..8].try_into().ok()?) as usize + 1) * 4;
             if len > 18 * MAX_BLOCKS + 16 { return None; }
             let index = footer.checked_sub(len)?;
+            let available = index.checked_sub(self.start + 12)?;
             let mut records = checked(self.get(index, len, true)?)?.strip_prefix(&[0])?;
             let n = vli(&mut records)?;
             let first = blocks.len();
@@ -78,7 +89,7 @@ impl Reader<'_> {
             for _ in 0..n {
                 let unpadded = vli(&mut records)?;
                 let size = vli(&mut records)?;
-                if unpadded < 5 || unpadded > index.checked_sub(packed)? || size > limit - total { return None; }
+                if unpadded < 5 || unpadded > available.checked_sub(packed)? || size > limit - total { return None; }
                 blocks.push(Block { at: packed, unpadded, size, id });
                 packed += unpadded.next_multiple_of(4);
                 total += size;
@@ -126,6 +137,16 @@ impl Chunks<'_, '_> {
     fn size(&mut self) -> Option<usize> { Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?) as usize + 1) }
 }
 
+fn reserve(data: &mut Vec<u8>, n: usize) -> Option<()> {
+    if data.capacity() < n {
+        data.try_reserve_exact(n).ok()?;
+        if n >= 2 << 20 {
+            unsafe { bare::rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); } // MADV_HUGEPAGE
+        }
+    }
+    Some(())
+}
+
 struct Block { at: usize, unpadded: usize, size: usize, id: u8 }
 impl Block {
     fn header(&self, r: &mut Reader, end: usize) -> Option<(usize, usize)> {
@@ -151,9 +172,10 @@ impl Block {
         if !retain {
             data.clear();
             let room = dict + dict.clamp(2 << 20, 8 << 20);
-            data.try_reserve_exact(self.size.min(room)).ok()?;
+            reserve(data, self.size.min(room))?;
         }
         let (mut sent, mut history, mut props, mut reset) = (0, 0, None, true);
+        // Limit work on streams made of tiny chunks or repeated model resets.
         let mut budget = 16 + self.size / 1024;
         let mut resets = 4 + self.size / 32768;
         loop {
@@ -184,6 +206,7 @@ impl Block {
             if n > self.size - sent { return None; }
             let bytes = chunks.take(packed)?;
             if data.len() + n > data.capacity() {
+                if retain { return None; }
                 let discard = data.len().checked_sub(dict)?;
                 data.copy_within(discard.., 0);
                 data.truncate(dict);
@@ -220,13 +243,11 @@ impl Decoder<'static> {
 impl<'a> Decoder<'a> {
     fn new(input: Input<'a>, start: usize, len: usize, limit: usize, retain: usize) -> Option<Self> {
         let end = start.checked_add(len)?;
-        if end > i64::MAX as usize || !(32..=2 << 30).contains(&len) || len % 4 != 0 { return None; }
-        let mut src = Reader { input, start, end, base: 0, buf: Vec::new() };
+        if end > i64::MAX as usize || !(32..=MAX_INPUT).contains(&len) || len % 4 != 0 { return None; }
+        let mut src = Reader::new(input, start, end);
         let (blocks, size) = src.index(limit.min(MAX_SIZE))?;
         let retain = size <= retain.min(RETAIN);
-        let mut data = Vec::new();
-        if retain { data.try_reserve_exact(size).ok()?; }
-        Some(Self { src, blocks, size, data, retain, verified: false })
+        Some(Self { src, blocks, size, data: Vec::new(), retain, verified: false })
     }
     pub fn retained(&self) -> bool { self.retain }
     pub fn into_bytes(self) -> Option<Vec<u8>> { (self.verified && self.retain).then_some(self.data) }
@@ -235,6 +256,7 @@ impl<'a> Decoder<'a> {
     pub fn decode(&mut self, mut emit: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<usize> {
         self.data.clear();
         self.verified = false;
+        if self.retain { reserve(&mut self.data, self.size)?; }
         let mut model = Model::new();
         let mut base = 0;
         for block in &self.blocks {
