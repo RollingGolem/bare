@@ -36,16 +36,21 @@ impl<H, T> Block<H, T> {
         // Neither the allocation nor len changes while any reference lives.
         unsafe { core::slice::from_raw_parts(self.0.add(1).cast().as_ptr(), self.header().len as usize) }
     }
+    pub fn is(&self, other: &Self) -> bool { self.0 == other.0 }
+    pub fn alone(&self) -> bool { self.header().n.get() == 1 }
+    pub fn unique(&mut self) -> Option<(&mut H, &mut [T])> {
+        if !self.alone() { return None; }
+        // The counted owner has exclusive access. The initialized tail
+        // starts beyond the header, with the alignment checked by layout.
+        unsafe {
+            let items = self.0.add(1).cast::<T>().as_ptr();
+            let h = self.0.as_mut();
+            Some((&mut h.value, core::slice::from_raw_parts_mut(items, h.len as usize)))
+        }
+    }
 }
 impl<H> Block<H, ()> {
     pub fn new(v: H) -> Self { Self::with_tail(v, 0, |_| ()) }
-    pub fn is(&self, other: &Self) -> bool { self.0 == other.0 }
-    pub fn alone(&self) -> bool { self.header().n.get() == 1 }
-    pub fn unique(&mut self) -> Option<&mut H> {
-        if !self.alone() { return None; }
-        // The only counted handle is exclusively borrowed.
-        Some(unsafe { &mut self.0.as_mut().value })
-    }
 }
 impl<H> core::ops::Deref for Block<H, ()> { type Target = H; fn deref(&self) -> &H { self.value() } }
 impl<H, T> Clone for Block<H, T> {

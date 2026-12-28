@@ -4,6 +4,7 @@ use crate::prelude::*;
 use crate::{big::{self, Big}, code::Code, err::{fail, kind}, iter::It, over};
 use core::{cell::{Cell, RefCell, Ref, RefMut}, ptr};
 
+#[allow(unsafe_code)]
 mod block;
 use block::Block;
 pub type Rc<T> = Block<T, ()>;
@@ -40,37 +41,53 @@ impl Shared<List> {
 
 #[derive(Clone)]
 #[repr(transparent)]
-pub struct Str(Rc<Bytes>);
-struct Bytes { text: Vec<u8>, chars: Cell<u32> }
+pub struct Str(Block<Bytes, u8>);
+struct Bytes { len: u32, chars: Cell<u32> }
 impl Str {
-    fn from_vec(text: Vec<u8>) -> Self {
-        if text.len() >= u32::MAX as usize { over("a huge text") }
-        Self(Rc::new(Bytes { text, chars: Cell::new(u32::MAX) }))
+    fn block(len: usize, cap: usize, byte: impl FnMut(usize) -> u8) -> Self {
+        if cap >= u32::MAX as usize { over("a huge text") }
+        Self(Block::with_tail(Bytes { len: len as u32, chars: Cell::new(u32::MAX) }, cap, byte))
     }
-    pub fn new(b: &[u8]) -> Self { Self::from_vec(b.to_vec()) }
-    pub fn cat(a: &[u8], b: &[u8]) -> Self {
-        let mut text = Vec::with_capacity(a.len() + b.len());
-        text.extend_from_slice(a);
-        text.extend_from_slice(b);
-        Self::from_vec(text)
+    pub fn new(b: &[u8]) -> Self { Self::block(b.len(), b.len(), |i| b[i]) }
+    pub fn cat(a: &[u8], b: &[u8]) -> Self { Self::join(a, b, a.len() + b.len()) }
+    fn join(a: &[u8], b: &[u8], cap: usize) -> Self {
+        let mut value = Self::block(a.len() + b.len(), cap, |_| 0);
+        let (_, bytes) = value.0.unique().unwrap();
+        bytes[..a.len()].copy_from_slice(a);
+        bytes[a.len()..a.len()+b.len()].copy_from_slice(b);
+        value
     }
     pub fn read(fd: i32, n: usize) -> Option<Self> {
-        if n >= u32::MAX as usize { over("a huge text") }
-        let mut text = Vec::with_capacity(n + 16);
+        if n >= u32::MAX as usize - 16 { over("a huge text") }
+        let mut value = Self::block(0, n + 16, |_| 0);
         loop {
-            if text.len() >= u32::MAX as usize { over("a huge text") }
-            let room = (text.capacity().min(u32::MAX as usize)) - text.len();
-            if bare::sys::read_more(fd, &mut text, room.max(1)).ok()? == 0 { return Some(Self::from_vec(text)); }
+            let (meta, bytes) = value.0.unique().unwrap();
+            let start = meta.len as usize;
+            if start == bytes.len() {
+                if start >= u32::MAX as usize - 1 { over("a huge text") }
+                value = Self::join(bytes, &[], (start * 2).min(u32::MAX as usize - 1));
+                continue;
+            }
+            let n = bare::fs::read_some(fd, None, &mut bytes[start..]).ok()?;
+            if n == 0 { return Some(value); }
+            meta.len += n as u32;
         }
     }
-    pub fn b(&self) -> &[u8] { &self.0.text }
-    pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(&self.0.chars) } }
+    pub fn b(&self) -> &[u8] { &self.0.items()[..self.0.value().len as usize] }
+    pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(&self.0.value().chars) } }
     pub fn alone(&self) -> bool { self.0.alone() }
     pub fn push(&mut self, b: &[u8]) {
-        let Some(body) = self.0.unique() else { *self = Self::cat(self.b(), b); return; };
-        if body.text.len() + b.len() >= u32::MAX as usize { over("a huge text") }
-        body.text.extend_from_slice(b);
-        body.chars.set(u32::MAX);
+        if let Some((meta, bytes)) = self.0.unique() {
+            let at = meta.len as usize;
+            if let Some(dst) = bytes.get_mut(at..at + b.len()) {
+                dst.copy_from_slice(b);
+                meta.len += b.len() as u32;
+                meta.chars.set(u32::MAX);
+                return;
+            }
+        }
+        let n = self.b().len() + b.len();
+        *self = Self::join(self.b(), b, n.next_power_of_two().min(u32::MAX as usize - 1).max(n));
     }
 }
 
@@ -185,6 +202,7 @@ pub fn copy(slot: &Cell<V>) -> Option<V> {
 impl core::ops::Deref for Obj { type Target = Body; fn deref(&self) -> &Body { self.0.value() } }
 impl Class { pub fn find(&self, n: u32) -> Option<&V> { self.own.iter().find(|x| x.0 == n).map(|x| &x.1).or_else(|| self.base.as_ref().and_then(|b| b.find(n))) } }
 
+#[allow(unsafe_code)]
 mod list;
 pub use list::{List, ANY, INT, FLOAT, BOOL};
 

@@ -23,7 +23,10 @@ fn times(a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut o = vec![0; a.len() + b.len()]; for (i, x) in a.iter().enumerate() { let mut c = 0; for (j, y) in b.iter().enumerate() { let t = *x as u128 * *y as u128 + o[i + j] as u128 + c as u128; o[i + j] = t as u64; c = (t >> 64) as u64; } o[i + b.len()] = c; } trim(&mut o); o
 }
 /// (hi, lo) by d, which is more than hi.
-fn div2(hi: u64, lo: u64, d: u64) -> (u64, u64) { let (q, r); unsafe { core::arch::asm!("div {}", in(reg) d, inout("rax") lo => q, inout("rdx") hi => r, options(pure, nomem, nostack)); } (q, r) }
+fn div2(hi: u64, lo: u64, d: u64) -> (u64, u64) {
+    let n = (hi as u128) << 64 | lo as u128;
+    ((n / d as u128) as u64, (n % d as u128) as u64)
+}
 fn by_one(a: &[u64], d: u64) -> (Vec<u64>, u64) { let mut o = vec![0; a.len()]; let mut r = 0; for i in (0..a.len()).rev() { (o[i], r) = div2(r, a[i], d); } trim(&mut o); (o, r) }
 fn up(a: &[u64], n: usize) -> Vec<u64> { if a.is_empty() { return vec![]; } let (w, b) = (n / 64, n % 64); let mut o = vec![0; w]; if b == 0 { o.extend(a); } else { let mut c = 0; for x in a { o.push(x << b | c); c = x >> (64 - b); } o.push(c); } trim(&mut o); o }
 fn down(a: &[u64], n: usize) -> Vec<u64> { let (w, b) = (n / 64, n % 64); if w >= a.len() { return vec![]; } let a = &a[w..]; let mut o: Vec<u64> = (0..a.len()).map(|i| if b == 0 { a[i] } else { a[i] >> b | a.get(i + 1).map_or(0, |x| x << (64 - b)) }).collect(); trim(&mut o); o }
