@@ -1323,8 +1323,11 @@ impl Shell {
         // User-visible descriptors sit at 63 and below, like process substitution.
         sys::close(r1); sys::close(w2);
         // bash holds all four ends when it picks these, so the numbers come out as the 1st and 4th free ones.
-        let free: Vec<i32> = (10..64).rev().filter(|&n| sys::fcntl(n, sys::F_GETFD, 0) < 0).take(4).collect();
-        let put = |fd: i32, k: usize| match free.get(k) { Some(&n) => { sys::dup2(fd, n); sys::fcntl(n, sys::F_SETFD, 1); sys::close(fd); n }, None => Self::to_free_fd(fd, true) };
+        let free: Vec<i32> = Self::visible_fds().filter(|&n| sys::fcntl(n, sys::F_GETFD, 0) < 0).take(4).collect();
+        let put = |fd: i32, k: usize| match free.get(k) {
+            Some(&n) if sys::dup2(fd, n) >= 0 => { sys::fcntl(n, sys::F_SETFD, 1); sys::close(fd); n }
+            _ => Self::to_free_fd(fd, true),
+        };
         let (r, w) = (put(r2, 0), put(w1, 3));
         self.shared = true;
         self.last_bg = pid;
@@ -1336,12 +1339,15 @@ impl Shell {
         self.status = 0;
         0
     }
+    fn visible_fds() -> impl Iterator<Item = i32> {
+        (10..sys::limit(7).unwrap_or(64).min(64) as i32).rev()
+    }
     /// Moves an internal descriptor to the highest free slot at or below 63.
     fn to_free_fd(fd: i32, cloexec: bool) -> i32 {
-        for n in (10..64).rev() {
-            if sys::fcntl(n, sys::F_GETFD, 0) < 0 { sys::dup2(fd, n); if cloexec { sys::fcntl(n, sys::F_SETFD, 1); } sys::close(fd); return n; }
+        for n in Self::visible_fds() {
+            if sys::fcntl(n, sys::F_GETFD, 0) < 0 && sys::dup2(fd, n) >= 0 { if cloexec { sys::fcntl(n, sys::F_SETFD, 1); } sys::close(fd); return n; }
         }
-        sys::fcntl(fd, sys::F_SETFD, 0);
+        sys::fcntl(fd, sys::F_SETFD, cloexec as i32);
         fd
     }
     pub fn close_psubs(&mut self, keep: usize) { while self.psub_fds.len() > keep { let f = self.psub_fds.pop().unwrap(); sys::close(f); } }
