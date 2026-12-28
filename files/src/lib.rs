@@ -27,6 +27,7 @@ pub mod sleep;
 pub mod sort;
 pub mod stat;
 pub mod streams;
+pub mod strings;
 pub mod tail;
 pub mod touch;
 pub mod tr;
@@ -37,6 +38,7 @@ pub mod util;
 pub mod values;
 pub mod wc;
 pub mod which;
+pub mod xxd;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 

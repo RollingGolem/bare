@@ -109,6 +109,7 @@ static TOOLS: &[Tool] = &[
     ("split", "coreutils", files::lines::main),
     ("stat", "coreutils", files::stat::main),
     ("stdbuf", "coreutils", files::exec::main),
+    ("strings", "binutils", files::strings::main),
     ("stty", "coreutils", files::exec::main),
     ("sum", "coreutils", files::checksum::main),
     ("sync", "coreutils", files::streams::main),
@@ -137,6 +138,7 @@ static TOOLS: &[Tool] = &[
     ("who", "coreutils", files::sessions::main),
     ("whoami", "coreutils", files::identity::main),
     ("xargs", "bundled", find::xargs::main),
+    ("xxd", "xxd", files::xxd::main),
     ("yes", "coreutils", files::values::main),
 ];
 

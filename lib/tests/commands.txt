@@ -103,6 +103,7 @@ sort -u text
 split -l 8192 text work/part
 stat -c %s text
 stdbuf -oL /bin/sh -c :
+strings -n 8 text
 stty -a
 sum big
 sum -s big
@@ -136,4 +137,6 @@ which sh
 which -a --read-alias --read-functions ll build <aliases
 who
 whoami
+xxd -l 4096 text
+xxd -p text
 yes
