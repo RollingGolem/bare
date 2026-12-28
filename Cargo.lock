@@ -24,6 +24,7 @@ dependencies = [
  "grep",
  "image",
  "jq",
+ "media",
  "py",
  "sed",
  "sqlite",
@@ -110,6 +111,14 @@ name = "jq"
 version = "0.7.0"
 dependencies = [
  "bare",
+]
+
+[[package]]
+name = "media"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "zip",
 ]
 
 [[package]]

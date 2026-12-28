@@ -20,6 +20,7 @@ grep = { path = "../grep" }
 git = { path = "../git" }
 image = { path = "../image" }
 jq = { path = "../jq" }
+media = { path = "../media" }
 py = { path = "../py" }
 sqlite = { path = "../sqlite" }
 tar = { path = "../tar" }
