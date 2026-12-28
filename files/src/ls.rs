@@ -557,11 +557,18 @@ pub(crate) fn version(a: &[u8], b: &[u8]) -> Ordering {
     if a == b { return Ordering::Equal; }
     for s in [&b""[..], b".", b".."] { if a == s { return Ordering::Less; } if b == s { return Ordering::Greater; } }
     match (a[0] == b'.', b[0] == b'.') { (true, false) => return Ordering::Less, (false, true) => return Ordering::Greater, _ => {} }
-    // Extensions: (\.[A-Za-z~][A-Za-z0-9~]*)* at the end
-    let stem = |s: &[u8]| { let mut e = s.len(); loop { let k = s[..e].iter().rposition(|c| !(c.is_ascii_alphanumeric() || *c == b'~')); match k { Some(k) if k > 0 && s[k] == b'.' && k + 1 < e && (s[k + 1].is_ascii_alphabetic() || s[k + 1] == b'~') => e = k, _ => return e } } };
-    let (x, y) = (stem(a), stem(b));
+    let (x, y) = (version_stem(a), version_stem(b));
     let r = parts(&a[..x], &b[..y]);
     if r != Ordering::Equal || x == a.len() && y == b.len() { r } else { parts(a, b) }
+}
+/// Remove trailing extensions that begin with a letter or tilde.
+pub(crate) fn version_stem(s: &[u8]) -> usize {
+    let mut end = s.len();
+    while let Some(k) = s[..end].iter().rposition(|c| !(c.is_ascii_alphanumeric() || *c == b'~')) {
+        if k == 0 || s[k] != b'.' || k + 1 == end || !(s[k + 1].is_ascii_alphabetic() || s[k + 1] == b'~') { break; }
+        end = k;
+    }
+    end
 }
 fn parts(a: &[u8], b: &[u8]) -> Ordering {
     let order = |s: &[u8], i: usize| -> i32 { match s.get(i) { None => -1, Some(c) if c.is_ascii_digit() => 0, Some(c) if c.is_ascii_alphabetic() => *c as i32, Some(b'~') => -2, Some(c) => *c as i32 + 256 } };
