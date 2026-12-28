@@ -46,12 +46,12 @@ pub(super) fn blocks(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) 
 // Four columns at once. Two permutations of the message serve each round.
 #[target_feature(enable = "avx2,avx512f,avx512vl")]
 pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: bool) {
-    const ORDER: [[u8; 16]; 12] = {
-        let mut table = [[0; 16]; 12];
+    const ORDER: [[u8; 16]; 10] = {
+        let mut table = [[0; 16]; 10];
         let mut i = 0;
-        while i < 12 {
+        while i < table.len() {
             let mut j = 0;
-            while j < 16 { table[i][j] = SIGMA[i % 10][(if j % 8 < 4 { j % 8 } else { 4 + (j + 3) % 4 }) * 2 + j / 8]; j += 1; }
+            while j < 16 { table[i][j] = SIGMA[i][(if j % 8 < 4 { j % 8 } else { 4 + (j + 3) % 4 }) * 2 + j / 8]; j += 1; }
             i += 1;
         }
         table
@@ -78,7 +78,9 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
                 b = _mm256_ror_epi64(_mm256_xor_si256(b, c), 63);
             }}
         }
-        for row in &ORDER {
+        // Constant indices let LLVM schedule each permutation ahead of its round.
+        let mut round = |index: usize| {
+            let row = &ORDER[index];
             let msg = |i| _mm512_permutex2var_epi64(m0, _mm512_cvtepu8_epi64(_mm_loadl_epi64(row.as_ptr().add(i).cast())), m1);
             let (x, y) = (msg(0), msg(8));
             mix!(_mm512_castsi512_si256(x), _mm512_castsi512_si256(y));
@@ -89,7 +91,9 @@ pub(super) unsafe fn simd(h: &mut [u64; 8], data: &[u8], mut offset: u64, end: b
             a = _mm256_permute4x64_epi64(a, 0x39);
             c = _mm256_permute4x64_epi64(c, 0x93);
             d = _mm256_permute4x64_epi64(d, 0x4e);
-        }
+        };
+        round(0); round(1); round(2); round(3); round(4); round(5);
+        round(6); round(7); round(8); round(9); round(0); round(1);
         low = _mm256_ternarylogic_epi64(low, a, c, 0x96);
         high = _mm256_ternarylogic_epi64(high, b, d, 0x96);
     }
