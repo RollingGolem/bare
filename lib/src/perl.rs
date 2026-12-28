@@ -1,11 +1,13 @@
-// The Perl flavour of the pattern parser: what PCRE accepts, without recursion, conditionals, callouts and verbs.
+// The Perl flavour of the pattern parser: what PCRE accepts, without recursion, conditionals, callouts and verbs. And
+// ripgrep's: what Rust's regex crate accepts, with everything here that has no other meaning there.
 use crate::prelude::*;
 use crate::locale::{self as loc, decode};
-use crate::regex::{El, Mat, Node, Parser, Sub, A, INF, R};
+use crate::regex::{El, Mat, Node, Parser, Sub, Syn, A, INF, R};
+use crate::unicode::{invert as others, property};
 
-/// (?i), (?s), (?m), (?x); each group restores what it changed.
-#[derive(Clone, Copy)]
-struct Flags { i: bool, m: bool, s: bool, x: bool }
+/// (?i), (?s), (?m), (?x), and for Rust (?U) and (?-u): lazy unless told otherwise, and only ASCII. Each group restores what it changed.
+#[derive(Clone, Copy, Default)]
+struct Flags { i: bool, m: bool, s: bool, x: bool, lazy: bool, ascii: bool }
 fn one(c: u32) -> El { El::R(c, c) }
 /// The set a letter after a backslash stands for, and whether it's negated.
 fn escape(c: u8) -> Option<(Vec<El>, bool)> {
@@ -37,8 +39,8 @@ fn width(n: &Node) -> Option<(u32, u32)> {
 }
 impl<'a> Parser<'a> {
     pub(crate) fn perl(&mut self) -> R<Node> {
-        let n = self.p_alt(&mut Flags { i: self.icase, m: false, s: false, x: false })?;
-        if self.i < self.s.len() { return Err("unmatched closing parenthesis"); }
+        let n = self.p_alt(&mut Flags { i: self.icase, ascii: self.syn == Syn::Rust && !self.o.utf8, ..Default::default() })?;
+        if self.i < self.s.len() { return Err(if self.syn == Syn::Rust { "unopened group" } else { "unmatched closing parenthesis" }); }
         if self.far > self.ngroup { return Err("reference to non-existent subpattern"); }
         Ok(n)
     }
@@ -57,7 +59,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 if self.at(b"\\E") { self.i += 2; continue; }
-                if let Some(a) = self.p_atom(f)? { let a = self.p_reps(a)?; c.push(a); }
+                if let Some(a) = self.p_atom(f)? { let a = self.p_reps(a, f.lazy)?; c.push(a); }
             }
             v.push(if c.len() == 1 { c.pop().unwrap() } else { Node::Cat(c) });
             if self.peek() != Some(b'|') { break; }
@@ -65,32 +67,98 @@ impl<'a> Parser<'a> {
         }
         Ok(if v.len() == 1 { v.pop().unwrap() } else { Node::Alt(v) })
     }
-    fn p_reps(&mut self, mut a: Node) -> R<Node> {
+    fn p_reps(&mut self, mut a: Node, lazy: bool) -> R<Node> {
         let mut again = false;
         while let Some((lo, hi, e)) = self.repeat()? {
-            if matches!(a, Node::At(_) | Node::Keep) || again { return Err("quantifier does not follow a repeatable item"); }
+            let rust = self.syn == Syn::Rust;
+            if !rust && (matches!(a, Node::At(_) | Node::Keep) || again) { return Err("quantifier does not follow a repeatable item"); }
             self.i = e;
             again = true;
             let how = self.peek();
-            if matches!(how, Some(b'?' | b'+')) { self.i += 1; }
-            a = Node::Rep(Box::new(a), lo, hi, how == Some(b'?'));
+            let how = how.filter(|c| *c == b'?' || *c == b'+' && !rust);
+            if how.is_some() { self.i += 1; }
+            a = Node::Rep(Box::new(a), lo, hi, (how == Some(b'?')) != lazy);
             if how == Some(b'+') { a = Node::Sub(Sub::Atomic, Box::new(a)); }
         }
         Ok(a)
     }
     /// A character, in every case it has if case is ignored.
     fn lit(&mut self, c: u32, f: &Flags) -> Node {
-        let (u, l) = if f.i && (c < 128 || self.o.utf8) { (loc::upper(c), loc::lower(c)) } else { (c, c) };
-        if u == l { return self.mat(Mat::Ch(c)); }
-        let mut e = vec![one(c), one(u), one(l)];
-        if self.o.utf8 { match u { 0x4B => e.push(one(0x212A)), 0x53 => e.push(one(0x17F)), _ => {} } }
-        self.set(false, e)
+        let v = if f.i && self.o.utf8 { loc::folds(c) } else if f.i && c < 128 { vec![c, loc::upper(c), loc::lower(c)] } else { vec![c] };
+        if v.iter().all(|x| *x == c) { return self.mat(Mat::Ch(c)); }
+        self.set(false, v.into_iter().map(one).collect())
+    }
+    /// The set of a class like \w in Rust's syntax.
+    fn class(&mut self, c: u8, f: &Flags) -> Option<Vec<(u32, u32)>> {
+        let s = match (c.to_ascii_lowercase(), f.ascii) { (b'd', true) => vec![(48, 57)], (b'w', true) => vec![(48, 57), (65, 90), (95, 95), (97, 122)], (b's', true) => vec![(9, 13), (32, 32)], (b'd', _) => property(b"nd")?, (b'w', _) => property(b"word")?, (b's', _) => property(b"whitespace")?, _ => return None };
+        Some(if c.is_ascii_uppercase() { others(&s) } else { s })
+    }
+    fn ranges(&mut self, s: Vec<(u32, u32)>) -> Node { self.set(false, s.into_iter().map(|r| El::R(r.0, r.1)).collect()) }
+    /// What's in brackets in Rust's syntax: sets in sets, and `&&`, `--` and `~~` between them.
+    fn r_bracket(&mut self, f: &Flags) -> R<Vec<(u32, u32)>> {
+        const END: &str = "unclosed character class";
+        self.depth += 1;
+        if self.depth > 200 { return Err("exceeded the maximum number of nested parentheses/brackets"); }
+        let neg = self.at(b"^");
+        if neg { self.i += 1; }
+        let first = self.i;
+        let mut left: Option<(Vec<(u32, u32)>, u8)> = None;
+        let mut s: Vec<(u32, u32)> = vec![];
+        let join = |l: Option<(Vec<(u32, u32)>, u8)>, r: Vec<(u32, u32)>| match l {
+            None => r,
+            Some((l, op)) => { let both = |a: &[(u32, u32)], b: &[(u32, u32)]| { let mut v = others(a); v.extend(others(b)); others(&v) }; match op { b'&' => both(&l, &r), b'-' => both(&l, &others(&r)), _ => { let mut v = both(&l, &others(&r)); v.extend(both(&r, &others(&l))); v } } }
+        };
+        loop {
+            let Some(c) = self.peek() else { return Err(END) };
+            if c == b']' && self.i > first { self.i += 1; break; }
+            if f.x && c.is_ascii_whitespace() { self.i += 1; continue; }
+            if matches!(c, b'&' | b'-' | b'~') && self.at(&[c, c]) && self.i > first {
+                self.i += 2;
+                if f.i { loc::fold_set(&mut s); }
+                left = Some((join(left.take(), core::mem::take(&mut s)), c));
+                continue;
+            }
+            if self.at(b"[:") {
+                if let Some(n) = crate::rt::memmem(&self.s[self.i..], b":]") {
+                    let (name, not) = match &self.s[self.i + 2..self.i + n] { [b'^', r @ ..] => (r, true), r => (r, false) };
+                    let v: Option<Vec<(u32, u32)>> = Some(match name { b"alnum" => vec![(48, 57), (65, 90), (97, 122)], b"alpha" => vec![(65, 90), (97, 122)], b"ascii" => vec![(0, 127)], b"blank" => vec![(9, 9), (32, 32)], b"cntrl" => vec![(0, 31), (127, 127)], b"digit" => vec![(48, 57)], b"graph" => vec![(33, 126)], b"lower" => vec![(97, 122)], b"print" => vec![(32, 126)], b"punct" => vec![(33, 47), (58, 64), (91, 96), (123, 126)], b"space" => vec![(9, 13), (32, 32)], b"upper" => vec![(65, 90)], b"word" => vec![(48, 57), (65, 90), (95, 95), (97, 122)], b"xdigit" => vec![(48, 57), (65, 70), (97, 102)], _ => vec![] }).filter(|v| !v.is_empty());
+                    if let Some(v) = v { self.i += n + 2; s.extend(if not { others(&v) } else { v }); continue; }
+                }
+            }
+            if c == b'[' { self.i += 1; s.extend(self.r_bracket(f)?); continue; }
+            let one_char = |me: &mut Self| -> R<Result<u32, Vec<(u32, u32)>>> {
+                let (c, n) = decode(me.s, me.i, me.o.utf8);
+                me.i += n;
+                if c != b'\\' as u32 { return Ok(Ok(c)); }
+                let Some(c) = me.peek() else { return Err(END) };
+                me.i += 1;
+                if let Some(v) = me.class(c, f) { return Ok(Err(v)); }
+                if matches!(c, b'p' | b'P') { let (v, neg) = me.property(c == b'P')?; return Ok(Err(if neg { others(&v) } else { v })); }
+                me.p_char(c).map(Ok)
+            };
+            match one_char(self)? {
+                Err(v) => s.extend(v),
+                Ok(a) => {
+                    let mut b = a;
+                    if self.at(b"-") && !self.at(b"-]") && !self.at(b"--") {
+                        self.i += 1;
+                        match one_char(self)? { Ok(x) => b = x, Err(_) => return Err("invalid character class range, the start must be <= the end") }
+                        if b < a { return Err("invalid character class range, the start must be <= the end"); }
+                    }
+                    s.push((a, b));
+                }
+            }
+        }
+        if f.i { loc::fold_set(&mut s); }
+        let s = join(left, s);
+        self.depth -= 1;
+        Ok(if neg { others(&s) } else { s })
     }
     fn body(&mut self, f: &Flags) -> R<Node> {
         self.depth += 1;
         if self.depth > 200 { return Err("parentheses are too deeply nested"); }
         let n = self.p_alt(&mut f.clone())?;
-        if self.peek() != Some(b')') { return Err("missing closing parenthesis"); }
+        if self.peek() != Some(b')') { return Err(if self.syn == Syn::Rust { "unclosed group" } else { "missing closing parenthesis" }); }
         self.i += 1;
         self.depth -= 1;
         Ok(n)
@@ -108,10 +176,12 @@ impl<'a> Parser<'a> {
         Ok(Some(match c {
             b'^' => Node::At(A::Bol),
             b'$' => Node::At(A::Eol),
+            b'.' if f.ascii && self.o.utf8 && !f.s => self.mat(Mat::Raw),
             b'.' if !f.s => self.set(true, vec![one(10)]),
             b'.' => self.mat(Mat::Any),
+            b'[' if self.syn == Syn::Rust => { let v = self.r_bracket(f)?; self.ranges(v) }
             b'[' => self.p_bracket(f)?,
-            b'*' | b'+' | b'?' => return Err("quantifier does not follow a repeatable item"),
+            b'*' | b'+' | b'?' => return Err(if self.syn == Syn::Rust { "repetition operator missing expression" } else { "quantifier does not follow a repeatable item" }),
             b'(' if self.at(b"?") => {
                 self.i += 1;
                 let mut take = |t: &[u8]| { let y = self.at(t); if y { self.i += t.len(); } y };
@@ -133,12 +203,14 @@ impl<'a> Parser<'a> {
                 loop {
                     let Some(c) = self.peek() else { return Err("missing closing parenthesis") };
                     self.i += 1;
-                    match c { b'^' => *f = Flags { i: false, m: false, s: false, x: false }, b'-' => on = false, b'i' => f.i = on, b'm' => f.m = on, b'x' => f.x = on, b's' => f.s = on, b'n' => {} b')' => return Ok(None), b':' => { let n = self.body(f); *f = old; return n.map(Some); } _ => return Err("unrecognized character after (? or (?-") }
+                    match c { b'^' => *f = Flags::default(), b'-' => on = false, b'i' => f.i = on, b'm' => f.m = on, b'x' => f.x = on, b's' => f.s = on, b'n' => {} b'U' => f.lazy = on, b'u' => f.ascii = !on, b'R' => {} b')' => return Ok(None), b':' => { let n = self.body(f); *f = old; return n.map(Some); } _ => return Err(if self.syn == Syn::Rust { "unrecognized flag" } else { "unrecognized character after (? or (?-" }) }
                 }
             }
             b'(' if self.at(b"*") => return Err("(*VERB) not recognized or malformed"),
             b'(' => self.capture(f)?,
             b'\\' => return self.p_escape(f).map(Some),
+            // Without Unicode a character is still one thing, though several bytes.
+            128.. if self.syn == Syn::Rust && !self.o.utf8 => { self.i -= 1; let n = decode(self.s, self.i, true).1; self.i += n; let b = &self.s[self.i - n..self.i]; Node::Cat(b.iter().map(|b| self.mat(Mat::Ch(*b as u32))).collect()) }
             _ => { self.i -= 1; let (c, n) = decode(self.s, self.i, self.o.utf8); self.i += n; self.lit(c, f) }
         }))
     }
@@ -152,14 +224,19 @@ impl<'a> Parser<'a> {
     fn named(&mut self, n: &[u8]) -> R<Node> { self.names.iter().find(|x| x.0 == n).map(|x| Node::Back(x.1)).ok_or("reference to non-existent subpattern") }
     fn p_escape(&mut self, f: &Flags) -> R<Node> {
         let Some(c) = self.peek() else { return Err("\\ at end of pattern") };
-        if let Some((e, neg)) = escape(c) { self.i += 1; return Ok(self.set(neg, e)); }
         self.i += 1;
+        if self.syn == Syn::Rust {
+            if let Some(v) = self.class(c, f) { return Ok(self.ranges(v)); }
+            let half = [(&b"{start}"[..], A::Ws), (b"{end}", A::We), (b"{start-half}", A::Wl), (b"{end-half}", A::Wr)];
+            match c { b'<' => return Ok(Node::At(A::Ws)), b'>' => return Ok(Node::At(A::We)), b'v' => return Ok(self.lit(11, f)), b'A' => return Ok(Node::At(A::Start)), b'z' => return Ok(Node::At(A::End)), b'b' => if let Some(h) = half.iter().find(|h| self.at(h.0)) { self.i += h.0.len(); return Ok(Node::At(h.1)); }, _ => {} }
+        }
+        if let Some((e, neg)) = escape(c) { return Ok(self.set(neg, e)); }
         Ok(match c {
             b'b' => Node::At(A::Wb), b'B' => Node::At(A::Nwb), b'A' | b'G' => Node::At(A::Bol), b'z' | b'Z' => Node::At(A::Eol), b'K' => Node::Keep,
             b'N' => self.set(true, vec![one(10)]),
             b'X' => self.mat(Mat::Any),
             b'R' => { let (e, _) = escape(b'v').unwrap(); let (r, n, v) = (self.mat(Mat::Ch(13)), self.mat(Mat::Ch(10)), self.set(false, e)); Node::Alt(vec![Node::Cat(vec![r, n]), v]) }
-            b'p' | b'P' => { let (e, neg) = self.property(c == b'P', f.i)?; self.set(neg, e) }
+            b'p' | b'P' => { let (mut v, neg) = self.property(c == b'P')?; if f.i { loc::fold_set(&mut v); } self.ranges(if neg { others(&v) } else { v }) }
             b'k' => { self.i += 1; let n = self.name()?; self.named(n)? }
             b'g' => {
                 let n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { let st = self.i; while matches!(self.peek(), Some(b'0'..=b'9' | b'-')) { self.i += 1; } &self.s[st..self.i] };
@@ -187,21 +264,20 @@ impl<'a> Parser<'a> {
         Ok(match c {
             b'a' => 7, b'e' => 27, b'f' => 12, b'n' => 10, b'r' => 13, b't' => 9,
             b'0' => self.digits(2, 8),
-            b'x' if self.at(b"{") => { self.i += 1; let n = self.digits(99, 16); if self.peek() != Some(b'}') || n > 0x10FFFF { return Err("character code point value in \\x{} or \\o{} is too large"); } self.i += 1; n }
+            b'u' | b'U' if self.syn == Syn::Rust && !self.at(b"{") => self.digits(if c == b'u' { 4 } else { 8 }, 16),
+            b'x' | b'u' | b'U' if self.at(b"{") && (c == b'x' || self.syn == Syn::Rust) => { self.i += 1; let n = self.digits(99, 16); if self.peek() != Some(b'}') || n > 0x10FFFF { return Err("character code point value in \\x{} or \\o{} is too large"); } self.i += 1; n }
             b'x' => self.digits(2, 16),
             b'c' => { let Some(c) = self.peek() else { return Err("\\c at end of pattern") }; self.i += 1; c.to_ascii_uppercase() as u32 ^ 64 }
-            c if c.is_ascii_alphanumeric() => return Err("unrecognized character follows \\"),
+            c if c.is_ascii_alphanumeric() => return Err(if self.syn == Syn::Rust { "unrecognized escape sequence" } else {"unrecognized character follows \\" }),
             _ => { self.i -= 1; let (c, n) = decode(self.s, self.i, self.o.utf8); self.i += n; c }
         })
     }
-    /// \p{...} for the properties that our character tables know.
-    fn property(&mut self, neg: bool, icase: bool) -> R<(Vec<El>, bool)> {
-        let mut n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { self.i += 1; self.s.get(self.i - 1..self.i).unwrap_or(b"") };
-        let mut neg = neg;
-        if n.first() == Some(&b'^') { n = &n[1..]; neg = !neg; }
-        let k: &[&[u8]] = match n { b"L" | b"L&" | b"Alphabetic" => &[b"alpha"], b"Lu" | b"Ll" if icase => &[b"alpha"], b"Lu" => &[b"upper"], b"Ll" => &[b"lower"], b"N" | b"Nd" => &[b"digit"], b"P" => &[b"punct"], b"Z" | b"Zs" | b"Xsp" | b"Xps" => &[b"space"], b"Cc" | b"C" => &[b"cntrl"], b"Xan" => &[b"alnum"], b"Any" => &[], _ => return Err("unknown property after \\P or \\p") };
-        if k.is_empty() { return Ok((vec![El::R(0, 0x10FFFF)], neg)); }
-        Ok((k.iter().map(|k| El::Class(loc::class(k).unwrap())).collect(), neg))
+    /// \p{...}, and whether it's negated.
+    fn property(&mut self, neg: bool) -> R<(Vec<(u32, u32)>, bool)> {
+        let n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { self.i += 1; self.s.get(self.i - 1..self.i).unwrap_or(b"") };
+        let (n, not) = match n { [b'^', r @ ..] => (r, true), n => (n, false) };
+        let s = match n { b"Xan" => { let mut v = property(b"l").unwrap(); v.extend(property(b"n").unwrap()); v } b"Xsp" | b"Xps" => property(b"whitespace").unwrap(), _ => property(n).ok_or(if self.syn == Syn::Rust { "Unicode property not found" } else { "unknown property after \\P or \\p" })? };
+        Ok((s, neg != not))
     }
     fn p_bracket(&mut self, f: &Flags) -> R<Node> {
         const END: &str = "missing terminating ] for character class";
@@ -230,7 +306,7 @@ impl<'a> Parser<'a> {
                 let Some(c) = me.peek() else { return Err(END) };
                 me.i += 1;
                 if let Some(e) = escape(c) { return Ok(Err(e)); }
-                if matches!(c, b'p' | b'P') { return me.property(c == b'P', f.i).map(Err); }
+                if matches!(c, b'p' | b'P') { return me.property(c == b'P').map(|(mut v, neg)| { if f.i { loc::fold_set(&mut v); } Err((v.iter().map(|r| El::R(r.0, r.1)).collect(), neg)) }); }
                 if c == b'b' { return Ok(Ok(8)); }
                 if matches!(c, b'1'..=b'7') { me.i -= 1; return me.p_char(b'0').map(Ok); }
                 me.p_char(c).map(Ok)

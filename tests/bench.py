@@ -47,7 +47,19 @@ rg, small|rg error small
 rg, big file|rg -n vulkan.*TODO big
 rg, folder|rg -n chunk_hash TREE
 rg, folder, common|rg return TREE
-rg --files|rg --files TREE'''.split('\n')]
+rg --files|rg --files TREE
+rg -i|rg -i VULKAN big
+rg, common word in 100 MB|rg shader big
+rg -c|rg -c shader big
+rg -o|rg -o tile big
+rg -v|rg -v vulkan big
+rg -C2|rg -C2 frame:.*fn mid
+rg --json|rg --json tile mid
+rg --column|rg --column -n tile big
+rg -r|rg -r X tile mid
+rg -U|rg -U main\\n2026 mid
+rg \\w+ classes|rg -n \\w+\\s+vulkan\\s+\\w+ big
+rg, many words|rg -n shader|frame|buffer|terrain mid'''.split('\n')]
 subprocess.run(f'find {TREE} -type f > list; head -100 list > few', shell=True); shutil.copy('mid', 'mid2')
 def run(d, c, peak=False):
     a = [x.replace('TREE', TREE) for x in c.split(' ')]
@@ -72,5 +84,5 @@ for n, c in J:
     while len(T[0]) < 5 or time.time() - t0 < 1.2 and len(T[0]) < 60:
         for k, d in enumerate((B, O)): T[k].append(run(d, c))
     a, b = (statistics.median(t) for t in T); m = [run(d, c, True) for d in (B, O)]
-    print(f"{n:26}{a:10.2f}{b:10.2f}{b / a:7.1f}{m[0]:10}{m[1]:10}" + ('   SLOWER' if a > b * 1.03 else '') + ('   HEAVIER' if m[0] > m[1] else ''))
+    print(f"{n:26}{a:10.2f}{b:10.2f}{b / a:7.1f}{m[0]:10}{m[1]:10}" + ('   SLOWER' if a > b * 1.03 else '') + ('   HEAVIER' if m[0] > m[1] else ''), flush=True)
 shutil.rmtree(W)

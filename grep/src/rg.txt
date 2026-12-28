@@ -1,0 +1,33 @@
+Usage: rg [OPTIONS] PATTERN [PATH ...]
+Finds lines that match PATTERN in files and folders, by default here. Leaves out what .gitignore and the like say,
+hidden files and binary files. Exit status: 0 with matches, 1 without, 2 after an error.
+
+What to find:
+  -e, --regexp=PATTERN     one more pattern            -f, --file=FILE    patterns from FILE, one a line
+  -i, --ignore-case        -s, --case-sensitive        -S, --smart-case   -i unless there are capitals
+  -F, --fixed-strings      no regex                    -w, --word-regexp  -x, --line-regexp
+  -v, --invert-match       lines that don't match      -U, --multiline    matches may span lines; --multiline-dotall
+  -P, --pcre2              Perl's syntax; look-around and \1 work without it too
+  -m, --max-count=N        at most N lines a file      --stop-on-nonmatch  --crlf  --null-data  --no-unicode
+Where:
+  -g, --glob=GLOB          only paths like GLOB, or with ! not those; --iglob, --glob-case-insensitive
+  -t, --type=TYPE          -T, --type-not=TYPE         --type-list, --type-add=TYPE:GLOB, --type-clear=TYPE
+  -., --hidden             -L, --follow                -d, --max-depth=N  --max-filesize=N[KMG]  --one-file-system
+  -u                       --no-ignore; -uu with --hidden; -uuu with --binary
+  --no-ignore              --no-ignore-dot, -exclude, -files, -global, -parent, -vcs; --no-require-git; --ignore-file=FILE
+  -a, --text               binary files too            -z, --search-zip   compressed files
+  -E, --encoding=NAME      --pre=COMMAND               --pre-glob=GLOB    search what COMMAND makes of files
+Output:
+  -n, --line-number        -N without                  --column  -b, --byte-offset
+  -A, -B, -C N             lines after, before, both   --passthru         all lines
+  -o, --only-matching      -r, --replace=TEXT          $1 and $name are groups
+  -c, --count              --count-matches             --include-zero
+  -l, --files-with-matches  --files-without-match      --files            the files that would be searched
+  -H, --with-filename      -I, --no-filename           --heading, --no-heading  -0, --null  --path-separator=C
+  -M, --max-columns=N      --max-columns-preview       --trim  --vimgrep
+  --color=WHEN             never, auto, always         --colors=SPEC      path|line|column|match|highlight:fg|bg|style:VALUE
+  --context-separator=S    --field-match-separator=S   --field-context-separator=S  --hyperlink-format=FORMAT
+  --sort=BY, --sortr=BY    path, modified, accessed, created; otherwise by path too
+  --json  --stats  -p, --pretty  -q, --quiet  --no-messages  --line-buffered
+Other: -j, --threads=N  --no-config ($RIPGREP_CONFIG_PATH holds options)  -h, --help  -V, --version
+Every option that turns something on can be turned off again: --no-heading, --ignore, --no-text and so on.

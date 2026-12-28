@@ -10,7 +10,7 @@ pub(crate) enum El { R(u32, u32), Class(u8), Eq(u32) }
 #[derive(PartialEq, Clone)]
 pub(crate) struct Set { pub neg: bool, pub els: Vec<El>, pub ascii: u128 }
 #[derive(PartialEq, Clone)]
-pub(crate) enum Mat { Ch(u32), Any, Set(Box<Set>) }
+pub(crate) enum Mat { Ch(u32), Any, /** Whatever byte but a line end, half characters too. */ Raw, Set(Box<Set>) }
 #[derive(Clone)]
 pub(crate) enum Node { Empty, Mat(u32), Cat(Vec<Node>), Alt(Vec<Node>), Group(u32, Box<Node>), Rep(Box<Node>, u32, u32, bool), At(A), Back(u32), /** \K */ Keep, Sub(Sub, Box<Node>) }
 /// A part matched on its own: an atomic group, or a look ahead or (within a range of characters) behind.
@@ -31,7 +31,7 @@ impl Mode {
 
 /// Posix is glibc's ERE, as bash uses it. Sed is the same but for a stray `)`. Ere and Bre are GNU grep's.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Syn { Posix, Sed, Ere, Bre, Fixed, Perl }
+pub enum Syn { Posix, Sed, Ere, Bre, Fixed, Perl, /** ripgrep's, with what Perl has beyond that */ Rust }
 /// What a match must span.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Whole { No, Word, Line }
@@ -54,7 +54,7 @@ impl<'a> Parser<'a> {
     fn whole(&mut self) -> R<Node> {
         match self.syn {
             Syn::Fixed => { let mut v = vec![]; while self.i < self.s.len() { v.push(self.ch()); } Ok(Node::Cat(v)) }
-            Syn::Perl => self.perl(),
+            Syn::Perl | Syn::Rust => self.perl(),
             _ => { let n = self.alt()?; if self.i < self.s.len() { Err("Unmatched ) or \\)") } else { Ok(n) } }
         }
     }
@@ -331,8 +331,9 @@ struct Dfa { states: Vec<State>, trans: Vec<u32>, width: usize, index: alloc::co
 #[derive(Clone)]
 pub struct Regex {
     pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool, /** ^ and $ also match at the text's inner line ends. */ multi: bool,
-    pub warn: Vec<String>, pub(crate) need: Option<crate::scan::Need>,
+    pub warn: Vec<String>, /** Names of groups. */ pub names: Vec<(Vec<u8>, u32)>, pub(crate) need: Option<crate::scan::Need>,
     pub(crate) ascii: [u16; 128], sigs: Vec<Box<[u64]>>, cache: Vec<(u32, u16)>, d: Dfa, pub(crate) mark: Vec<u32>, pub(crate) gen: u32, seen: Vec<u64>, stack: Vec<J>, sig: Vec<u64>,
+    /** All it matches, if that's one text. */ lit: Option<Vec<u8>>, first: Option<Box<[bool; 256]>>, /** A path looked past the text's end. */ touched: bool,
 }
 #[derive(Clone)]
 enum J { Go(u32, usize), Cap(u32, usize), Slot(u32, (usize, Vec<usize>)) }
@@ -352,11 +353,11 @@ impl Regex {
     pub fn any(pats: &[&[u8]], mut o: Mode, syn: Syn, whole: Whole) -> Result<Regex, Vec<(usize, &'static str)>> {
         let icase = o.icase;
         // The Perl parser folds case itself, because (?i) can change it midway.
-        if syn == Syn::Perl { o.icase = false; o.coll = Coll::Code; }
+        if matches!(syn, Syn::Perl | Syn::Rust) { o.icase = false; o.coll = Coll::Code; }
         let mut x = Parser::new(b"", o, syn);
         let (mut v, mut bad) = (vec![], vec![]);
         for (i, p) in pats.iter().enumerate() {
-            x = Parser { s: p, i: 0, base: x.ngroup, done: 0, depth: 0, icase, names: vec![], ..x };
+            x = Parser { s: p, i: 0, base: x.ngroup, done: 0, depth: 0, icase, ..x };
             match x.whole() { Ok(n) => v.push(n), Err(e) => bad.push((i, e)) }
         }
         if !bad.is_empty() { return Err(bad); }
@@ -366,7 +367,7 @@ impl Regex {
         let plain = |n: &Node| match n { Node::Mat(_) => true, Node::Cat(v) => v.iter().all(|n| matches!(n, Node::Mat(_))), _ => false };
         let mut n = if v.len() == 1 { v.pop().unwrap() } else {
             // Many plain words share beginnings; the rest stay as they are.
-            let (words, mut rest): (Vec<Node>, Vec<Node>) = if v.len() > 8 && syn != Syn::Perl { v.into_iter().partition(plain) } else { (vec![], v) };
+            let (words, mut rest): (Vec<Node>, Vec<Node>) = if v.len() > 8 && !matches!(syn, Syn::Perl | Syn::Rust) { v.into_iter().partition(plain) } else { (vec![], v) };
             if !words.is_empty() { rest.push(trie(words.iter().map(|n| match n { Node::Cat(v) => &v[..], n => core::slice::from_ref(n) }).collect())); }
             Node::Alt(rest)
         };
@@ -374,6 +375,7 @@ impl Regex {
         let need = crate::scan::need(&n, &x.mats, o);
         let mut r = Regex::make(&n, x).map_err(|e| vec![(0, e)])?;
         r.need = need;
+        r.lit = r.plain().filter(|l| !l.is_empty());
         Ok(r)
     }
     fn make(n: &Node, x: Parser) -> R<Regex> {
@@ -382,7 +384,7 @@ impl Regex {
         let word = g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let back = g.p.iter().any(|i| matches!(i, I::Back(_)));
         let mark = vec![0; g.p.len()];
-        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: x.syn == Syn::Perl, multi: false, warn: x.warn, need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![],
+        let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: matches!(x.syn, Syn::Perl | Syn::Rust), multi: false, warn: x.warn, names: x.names.iter().map(|n| (n.0.to_vec(), n.1)).collect(), need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![], lit: None, first: None, touched: false,
             d: Dfa { states: vec![], trans: vec![], width: 0, index: Default::default(), start: [NONE; 2], held: 0, flushes: 0 } };
         r.classify_ascii();
         r.d.width = (r.sigs.len() + 8).next_power_of_two();
@@ -402,6 +404,7 @@ impl Regex {
     pub(crate) fn hits(&self, m: usize, c: u32) -> bool {
         match &self.mats[m] {
             Mat::Ch(x) => *x == self.o.up(c),
+            Mat::Raw => c != 10,
             Mat::Any => !(self.o.utf8 && (0xDC80..0xDD00).contains(&c)),
             Mat::Set(s) => if c < 128 { s.ascii >> c & 1 != 0 } else { s.test(c, self.o) },
         }
@@ -411,7 +414,7 @@ impl Regex {
         let w = self.mats.len() / 64 + 1;
         let mut t = vec![0u64; 128 * w];
         for (m, x) in self.mats.iter().enumerate() {
-            let mut set = match x { Mat::Set(s) => s.ascii, Mat::Any => u128::MAX, Mat::Ch(c) if self.o.icase => (0..128).filter(|&k| self.o.up(k) == *c).fold(0, |s, k| s | 1 << k), Mat::Ch(c) => if *c < 128 { 1 << c } else { 0 } };
+            let mut set = match x { Mat::Set(s) => s.ascii, Mat::Any => u128::MAX, Mat::Raw => !(1 << 10), Mat::Ch(c) if self.o.icase => (0..128).filter(|&k| self.o.up(k) == *c).fold(0, |s, k| s | 1 << k), Mat::Ch(c) => if *c < 128 { 1 << c } else { 0 } };
             while set != 0 { t[set.trailing_zeros() as usize * w + m / 64] |= 1 << (m % 64); set &= set - 1; }
         }
         for c in 0..128 {
@@ -596,6 +599,7 @@ impl Regex {
                 J::Slot(k, v) => { slots[k as usize] = v; continue; }
             };
             loop {
+                if i >= s.len() && !matches!(self.p[pc as usize], I::Match) { self.touched = true; }
                 if memo.is_none() { if *budget == 0 { break 'all; } *budget -= 1; }
                 match self.p[pc as usize] {
                     I::Mat(m) => { if i >= end { break; } let (c, n) = self.class_at(s, i); if self.sigs[c][m as usize / 64] >> (m % 64) & 1 == 0 { break; } i += n; pc += 1; }
@@ -666,15 +670,45 @@ impl Regex {
         while i < a.len() { let ((x, n), (y, m)) = (decode(a, i, self.o.utf8), decode(b, i, self.o.utf8)); if n != m || loc::upper(x) != loc::upper(y) { return false; } i += n; }
         true
     }
-    /// Tries each start on the backtracker alone.
+    /// The bytes that a match can start with.
+    fn firsts(&self) -> [bool; 256] {
+        let mut f = [false; 256];
+        let (mut st, mut done) = (vec![0u32], vec![false; self.p.len()]);
+        while let Some(pc) = st.pop() {
+            if core::mem::replace(&mut done[pc as usize], true) { continue; }
+            match self.p[pc as usize] {
+                I::Mat(m) => { for b in 0..128 { f[b] |= self.sigs[self.ascii[b] as usize][m as usize / 64] >> (m % 64) & 1 != 0; } if !matches!(self.mats[m as usize], Mat::Ch(c) if c < 128 && !self.o.icase) { f[128..].fill(true); } }
+                I::Split(a, b) => st.extend([a, b]),
+                I::Jmp(a) => st.push(a),
+                I::Sub(k, e) => st.push(if k == Sub::Atomic { pc + 1 } else { e }),
+                I::Match | I::Fence | I::Back(_) => return [true; 256],
+                _ => st.push(pc + 1),
+            }
+        }
+        f
+    }
+    /// Tries each start on the backtracker alone. A long text is looked at through a window, which grows if a path gets to its end.
     fn slow(&mut self, s: &[u8], mut from: usize) -> Option<(usize, usize, Vec<usize>)> {
         let mut budget = 50_000_000;
-        let memo = if self.back { None } else { Some(from) };
-        if memo.is_some() { self.seen.clear(); self.seen.resize(((s.len() - from + 1) * self.p.len()).div_ceil(64), 0); }
-        loop {
-            if let Some((e, c)) = self.walk(s, 0, from, if self.perl { Goal::First } else { Goal::Longest }, vec![NIL; (self.ngroup + 1) * 2], memo, &mut budget) { return Some((if c[0] == NIL { from } else { c[0] }, e, c)); }
-            if from >= s.len() || budget == 0 { return None; }
-            from += decode(s, from, self.o.utf8).1;
+        let first = match &self.first { Some(f) => **f, None => { let f = self.firsts(); self.first = Some(Box::new(f)); f } };
+        let mut w = 4096;
+        let none = vec![NIL; (self.ngroup + 1) * 2];
+        'window: loop {
+            let base = from;
+            let mut e = (from + w).min(s.len());
+            while self.o.utf8 && e < s.len() && s[e] & 0xC0 == 0x80 { e += 1; }
+            let memo = if self.back { None } else { Some(base) };
+            if memo.is_some() { self.seen.clear(); self.seen.resize(((e - base + 1) * self.p.len()).div_ceil(64), 0); }
+            loop {
+                while from < e && !first[s[from] as usize] { from += 1; }
+                self.touched = false;
+                let r = self.walk(&s[..e], 0, from, if self.perl { Goal::First } else { Goal::Longest }, none.clone(), memo, &mut budget);
+                if self.touched && e < s.len() { if from == base { w *= 8; } continue 'window; }
+                if let Some((e, c)) = r { return Some((if c[0] == NIL { from } else { c[0] }, e, c)); }
+                if from >= s.len() || budget == 0 { return None; }
+                from += decode(s, from, self.o.utf8).1;
+                if e < s.len() && from - base > w / 2 { continue 'window; }
+            }
         }
     }
     /// Lets ^ and $ match at the lines within a text.
@@ -683,6 +717,7 @@ impl Regex {
     pub fn plain(&self) -> Option<Vec<u8>> { self.need.as_ref().and_then(|n| n.plain()) }
     /// Start and end of the first match at or after `from`.
     pub fn find(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
+        if let Some(l) = &self.lit { return crate::rt::memmem(&s[from..], l).map(|k| (from + k, from + k + l.len())); }
         if self.back || self.perl { return self.slow(s, from).map(|m| (m.0, m.1)); }
         if self.word { return self.sim(s, from); }
         match self.dfa(s, from) { Ok(r) => r, Err(from) => { self.d.flushes = 0; self.sim(s, from) } }

@@ -1,0 +1,389 @@
+# rg gives no order to files unless asked, so all of these sort.
+rg --sort path one
+rg --sort path -n one dir t
+rg --sort path -C1 five t nonl empty
+rg --sort path --heading -n -C1 e t nonl
+rg --sort path --column int dir
+rg --sort path --vimgrep i dir t
+rg --sort path -o -b 'i\w' dir t
+rg --sort path -c i
+rg --sort path --count-matches i
+rg --sort path -c --include-zero int dir
+rg --sort path -l int
+rg --sort path --files-without-match int
+rg --files --sort path
+rg --files --sort path dir odd
+rg --files --sortr path
+rg --files --hidden --sort path
+rg --files --sort path ./dir
+rg --files --sort path dir/
+rg --files --sort path .
+rg --files -0 --sort path dir
+rg --files -g '*.c' --sort path
+rg --files -g '!*.c' --sort path
+rg --files -g '*.{c,h}' --sort path
+rg --files -g 'dir/*.c' --sort path
+rg --files -g '/dir/*.c' --sort path
+rg --files -g 'dir/**/*.c' --sort path
+rg --files -g '**/deep/**' --sort path
+rg --files -g '!sub' --sort path
+rg --files -g '!sub/' --sort path
+rg --files -g 'sub/' --sort path
+rg --files -g 'dir' --sort path
+rg --files -g 'dir/**' --sort path
+rg --files -g '*.c' -g '!a*' --sort path
+rg --files -g '!a*' -g '*.c' --sort path
+rg --files --iglob '*.H' --sort path
+rg --files -g '*.H' --glob-case-insensitive --sort path
+rg --files -g '[ab].?' --sort path
+rg --files -g '[!a].?' --sort path
+rg --files -g '.hid' --sort path
+rg --files -g '**rs' -g 'fi**' --sort path
+rg --files -g '['
+rg --files -g '{a'
+rg --files -g 'a}'
+rg --files -tc --sort path
+rg --files -tsh --sort path
+rg --files -Tc --sort path dir
+rg --files -tall --sort path
+rg --files -Tall --sort path
+rg --files -t nope
+rg --files --type-add 'x:file*' -tx --sort path
+rg --files --type-add 'x:include:c,sh' -tx --sort path
+rg --files --type-add 'x'
+rg --files --type-clear c -tc --sort path
+rg --type-list
+rg --type-add 'zz:*.zz' --type-list | grep zz
+rg --files -d 1 --sort path
+rg --files --max-depth 2 --sort path
+rg --files --max-depth 0 dir
+rg --files --max-filesize 10 --sort path
+rg --files --max-filesize 9K --sort path dir
+rg --files --max-filesize 5X
+rg --files dir/a.c nope
+rg --files -L --sort path dir
+rg one t
+rg -n one t
+rg -H one t
+rg -Hn one t
+rg -I int dir
+rg int dir/a.c dir/b.h --sort path
+rg -c one t
+rg -cH one t
+rg -l one t
+rg nomatch t
+rg nomatch
+rg -q one t
+rg -q nomatch t
+rg one nope
+rg --no-messages one nope
+rg one nope t
+rg -v one t
+rg -vn e t
+rg -v -c e t
+rg -vo e t
+rg -v --column e t
+rg -r X e t
+rg -r '$0$0' e t
+rg -r '[$1|${2}|$3|$x|$$|$]' '(o)(n)?' t
+rg -r '$n-${n}_$n_' '(?P<n>o)' t
+rg -or '$1' 'f(o|i)' t
+rg -r '' o t
+rg -M 5 e t
+rg -M 5 -n -A1 one t
+rg -M 5 --max-columns-preview e t
+rg -M 5 --max-columns-preview --column e t
+rg -M 2 -o 'e\w+' t
+rg -M 6 --vimgrep e t
+rg --trim six t
+rg --passthru -n e t
+rg --passthru -c e t
+rg -m1 e t
+rg -m2 -n -A2 e t
+rg -m0 e t
+rg -A1 one t
+rg -B1 two t
+rg -C1 four t
+rg -A1 -C2 -n four t
+rg -C0 -n e t
+rg --context-separator XX -A1 -n 'one|seven' t
+rg --context-separator '' -A1 -n 'one|seven' t
+rg --context-separator '\t' -A1 -n 'one|seven' t
+rg --no-context-separator -A1 -n 'one|seven' t
+rg --field-match-separator '\t' --field-context-separator '=\x41' -n -A1 one t
+rg -b e t
+rg -b -o e t
+rg -b --column -n e t
+rg --column e t
+rg -0 -H one t
+rg -0 -l one t
+rg -0 -c -H one t
+rg --path-separator X int dir --sort path
+rg --path-separator XY int dir
+rg --color always one t
+rg --color always -n one t
+rg --color always -Hn --column -b one t
+rg --color always -on e t
+rg --color always -n -C1 four t
+rg --color always -l one t
+rg --color always -c -H one t
+rg -p e t nonl --sort path
+rg -p e t
+rg --color always -r XX e t
+rg --color always --colors match:fg:blue --colors path:none --colors line:style:bold -nH e t
+rg --color always --colors 'match:bg:0,1,2' --colors 'highlight:bg:yellow' e t
+rg --color always --colors 'match:fg:0x10' --colors 'line:style:intense' --colors 'line:style:underline' -n e t
+rg --color always --colors 'match:none' -n e t
+rg --colors foo:bar e t
+rg --colors a e t
+rg --colors match:fg:nope e t
+rg --colors match:style:nope e t
+rg --colors match:zz:red e t
+rg --color nope e t
+rg --color always --hyperlink-format 'x://{path}:{line}:{column}' -Hn one t | sed 's#//.*/t#P#'
+rg --color always --hyperlink-format 'x://{path}' -H one t | sed 's#//.*/t#P#'
+rg --color always -M 8 --max-columns-preview 'e' t
+rg --json one t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json -C1 five t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json c nonl | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json nomatch t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json -v e t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json -m1 -A3 e t | sed -E 's/"bytes_searched":[0-9]*//g;s/"(human|nanos|secs)":[^,}]*//g'
+rg --json 'six\s' t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json . utf | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json -N one t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --json -c one t
+rg --json -l one t
+rg --stats e t | sed -E '/seconds/d'
+rg --stats -c e t dir --sort path | sed -E '/seconds/d'
+rg --stats -v e t | sed -E '/seconds/d;/bytes printed/d'
+rg --stats nomatch t | sed -E '/seconds/d'
+rg --stats -q e t | sed -E '/seconds/d'
+rg -w one t
+rg -w on t
+rg -w 'ix' t
+rg -x three t
+rg -x 'a|b' nonl
+rg -i ONE t
+rg -i É utf
+rg -i 'σας' utf
+rg -i STRASSE utf
+rg -S One t
+rg -S one t
+rg -S 'ONE' t
+rg -S '\Sne' t
+rg -S '\p{Lu}' utf
+rg -s -i ONE t
+rg -i -s ONE t
+rg -F 'a.' nonl
+rg -F '(' t
+rg -F -e a -e b nonl
+rg -F -o -e on -e one t
+rg -F -o -e one -e on t
+rg -e one -e two t
+rg -e one two t
+rg -f nonl t
+rg -f empty t
+rg -f nope t
+printf 'one\ntwo\n' | rg -f - t
+printf 'one\r\ntwo\r\n' | rg -f - t
+rg
+rg ''
+rg '' t
+rg '' empty
+rg -c '' t
+rg --count-matches '' t
+rg -o '' nonl
+rg -v '' t
+rg '^' -c t
+rg '^$' -n t
+rg '$' -c t
+rg -o 'e*' nonl t --sort path
+rg --color always 'e*' t
+rg --vimgrep 'e*' t
+rg 'a(' t 2>&1 | tail -1
+rg '\d+' num -c
+rg '^\d{5}$' num -c
+rg '^1.*9$' num -c
+rg '\bone\b' t
+rg '\<one\>' t
+rg '\b{start}t' t
+rg '\Bn' t
+rg '[[:alpha:]]+' -o t
+rg '[^[:alpha:]\s]' t
+rg '[a-c&&b-z]' nonl
+rg '[a-c--b]' nonl
+rg '[a-c~~b-d]' nonl
+rg '[\w--a]' nonl
+rg '[^a]' nonl
+rg '[]a]' nonl
+rg '[a\]]' nonl
+rg '\w' utf
+rg '\W' -o utf
+rg '\s' t
+rg '\p{Greek}+' -o utf
+rg '\p{Han}+' -o utf
+rg '\p{Lu}' -o utf
+rg '\P{L}' -o utf
+rg '\pL+' -o utf
+rg '\p{L}+' -o utf
+rg '\p{Script=Greek}' -o utf
+rg '\p{gc=Lu}' -o utf
+rg '\p{Lowercase}+' -o utf
+rg '[\p{Greek}a]' -o utf
+rg '(?-u)\w+' -o utf
+rg --no-unicode '\w+' -o utf
+rg --no-unicode . -o utf
+rg '(?i)ONE' t
+rg '(?i:O)ne' t
+rg '(?x) o n e ' t
+rg '(?U)s.*x' -o t
+rg 's.*?x' -o t
+rg 's.*x' -o t
+rg 'x{2}|e{2}' -o t
+rg 'e{2,}' t
+rg '\x6fne' t
+rg '\x{6f}ne' t
+rg '\u006fne' t
+rg '\u{6f}ne' t
+rg '\.' t
+rg '\-|\/|\#' t
+rg 'one|two|three' -o t
+rg 'on|one' -o t
+rg '(on|one)$' -o t
+rg 't(wo|hree)?' -o t
+rg '(?:t)(?P<x>w)o' -r '$x' t
+rg '(?<x>w)o' -r '$x' t
+rg -P 'o(?=n)' -o t
+rg -P '(?<=o)n' -o t
+rg -P '(e)\1' t
+rg -P '\bone\b' t
+rg --engine pcre2 '(e)\1' t
+rg --engine nope e t
+rg '\n' t
+rg 'a\\nb' t
+rg -U 'one\ntwo' t
+rg -Un 'one\ntwo|five\n\n' t
+rg -Uon 'e\nt' t
+rg -U --column -n 'e\nt' t
+rg -U -c 'e\nt' t
+rg -U --count-matches 'e\nt' t
+rg -U -l 'e\nt' t
+rg -U -A1 -B1 -n 'two\nthree' t
+rg -U 'one.*three' t
+rg -U '(?s)one.*three' t
+rg -U --multiline-dotall 'one.*three' t
+rg -U 'one(?s:.*)three' -r X t
+rg -U '^two$' -n t
+rg -U '\s+' -o -n t
+rg -U 'e$\n^t' -n t
+rg -U 'one\s+two' --json t | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg -U 'a\nb\nc' nonl
+rg -U 'c\z' nonl
+rg -U '\Aa' nonl
+rg -U -v 'one\ntwo' -n t
+rg -U --color always -n 'one\ntwo' t
+rg -U one -n t
+rg -U --vimgrep 'e\nt|n' t
+rg -U -m1 'e\n' t
+rg --stop-on-nonmatch -n 'one|two|six' t
+rg --stop-on-nonmatch -n -v 'one|two|six' t
+printf 'ax\r\nb\r\n' | rg --crlf 'x$'
+rg --null-data b zero
+rg --null-data -c '' zero
+rg -a x bin -c
+rg x bin
+rg --no-mmap x bin
+rg x bin zero t --sort path
+rg --binary a -l --sort path
+rg --binary b --sort path
+rg -uuu b --sort path
+rg -uu hid
+rg -u hid
+rg --hidden h dir --sort path
+rg -. h dir --sort path
+rg h dir/.hid
+rg --no-hidden --hidden h -l --sort path
+rg --hidden --no-hidden h -l --sort path
+rg x long -c
+rg -o y long
+rg -M 100 x long
+rg b < nonl
+rg b - < nonl
+rg -n b - t < nonl
+rg -H b < nonl
+rg -c b < nonl
+rg -l b < nonl
+cat zero | rg b
+cat num | rg -c 7
+cat num | rg -m 3 7
+cat nonl | rg -v b
+rg one . < nonl
+rg -L int --sort path
+rg -L -l . dir --sort path
+rg int dir/good
+rg int dir/bad
+rg int dir/tosub
+rg z dir/tosub --sort path
+rg int dir/a.c dir/a.c
+rg int ./dir/a.c
+rg int dir//a.c -H
+rg int "$PWD/dir/a.c" -c
+rg --foo x
+rg -A x foo
+rg -A
+rg --max-depth
+rg --hidden=x foo
+rg -A-1 e t
+rg -j x e t
+rg -j 1 e t
+rg -j4 e t
+rg --sort nope e
+rg --sort none -l one t
+rg --sort modified -l i dir | tail -1
+rg -E utf-16 one t
+rg -E utf8 one t
+rg -E none one t
+rg -E nope one t
+rg -E latin1 'Ã' utf
+printf '\xff\xfeo\0n\0e\0\n\0' | rg one
+printf '\xfe\xff\0o\0n\0e\0\n' | rg one
+printf '\xef\xbb\xbfone\n' | rg -b '^one'
+printf '\xef\xbb\xbfone\n' | rg -E none one
+printf '\xe9t\xe9\n' | rg -E latin1 'été'
+printf 'a\xffb\n' | rg 'a.b'
+printf 'a\xffb\n' | rg 'a(?-u:.)b'
+printf 'a\xffb\n' | rg -o '.'
+printf 'a\xffb\n' | rg --json b | sed -E 's/"(human|nanos|secs)":[^,}]*//g'
+rg --pre cat one t
+rg --pre cat --pre-glob '*.c' int dir --sort path
+rg --pre nope one t
+rg --pre false one t 2>/dev/null
+!gzip -k t; rg one --sort path; rg -z one t.gz; rg -z one --sort path; rm t.gz
+!xz -k t; bzip2 -k t; zstd -q -k t; rg -zc one --sort path; rm t.*
+!mkdir r; cd r; git init -q; echo '*.o' > .gitignore; echo x > a.o; echo x > b; rg -l x; rg -u -l x --sort path; rg --files --hidden -g '!.git' --sort path
+!mkdir r; cd r; echo '*.o' > .gitignore; echo x > a.o; echo x > b; rg -l x --sort path; rg --no-require-git -l x
+!mkdir r; cd r; echo '*.o' > .ignore; echo x > a.o; echo x > b; rg -l x --sort path; rg --no-ignore-dot -l x --sort path; rg --no-ignore -l x --sort path
+!mkdir r; cd r; echo '*.o' > .ignore; echo '!a.o' > .rgignore; echo x > a.o; echo x > b.o; rg -l x --sort path
+!mkdir -p r/s/t; cd r; git init -q; echo '*.o' > .gitignore; echo '!k.o' > s/.gitignore; touch a.o s/k.o s/j.o s/t/k.o s/t/x; rg --files --sort path; cd s; rg --files --sort path; cd t; rg --files --sort path; rg --files --no-ignore-parent --sort path
+!mkdir -p r/s; cd r; git init -q; printf '/a\ns/\n!b\n' > .gitignore; touch a b s/a s/b; rg --files --sort path; rg --files s --sort path; rg --files s/a
+!mkdir -p r/s; cd r; git init -q; printf 's/*\n!s/b\n' > .gitignore; touch a b s/a s/b; rg --files --sort path
+!mkdir -p r/s/u; cd r; git init -q; printf '**/u\n' > .gitignore; touch a s/u/x s/b; rg --files --sort path
+!mkdir -p r/s/u; cd r; git init -q; printf 's/**/x\n' > .gitignore; touch x s/x s/u/x s/b; rg --files --sort path
+!mkdir -p r/s/u; cd r; git init -q; printf 's/**\n!s/b\n' > .gitignore; touch x s/x s/u/x s/b; rg --files --sort path
+!mkdir -p r/.git/info; cd r; echo z > .git/info/exclude; touch z y; rg --files --sort path; rg --files --no-ignore-exclude --sort path; rg --files --no-ignore-vcs --sort path
+!mkdir -p r/s; cd r; git init -q; printf 'foo # c\n#c\n\\#d\n\\!e\nsp\\ \n  \n*.{x,y}\n' > .gitignore; touch 'foo # c' foo '#c' '#d' '!e' 'sp ' q.x q.y q.z; rg --files --sort path
+!mkdir r; cd r; echo a > ign; touch a b; rg --files --ignore-file ign --sort path; rg --files --ignore-file ign --no-ignore-files --sort path; rg --files --ignore-file nope --sort path
+!mkdir r; cd r; git init -q; echo '.x' > .gitignore; echo '!.y' > .ignore; touch .x .y .z w; rg --files --sort path; rg --files --hidden -g '!.git' --sort path
+!mkdir r; cd r; git init -q; echo 'A' > .gitignore; touch a A B; rg --files --sort path; rg --files --ignore-file-case-insensitive --sort path
+!mkdir r; cd r; git init -q; echo '*' > .gitignore; echo '!*.c' >> .gitignore; touch a.c b; rg --files --sort path; rg --files -g '*' --sort path; rg --files -g b
+!mkdir -p r/n/m; cd r; git init -q; git init -q n; echo q > .gitignore; touch q n/q n/m/q; rg --files --sort path; cd n; rg --files --sort path
+!mkdir r; cd r; echo x > a; echo '--hidden' > rc; echo x > .h; RIPGREP_CONFIG_PATH=rc rg -l x --sort path; RIPGREP_CONFIG_PATH=rc rg -l --no-config x --sort path; RIPGREP_CONFIG_PATH=nope rg -l x a
+!mkdir r; cd r; rg x; rg -q x; rg --files; touch .h; rg x
+!ln -s . loop; rg -L one --sort path; rm loop
+!echo one > .hidden; rg one --sort path; rg --hidden one --sort path; rg one .hidden
+!chmod 0 t; rg one --sort path; chmod 644 t
+!chmod 0 dir; rg one --sort path; chmod 755 dir
+!seq 200000 > big; rg -c 7 big; rg -n '99999$' big; rg -c 7 --sort path; rg -v -c 7 big; rg --column 199999 big; rg -o -n '^1.*9999' big; rg 7 big | md5sum; rg -n 77 big | md5sum; rg -n -v 7 big | md5sum; rg -n -C1 9999 big
+!seq 2000000 > big; rg -c 7 big; rg -n '99999$' big; rg -c 7 --sort path; rg 7 big | md5sum; rg -n -o '7+' big | md5sum; rg --column 7777 | md5sum; rg -r x 7 big | md5sum; rg -U -c '7\n' big; rg -b 12345 big | md5sum; rg --count-matches 7 big; rg --stats 77777 big | grep -v second
+!seq 2000000 > big; printf 'z\0\n' >> big; rg 1999999 big; rg 1999999 --sort path; rg -c 7 big; rg -c 7; rg z big; rg -l 5 big

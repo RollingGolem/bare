@@ -124,7 +124,7 @@ impl Find {
     }
     /// Runs a program; whether it went well.
     pub fn exec(&self, argv: &[*const u8], dir: i32, input: i32) -> bool {
-        match proc::start(argv, unsafe { rt::ENVP }, dir, input) {
+        match proc::start(argv, unsafe { rt::ENVP }, dir, [input, -1]) {
             Ok(pid) => { let st = proc::wait(pid).1; if st & 127 != 0 { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), format!(" terminated by signal {}", st & 127).as_bytes()]); } st == 0 }
             Err(e) => { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), b": ", &sys::strerr(e)]); false }
         }
@@ -239,4 +239,5 @@ impl Job for Find {
         }
     }
     fn emit(&self, mut p: Piece) { self.put(&mut p); }
+    fn size(p: &Piece) -> usize { p.out.len() }
 }

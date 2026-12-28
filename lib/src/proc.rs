@@ -2,13 +2,13 @@
 use crate::{prelude::*, rt, sys};
 use core::{ffi::c_void, ptr::null};
 
-struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, input: i32, error: i32 }
+struct Start<'a> { paths: &'a [Vec<u8>], argv: &'a [*const u8], envp: *const *const u8, dir: i32, io: [i32; 2], error: i32 }
 /// Runs in our memory until the program starts, while we wait.
 extern "C" fn child(s: *mut c_void) -> i32 {
     let s = unsafe { &mut *(s as *mut Start) };
     unsafe {
         if s.dir >= 0 { rt::call(81, s.dir as usize, 0, 0, 0, 0, 0); } // fchdir
-        if s.input > 0 { sys::dup2(s.input, 0); }
+        for k in 0..2 { if s.io[k] >= 0 && s.io[k] != k as i32 { sys::dup2(s.io[k], k as i32); } }
         let mut why = 2;
         for p in s.paths {
             let e = -rt::call(59, p.as_ptr() as usize, s.argv.as_ptr() as usize, s.envp as usize, 0, 0, 0) as i32; // execve
@@ -26,12 +26,12 @@ extern "C" fn child(s: *mut c_void) -> i32 {
         sys::_exit(127)
     }
 }
-/// Starts a program, looked for in PATH, in the folder `dir` and with standard input from `input` unless they are negative. Its process, or the error.
+/// Starts a program, looked for in PATH, in the folder `dir` and with standard input and output `io`, all unless negative. Its process, or the error.
 /// `argv` are C strings and a null.
-pub fn start(argv: &[*const u8], envp: *const *const u8, dir: i32, input: i32) -> Result<i32, i32> {
+pub fn start(argv: &[*const u8], envp: *const *const u8, dir: i32, io: [i32; 2]) -> Result<i32, i32> {
     let name = unsafe { sys::from_c(argv[0]) };
     let paths: Vec<Vec<u8>> = if name.contains(&b'/') { vec![sys::cstr(&name)] } else if name.is_empty() { vec![] } else { rt::getenv(b"PATH").unwrap_or(b"/usr/local/bin:/bin:/usr/bin").split(|c| *c == b':').map(|d| [d, if d.is_empty() { b"" } else { b"/" }, &name, b"\0"].concat()).collect() };
-    let mut s = Start { paths: &paths, argv, envp, dir, input, error: 0 };
+    let mut s = Start { paths: &paths, argv, envp, dir, io, error: 0 };
     let mut stack: Vec<u128> = Vec::with_capacity(4096 + argv.len() / 8);
     let top = unsafe { stack.as_mut_ptr().add(stack.capacity()) };
     let pid = unsafe { sys::clone(child, top as *mut c_void, 0x4100 | sys::SIGCHLD, &mut s as *mut _ as *mut c_void) }; // CLONE_VM, CLONE_VFORK

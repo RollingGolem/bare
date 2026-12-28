@@ -174,7 +174,7 @@ impl Runner {
             env.as_ptr()
         } else { unsafe { rt::ENVP } };
         let input = if self.tty { let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) }; if fd < 0 { let e = sys::strerr(sys::errno()); self.quit(1, &[b"/dev/tty: ", &e]); } fd } else { self.input };
-        let r = proc::start(&argv, envp, -1, input);
+        let r = proc::start(&argv, envp, -1, [input, -1]);
         if self.tty { unsafe { sys::close(input) }; }
         match r {
             Ok(pid) => self.running[k] = Some(pid),

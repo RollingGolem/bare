@@ -4,18 +4,25 @@ compare.py TOOL...           the cases in tests/TOOL.txt
 compare.py random TOOL [N] [SEED]   random calls on the same files
 compare.py calls TOOL FILE   real calls that only read, run in the current folder: a JSON list of [argument list, count]
 The originals come from $ORIG, by default ~/.local/share/bare/gnu/usr/bin. SHOW=N prints that many differences."""
-import glob, json, os, random, re, shlex, shutil, subprocess, sys, tempfile
+import glob, json, os, random, re, resource, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.abspath(__file__)); OURS = os.environ.get('OURS', H + '/../bin'); ORIG = os.environ.get('ORIG', os.path.expanduser('~/.local/share/bare/gnu/usr/bin')); SHOW = int(os.environ.get('SHOW', 15))
-def clean(b): return b.replace(b'\xe2\x80\x98', b"'").replace(b'\xe2\x80\x99', b"'")
+def clean(b): return re.sub(rb'IO error for operation on [^:]*: ', b'', b).replace(b'\xe2\x80\x98', b"'").replace(b'\xe2\x80\x99', b"'")
+MB = 1 << 20
+def limits():
+    """A tool that runs away must not take the machine with it."""
+    resource.setrlimit(resource.RLIMIT_AS, (1024 * MB,) * 2); resource.setrlimit(resource.RLIMIT_FSIZE, (16 * MB,) * 2); resource.setrlimit(resource.RLIMIT_CPU, (20, 20)); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 def run(d, tool, args, cwd, inp=b'', env={}):
     """args: a list, or a shell script in which the tool goes by its name."""
     e = dict(os.environ, PATH=d + ':/usr/bin', LC_ALL='en_US.UTF-8', TZ='America/Chicago', **env)
     try:
-        if isinstance(args, str): p = subprocess.run(['/usr/bin/bash', '-c', args], input=inp, capture_output=True, timeout=10, cwd=cwd, env=e)
-        else: p = subprocess.run([tool] + args, executable=f'{d}/{tool}', input=inp, capture_output=True, timeout=10, cwd=cwd, env=e)
+        # To files, which have a limit, not to pipes, which would fill our own memory.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            a, x = (['/usr/bin/bash', '-c', args], None) if isinstance(args, str) else ([tool] + args, f'{d}/{tool}')
+            p = subprocess.run(a, executable=x, input=inp, stdout=out, stderr=err, timeout=10, cwd=cwd, env=e, preexec_fn=limits)
+            out.seek(0); err.seek(0)
+            return p.returncode, out.read(), clean(err.read())
     except subprocess.TimeoutExpired: return 'slow', b'', b''
-    return p.returncode, p.stdout, clean(p.stderr)
 def report(bad, total, what):
     for name, x, y in bad[:SHOW]:
         print('  ', name)
@@ -33,7 +40,7 @@ def fixture(d):
     put('t', 'one\ntwo\nthree\nfour\nfive\n\n\nsix  six\tsix\nseven\neight\n'); put('nonl', 'a\nb\nc'); put('empty', ''); put('num', ''.join(f'{i}\n' for i in range(1, 30001)))
     put('bin', bytes(range(256)) + b'\r\n\r\nx\r'); put('zero', b'a\0b\0c\0d'); put('utf', 'é\nÉcole\nstraße\nΣας\n一二\n'); put('long', 'x' * 200000 + '\ny\n')
     put('dir/a.c', 'int a;\n', 1600000000); put('dir/b.h', 'int b;\n', 1600000100); put('dir/B.h', '', 1600000050); put('dir/sub/deep/z.c', 'z\n', 1500000000); put('dir/.hid', 'h\n'); put('dir/run.sh', '#!/bin/sh\n', 1650000000, 0o755)
-    put('dir/a b', 'sp\n'); put("dir/it's", 'q\n'); put('odd/new\nline', 'n\n'); put('dir/file10', '1' * 10); put('dir/file9', '1' * 9999); put('dir/file9.tar.gz', '1' * 1234567); put('dir/file9~', ''); put('dir/été', 'x'); put('dir/#x#', 'x'); put('dir/$y', 'x'); put('dir/1_a', ''); put('dir/_1a', ''); put('dir/lib9660.so', ''); put('dir/lib9660++.so', '')
+    put('dir/a b', 'sp\n'); put("dir/it's", 'q\n'); put('odd/new\nline', 'n\n'); put('dir/file10', '1' * 10); put('dir/file9', '1' * 9999); put('dir/file9.tar.gz', ('1' * 99 + '\n') * 12345 + '1' * 67); put('dir/file9~', ''); put('dir/été', 'x'); put('dir/#x#', 'x'); put('dir/$y', 'x'); put('dir/1_a', ''); put('dir/_1a', ''); put('dir/lib9660.so', ''); put('dir/lib9660++.so', '')
     os.symlink('a.c', f'{d}/dir/good'); os.symlink('nowhere', f'{d}/dir/bad'); os.symlink('sub', f'{d}/dir/tosub'); os.mkfifo(f'{d}/dir/pipe'); os.mkdir(f'{d}/dir/void'); os.mkdir(f'{d}/dir/sticky'); os.chmod(f'{d}/dir/sticky', 0o1777); os.link(f'{d}/dir/a.c', f'{d}/dir/hard')
     for r, ds, fs in os.walk(d, topdown=False):
         for x in ds + fs + ['.']:
@@ -71,7 +78,21 @@ def expression(r, d=0):
     if x < .78: return ['('] + expression(r, d + 1) + [')']
     return expression(r, d + 1) + r.choice([[], ['-a'], ['-o'], ['-o'], [',']]) + expression(r, d + 1)
 def words(r): return ''.join(r.choice(['a', 'bc', ' ', ' ', '\n', '\n', '\t', "'x y'", '"q\'z"', '\\ ', '\\n', 'long' * 9, '\\\n', "'", '\0' if r.random() < .2 else 'e', '  \n']) for _ in range(r.randint(0, 25)))
+def regex(r, d=0):
+    x = r.random()
+    if d > 3 or x < .5: a = r.choice(['a', 'e', 'i', 'n', 'x', ' ', 't', 'on', 'int', 'One', '.', r'\w', r'\d', r'\s', r'\S', '[a-m]', '[^aeiou]', r'\p{L}', '[[:upper:]]', 'é', r'\W', '1'])
+    elif x < .7: a = r.choice(['(', '(?:']) + regex(r, d + 1) + ')'
+    elif x < .78: a = r.choice(['^', '$', r'\b', r'\B', r'\<', r'\>'])
+    elif x < .88: a = regex(r, d + 1) + '|' + regex(r, d + 1)
+    else: a = regex(r, d + 1) + regex(r, d + 1)
+    if x < .7 and r.random() < .3: a += r.choice(['*', '+', '?', '{2}', '{1,3}', '*?', '+?'])
+    return a + (regex(r, d + 1) if r.random() < .3 else '')
 def make(tool, r):
+    if tool == 'rg':
+        n = str(r.randint(0, 3)); o = sum((r.choice([['-n'], ['-n'], ['-i'], ['-v'], ['-o'], ['-c'], ['-l'], ['-w'], ['-x'], ['-S'], ['-A', n], ['-B', n], ['-C', n], ['-m', n], ['--column'], ['-b'], ['-H'], ['-I'], ['--heading'], ['--trim'], ['-M', '9'], ['--max-columns-preview'], ['--vimgrep'], ['--passthru'], ['--color', 'always'], ['-r', r.choice(['<$0>', '$1', ''])], ['--count-matches'], ['--files-without-match'], ['--hidden'], ['-g', r.choice(['*.c', '!*.c', 'dir', 'dir/**', '*.{h,c}'])], ['-a'], ['--binary'], ['-u'], ['-F'], ['-U'], ['-U'], ['-0'], ['--no-unicode'], ['-e', regex(r)], ['-L'], ['--include-zero'], ['--stop-on-nonmatch'], ['-d', '2'], ['-tc'], ['-Tc'], ['-q'], ['-P']]) for _ in range(r.randint(0, 4))), [])
+        p = regex(r)
+        if r.random() < .15: p += r'\n' + regex(r)
+        return ['--sort', 'path'] + o + (['-e'] if '-e' in o else ['--']) + [p] + r.choice([['t'], ['dir'], ['t', 'nonl', 'utf'], ['bin'], ['dir', 't'], ['zero', 't'], ['.'], ['num'], ['-']]), ''.join(r.choice(['one', 'int x', ' ', 'é', 'a', '\n', '\n', 'xx', '1']) for _ in range(r.randint(0, 40))).encode()
     if tool == 'find': return r.choice([[], ['-L'], ['-H'], [], []]) + r.choice([['.'], ['dir', 'odd'], ['dir/'], ['.'], ['dir/tosub', 't']]) + r.choice([[], [], ['-depth'], ['-maxdepth', '2'], ['-mindepth', '1'], ['-depth', '-mindepth', '2'], ['-xdev']]) + expression(r), b''
     n = str(r.randint(1, 5)); o = sum((r.choice([['-n', n], ['-L', n], ['-I{}'], ['-i'], ['-0'], ['-d', r.choice(['\\n', 'a', ' '])], ['-r'], ['-x'], ['-t'], ['-E', 'bc'], ['-s', str(r.randint(8, 90))], ['-e', '-r'], ['-P1']]) for _ in range(r.randint(0, 3))), [])
     return o + r.choice([[], ['echo'], ['echo', '[{}]', 'x{}{}'], ['printf', '<%s>'], ['sh', '-c', 'echo $#; exit $#', '-']]), words(r).encode()
@@ -87,7 +108,7 @@ def calls(tool, path):
         if any('$' in x or '`' in x or x in ('-f', '-F', '--pid') or tool == 'tail' and re.match(r'-\d*[fF]', x) or tool == 'find' and re.match(r'-(exec|ok|delete|fprint|fls|newermt|mmin|quit)', x) for x in a) or tool == 'find' and '-maxdepth' not in a and any(x in ('/', os.path.expanduser('~'), '~') for x in a): continue
         b = []
         for x in a: b += sorted(glob.glob(os.path.expanduser(x))) or [x] if re.search(r'[*?[]', x) and x[0] != '-' else [os.path.expanduser(x)]
-        J.append(b)
+        J.append((['--sort', 'path'] if tool == 'rg' else []) + b)
     inp = b''.join(b'line %d of input\n' % i for i in range(500))
     def one(a):
         # Files may change meanwhile: a difference has to last.

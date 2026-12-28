@@ -61,6 +61,33 @@ impl Edges {
         m % 2 == 1
     }
 }
+/// Every character that differs from this one only in case, and itself.
+pub fn folds(c: u32) -> Vec<u32> {
+    let mut v = vec![c];
+    let mut i = 0;
+    while i < v.len() {
+        let x = v[i];
+        i += 1;
+        let mut add = |y: u32| if !v.contains(&y) { v.push(y); };
+        add(upper(x));
+        add(lower(x));
+        // Those whose case leads here.
+        for e in t::TO_UPPER.iter().chain(t::TO_LOWER) { let y = x as i64 - e.3 as i64; let d = y - e.0 as i64; if d >= 0 && d % e.2 as i64 == 0 && d / (e.2 as i64) < e.1 as i64 { add(y as u32); } }
+    }
+    v
+}
+/// Adds to a set everything that differs only in case from something in it.
+pub fn fold_set(s: &mut Vec<(u32, u32)>) {
+    let ascii: Vec<u32> = s.iter().flat_map(|r| r.0..=r.1.min(127)).filter(|c| (*c as u8).is_ascii_alphabetic()).collect();
+    if s.iter().all(|r| r.1 < 128) { for c in ascii { for f in folds(c) { s.push((f, f)); } } return; }
+    // Two steps reach everything: to the one form and back.
+    for _ in 0..2 {
+        let mut old = s.clone();
+        old.sort_unstable();
+        let has = |c: u32| { let k = old.partition_point(|r| r.0 <= c); old[..k].iter().rev().take(4).any(|r| c <= r.1) };
+        for e in t::TO_UPPER.iter().chain(t::TO_LOWER) { for k in 0..e.1 as u32 { let a = e.0 + k * e.2 as u32; let b = (a as i32 + e.3) as u32; if has(a) != has(b) { s.push((a, a)); s.push((b, b)); } } }
+    }
+}
 fn case(tab: &[(u32, u16, u8, i32)], c: u32) -> u32 {
     let k = tab.partition_point(|e| e.0 <= c);
     // Runs with a stride can interleave with single entries, so look back a little.

@@ -26,10 +26,10 @@ pub struct Long(pub &'static str, pub u32, pub u8);
 pub struct Options<'a> {
     args: &'a [&'static [u8]], i: usize, rest: &'static [u8],
     /** Letters that need an argument, and letters that only take what's attached. */ pub needs: &'a [u8], pub takes: &'a [u8], pub long: &'a [Long],
-    /** Options end at the first operand. */ pub strict: bool, /** The last option was the first in its argument. */ pub fresh: bool, /** Operands so far. */ pub free: Vec<&'static [u8]>, pub usage: fn() -> !,
+    /** Options end at the first operand. */ pub strict: bool, /** Words can't be shortened, and wrong ones are worded as ripgrep does. */ pub exact: bool, /** The last option was the first in its argument. */ pub fresh: bool, /** Operands so far. */ pub free: Vec<&'static [u8]>, pub usage: fn() -> !,
 }
 impl<'a> Options<'a> {
-    pub fn new(args: &'a [&'static [u8]], needs: &'a [u8], takes: &'a [u8], long: &'a [Long], usage: fn() -> !) -> Self { Options { args, i: 1, rest: &[], needs, takes, long, strict: rt::getenv(b"POSIXLY_CORRECT").is_some(), fresh: false, free: vec![], usage } }
+    pub fn new(args: &'a [&'static [u8]], needs: &'a [u8], takes: &'a [u8], long: &'a [Long], usage: fn() -> !) -> Self { Options { args, i: 1, rest: &[], needs, takes, long, strict: rt::getenv(b"POSIXLY_CORRECT").is_some(), exact: false, fresh: false, free: vec![], usage } }
     fn following(&mut self) -> Option<&'static [u8]> { let a = self.args.get(self.i).copied(); self.i += 1; a }
     /// The next option and its argument. None at the end, when `free` holds all operands.
     pub fn next(&mut self) -> Option<(u32, Option<&'static [u8]>)> {
@@ -50,7 +50,7 @@ impl<'a> Options<'a> {
         self.rest = &self.rest[1..];
         if self.needs.contains(&c) {
             if !self.rest.is_empty() { return Some((c as u32, Some(core::mem::take(&mut self.rest)))); }
-            let Some(a) = self.following() else { say(&[b"option requires an argument -- '", &[c], b"'"]); (self.usage)() };
+            let Some(a) = self.following() else { if self.exact { say(&[b"missing value for flag -", &[c], b": missing argument for option '-", &[c], b"'"]); (self.usage)() } say(&[b"option requires an argument -- '", &[c], b"'"]); (self.usage)() };
             return Some((c as u32, Some(a)));
         }
         if self.takes.contains(&c) { let r = core::mem::take(&mut self.rest); return Some((c as u32, if r.is_empty() { None } else { Some(r) })); }
@@ -58,13 +58,14 @@ impl<'a> Options<'a> {
     }
     fn long(&mut self, a: &'static [u8]) -> (u32, Option<&'static [u8]>) {
         let (name, val) = match sys::find_byte(a, b'=') { Some(k) => (&a[..k], Some(&a[k + 1..])), None => (a, None) };
-        let mut m: Vec<&Long> = self.long.iter().filter(|l| l.0.as_bytes().starts_with(name)).collect();
+        let mut m: Vec<&Long> = self.long.iter().filter(|l| if self.exact { l.0.as_bytes() == name } else { l.0.as_bytes().starts_with(name) }).collect();
         if let Some(e) = m.iter().find(|l| l.0.as_bytes() == name) { m = vec![*e]; }
-        let Some(l) = m.first() else { say(&[b"unrecognized option '--", a, b"'"]); (self.usage)() };
+        let Some(l) = m.first() else { if self.exact { say(&[b"unrecognized flag --", name]); (self.usage)() } say(&[b"unrecognized option '--", a, b"'"]); (self.usage)() };
         if m.iter().any(|x| x.1 != l.1) { let t: Vec<u8> = m.iter().flat_map(|l| [b" '--", l.0.as_bytes(), b"'"].concat()).collect(); say(&[b"option '--", a, b"' is ambiguous; possibilities:", &t]); (self.usage)() }
+        if let (0, Some(v), true) = (l.2, val, self.exact) { say(&[b"invalid CLI arguments: unexpected argument for option '--", name, b"': \"", v, b"\""]); (self.usage)() }
         if l.2 == 0 && val.is_some() { say(&[b"option '--", l.0.as_bytes(), b"' doesn't allow an argument"]); (self.usage)() }
         if l.2 != 1 || val.is_some() { return (l.1, val); }
-        let Some(v) = self.following() else { say(&[b"option '--", l.0.as_bytes(), b"' requires an argument"]); (self.usage)() };
+        let Some(v) = self.following() else { if self.exact { say(&[b"missing value for flag --", name, b": missing argument for option '--", name, b"'"]); (self.usage)() } say(&[b"option '--", l.0.as_bytes(), b"' requires an argument"]); (self.usage)() };
         (l.1, Some(v))
     }
     /// For a letter that isn't an option.

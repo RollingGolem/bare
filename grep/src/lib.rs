@@ -3,11 +3,13 @@
 #[macro_use]
 extern crate alloc;
 mod ignore;
+pub mod rg;
 mod search;
+mod show;
 mod walk;
 
 use bare::{cli::{self, say, Long, Options}, locale, prelude::*, regex::{Mode, Regex, Syn, Whole}, rt, scan::Scan, sys, thread};
-use ignore::Rules;
+use ignore::{Filter, Rules};
 use search::{Bin, Colors, List, Opts, Searcher};
 
 const HELP: &str = include_str!("help.txt");
@@ -49,7 +51,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
     let mut mode = Mode { utf8: locale::cur(0).utf8, coll: if locale::cur(1).iso { locale::Coll::Iso } else { locale::Coll::Code }, icase: false };
 
-    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None };
+    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None, rg: None };
     let mut rules = Rules::default();
     let (mut syn, mut whole, mut keys): (Option<Syn>, Whole, Option<Vec<u8>>) = (None, Whole::No, None);
     // Its older names say which patterns they mean.
@@ -98,7 +100,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 SEP => o.sep = Some(arg.to_vec()), NO_SEP => o.sep = None,
                 COLOR => color = match arg { b"always" | b"yes" | b"force" => true, b"never" | b"no" | b"none" => false, b"" | b"auto" | b"tty" | b"if-tty" => 1 == unsafe { sys::isatty(1) } && env(b"TERM").map_or(false, |t| t != b"dumb"), _ => { let _ = sys::write_all(1, HELP.as_bytes()); return 2; } },
                 HELP_ => { let _ = sys::write_all(1, HELP.as_bytes()); return 0; }
-                IGNORE_FILES => rules.git = true, _ => {}
+                IGNORE_FILES => rules.filter = Some(Filter { vcs: true, hidden: true, ..Default::default() }), _ => {}
             }
     }
     let mut files = opts.free;

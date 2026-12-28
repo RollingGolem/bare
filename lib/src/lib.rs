@@ -22,6 +22,7 @@ pub mod sys;
 mod tables;
 pub mod thread;
 pub mod time;
+pub mod unicode;
 
 /// What std's prelude would provide.
 pub mod prelude { pub use alloc::{borrow::ToOwned, boxed::Box, string::{String, ToString}, vec::Vec}; }
