@@ -126,7 +126,7 @@ impl Fd {
     }
     pub fn times(&self, s: &Stat) -> Io<()> { self.set_times([s.atime, s.atimensec, s.mtime, s.mtimensec]) }
     pub fn mtime(&self, t: sys::Timespec) -> Io<()> { self.set_times([0, 0x3ffffffe, t.sec, t.nsec]) } // omit atime
-    fn set_times(&self, pair: [i64; 4]) -> Io<()> {
+    pub fn set_times(&self, pair: [i64; 4]) -> Io<()> {
         check(unsafe { rt::call(280, self.0 as usize, c"".as_ptr() as usize, pair.as_ptr() as usize, AT_EMPTY | 0x100, 0, 0) }).map(drop)
     }
 }
