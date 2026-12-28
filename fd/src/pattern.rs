@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 use crate::{glob::Glob, Arg, Options};
-use bare::{locale::Coll, prelude::*, regex::{self, Regex, Syn, Whole}, rt, scan::{Scan, PAD}};
+use bare::{locale::Coll, prelude::*, regex::{self, Regex, Syn, Whole}, rt, scan::Scan};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode { Regex, Glob, Fixed, Exact }
@@ -147,8 +147,8 @@ impl Patterns {
         // A filename is one NUL-terminated record, even if it contains newlines.
         self.text.clear();
         self.text.extend_from_slice(s);
-        self.text.resize(s.len() + 1 + PAD, 0);
-        self.searches.iter_mut().all(|r| r.find(&self.text[..s.len() + 1], 0).is_some())
+        self.text.push(0);
+        self.searches.iter_mut().all(|r| r.find(&self.text, 0).is_some())
     }
 }
 

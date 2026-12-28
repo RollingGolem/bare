@@ -1,7 +1,7 @@
 // Runs scripts. Lines that no command can care about are found in bulk and passed over together.
 use alloc::borrow::Cow;
 use crate::{debug::{self, Trace}, edit::{self, Edit}, parse::*, Opts};
-use bare::{cli, fs::{self, Fd, CWD}, locale::{self as loc, decode, Coll}, prelude::*, regex::{Mode, Regex, Syn, Whole}, rt::{self, memchr, memmem}, scan::{Scan, PAD}, sys};
+use bare::{cli, fs::{self, Fd, CWD}, locale::{self as loc, decode, Coll}, prelude::*, regex::{Mode, Regex, Syn, Whole}, rt::{self, memchr, memmem}, scan::Scan, sys};
 
 const CHUNK: usize = 128 << 10;
 const OUT: usize = 64 << 10;
@@ -97,14 +97,7 @@ enum Later { Command(usize), Line(usize, usize) }
 enum End { Done, Drop, Skip, Quit(i32) }
 struct Input { files: Vec<&'static [u8]>, at: usize, fd: i32, regular: bool, buf: Vec<u8>, pos: usize, /** The file has been read to its end. */ eof: bool, name: Cow<'static, [u8]> }
 fn read_more(fd: i32, buf: &mut Vec<u8>, want: usize) -> Result<bool, i32> {
-    buf.reserve(want + PAD);
-    let n = buf.len();
-    let r = loop {
-        let r = unsafe { rt::call(0, fd as usize, buf.as_mut_ptr() as usize + n, want, 0, 0, 0) };
-        if r != -4 { break fs::check(r)?; }
-    };
-    unsafe { buf.set_len(n + r) };
-    Ok(r != 0)
+    sys::read_more(fd, buf, want).map(|n| n != 0)
 }
 #[cold]
 fn read_error(outs: &mut [Dest], name: &[u8], e: i32) -> ! {

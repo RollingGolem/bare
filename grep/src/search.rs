@@ -1,6 +1,7 @@
 // Searches one file at a time: reading, choosing lines, and writing them the way GNU grep does.
+#![forbid(unsafe_code)]
 use crate::show::{Encoding, Rg};
-use bare::{prelude::*, rt::{self, memchr, memrchr}, scan::{Scan, PAD}, sys};
+use bare::{prelude::*, rt::{self, memchr, memrchr}, scan::Scan, sys};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum List { No, With, Without }
@@ -38,23 +39,23 @@ const BIG: usize = 4 << 20;
 /// What came out of it.
 #[derive(Default)]
 pub struct Found { /** Selected. */ pub lines: usize, /** If there was a 0 byte, how many lines were selected before it. */ pub nul: Option<usize>, /** Lines with broken characters were left out. */ pub broken: bool, pub error: i32, /** All lines of a part, if they are numbered. */ pub total: usize, pub big: usize, /** Where the 0 byte is. */ pub zero: Option<usize>, pub hits: usize, pub read: usize, /** Its 0 byte ended the search. */ pub skip: bool }
+pub type Flush<'a> = dyn FnMut(&mut Searcher, bool) + 'a;
 /// One searcher per thread; its buffers live on from file to file.
 pub struct Searcher {
     pub scan: Scan, buf: Vec<u8>, /** Finished text. */ pub out: Vec<u8>, /** Where out starts its first group of lines, if groups are separated. */ pub group: Option<usize>, /** Messages for stderr and where in out they belong. */ pub notes: Vec<(usize, Vec<u8>)>,
     /** Places in out that need a line number, and the number within the part. */ pub marks: Vec<(usize, usize)>, pub part: bool,
     // The current file. Places are counted from its start; buf[0] is at `base`.
     base: usize, counted: usize, pub line: usize, pub last: usize, pub pending: usize, pub left: usize, pub found: usize, pub quiet: bool, broken: bool, wide: usize,
-    /** Something was written about it, from here in out. */ pub began: bool, pub from: usize, /** The place of a line end that isn't in the file. */ pub tail: Option<usize>, /** Matches, if they are counted. */ pub hits: usize, /** A matching line had a 0 byte. */ pub cut: bool, zero: usize, /** What was written before out was emptied. */ pub printed: usize, /** Lines beyond those found that --stats counts. */ pub more: usize, /** What file() was given to empty out, for lines whose output is long. */ spill: Option<*mut dyn FnMut(&mut Searcher, bool)>,
+    /** Something was written about it, from here in out. */ pub began: bool, pub from: usize, /** The place of a line end that isn't in the file. */ pub tail: Option<usize>, /** Matches, if they are counted. */ pub hits: usize, /** A matching line had a 0 byte. */ pub cut: bool, zero: usize, /** What was written before out was emptied. */ pub printed: usize, /** Lines beyond those found that --stats counts. */ pub more: usize,
 }
 impl Clone for Searcher { fn clone(&self) -> Self { Searcher::new(self.scan.clone()) } }
 impl Searcher {
-    pub fn new(scan: Scan) -> Searcher { Searcher { scan, buf: vec![], out: vec![], group: None, notes: vec![], marks: vec![], part: false, base: 0, counted: 0, line: 0, last: NONE, pending: 0, left: 0, found: 0, quiet: false, broken: false, wide: 0, began: false, from: 0, tail: None, hits: 0, cut: false, zero: 0, printed: 0, more: 0, spill: None } }
+    pub fn new(scan: Scan) -> Searcher { Searcher { scan, buf: vec![], out: vec![], group: None, notes: vec![], marks: vec![], part: false, base: 0, counted: 0, line: 0, last: NONE, pending: 0, left: 0, found: 0, quiet: false, broken: false, wide: 0, began: false, from: 0, tail: None, hits: 0, cut: false, zero: 0, printed: 0, more: 0 } }
 
     /// Reads fd to its end or until the answer is known. `flush` empties `out` when it grows or before waiting for input.
-    pub fn file(&mut self, o: &Opts, name: &[u8], src: &Source, flush: &mut dyn FnMut(&mut Searcher, bool)) -> Found {
-        // Only used until this returns, or reset by the next call.
-        self.spill = Some(unsafe { core::mem::transmute::<*mut dyn FnMut(&mut Searcher, bool), *mut dyn FnMut(&mut Searcher, bool)>(flush as *mut _) });
+    pub fn file(&mut self, o: &Opts, name: &[u8], src: &Source, flush: &mut Flush<'_>) -> Found {
         let mut buf = core::mem::take(&mut self.buf);
+        buf.clear();
         (self.base, self.counted, self.line, self.last, self.pending, self.left, self.found, self.broken, self.wide) = (0, 0, 0, NONE, 0, o.max, 0, false, 0);
         let Source { fd, stdin, regular, split, part, bin, lazy } = *src;
         self.part = part.is_some();
@@ -63,7 +64,14 @@ impl Searcher {
         // A part begins after the first line end from the byte before it on, and ends after the first from its last byte on.
         let (mut skip, stop_at) = part.map_or((false, NONE), |p| (p.0 > 0, p.1));
         if let Some(p) = part { self.base = p.0.saturating_sub(1); self.counted = self.base; }
-        let read = |b: &mut Vec<u8>, base: usize, at: usize, n: usize| if part.is_some() { let n = if base + at < stop_at { n.min(stop_at - base - at) } else { n.min(4 << 10) }; unsafe { rt::call(17, fd as usize, b.as_mut_ptr() as usize + at, n, base + at, 0, 0) } } else { read(fd, b, at, n) }; // pread64
+        let read = |b: &mut Vec<u8>, base: usize, at: usize, n: usize| {
+            b.truncate(at);
+            let (offset, want) = if part.is_some() {
+                let want = if base + at < stop_at { n.min(stop_at - base - at) } else { n.min(4 << 10) };
+                (Some(base + at), want)
+            } else { (None, n) };
+            sys::read_more_at(fd, offset, b, want)
+        };
         self.quiet = o.stop || o.count || o.quiet;
         let mut stop = if o.stop { Some(0) } else { None };
         let start = if stdin && o.max < NONE { sys::lseek(fd, 0, 1) } else { -1 };
@@ -74,22 +82,22 @@ impl Searcher {
         let (mut from, mut end, mut first, mut binary) = (0, 0, part.is_none(), false);
         let mut r = Found::default();
         // What a read past the end of the last chunk returned.
-        let mut ahead: Option<isize> = None;
+        let mut ahead = None;
         if let Some(g) = &o.rg {
             if g.pass && !o.stop && !o.count && !o.quiet { self.last = 0; self.pending = NONE; }
             // Matches across lines and other encodings need all of the text.
-            if g.multi || matches!(g.encoding, Encoding::Utf16(_)) { r = self.held(o, name, src, vec![], stop); self.buf = buf; return r; }
+            if g.multi || matches!(g.encoding, Encoding::Utf16(_)) { r = self.held(flush, o, name, src, vec![], stop); self.buf = buf; return r; }
         }
         while self.left > 0 || self.pending > 0 {
             let want = if first && end < FIRST { FIRST - end } else if first { chunk - end } else { chunk };
-            if buf.capacity() < end + want + PAD { buf.reserve_exact((end + want + PAD).max(if first { 0 } else { buf.capacity() * 2 }) - buf.len()); }
+            if buf.capacity() < end + want + 1 { buf.reserve_exact((end + want + 1).max(if first { 0 } else { buf.capacity() * 2 }) - buf.len()); }
             if !self.out.is_empty() { flush(self, o.flush || !regular && !ready(fd)); }
-            let n = ahead.take().unwrap_or_else(|| read(&mut buf, self.base, end, want));
-            if n < 0 { r.error = -n as i32; break; }
-            let mut n = n as usize;
-            // Bytes up to end + PAD may be uninitialised, but they are readable, and nothing depends on them.
-            let text = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), end + n + 1) };
-            if o.rg.is_some() && n > 1 && end == 0 && self.base == 0 && self.wants(o, text) { let t = text[..n].to_vec(); r = self.held(o, name, src, t, stop); self.buf = buf; return r; }
+            let mut n = match ahead.take().unwrap_or_else(|| read(&mut buf, self.base, end, want)) {
+                Ok(n) => n, Err(e) => { r.error = e; break; }
+            };
+            if n == 0 { buf.push(o.eol); }
+            let text = buf.as_mut_slice();
+            if o.rg.is_some() && n > 1 && end == 0 && self.base == 0 && self.wants(o, text) { let t = text[..n].to_vec(); r = self.held(flush, o, name, src, t, stop); self.buf = buf; return r; }
             if n > 0 && !binary && bin != Bin::Text && o.eol != 0 && !(lazy && self.base + end >= 64 << 10) && memchr(&text[end..end + n], 0).is_some() {
                 r.nul = Some(self.found);
                 r.zero = memchr(&text[end..end + n], 0).map(|k| self.base + end + k);
@@ -121,26 +129,25 @@ impl Searcher {
             }
             let stops = if n == 0 {
                 if from == end { break; }
-                text[end] = o.eol;
                 self.tail = Some(self.base + end);
                 end + 1
             } else if last { end } else if let Some(k) = memrchr(&text[old..end], o.eol) { old + k + 1 } else { continue };
-            self.lines(o, name, &text[..stops], from, stop);
+            self.lines(flush, o, name, &text[..stops], from, stop);
             if n == 0 || last || stop.map_or(false, |n| self.found > n) || self.cut { if self.part && o.nums { self.count_to(o, &text[..stops], stops); } break; }
             // Most files end here, and then their lines needn't be counted.
             if regular && !self.part && n < want {
-                if buf.capacity() < end + chunk + PAD { buf.reserve(end + chunk + PAD - buf.len()); }
                 let m = read(&mut buf, self.base, end, chunk);
-                if m == 0 && stops == end { break; }
+                if m == Ok(0) && stops == end { break; }
                 ahead = Some(m);
             }
-            let more = ahead.map_or(0, |m| m.max(0) as usize);
-            let text = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr(), end + more) };
+            let more = ahead.and_then(Result::ok).unwrap_or(0);
+            let text = &mut buf[..end + more];
             // Keep what's left over, and lines that may turn out to be context.
             let mut keep = stops;
             for _ in 0..o.before.unwrap_or(0) { if keep == 0 || self.last != NONE && self.base + keep <= self.last { break; } keep = memrchr(&text[..keep - 1], o.eol).map_or(0, |k| k + 1); }
             if o.nums && self.counted < self.base + keep { self.count_to(o, text, keep); }
             text.copy_within(keep.., 0);
+            buf.truncate(end + more - keep);
             self.base += keep;
             from = stops - keep;
             end -= keep;
@@ -159,7 +166,7 @@ impl Searcher {
     /// Whether a file's start says that it's UTF-16.
     fn wants(&self, o: &Opts, t: &[u8]) -> bool { !self.part && o.rg.as_ref().map_or(false, |g| g.encoding == Encoding::Auto) && (t.starts_with(b"\xff\xfe") || t.starts_with(b"\xfe\xff")) }
     /// Searches a text that has to be in memory as a whole, of which t has been read already.
-    fn held(&mut self, o: &Opts, name: &[u8], src: &Source, mut t: Vec<u8>, mut stop: Option<usize>) -> Found {
+    fn held(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], src: &Source, mut t: Vec<u8>, mut stop: Option<usize>) -> Found {
         let g = o.rg.as_ref().unwrap();
         let mut r = Found::default();
         if let Err(e) = sys::read_all(src.fd, &mut t) { r.error = e; }
@@ -172,22 +179,21 @@ impl Searcher {
         } else if g.encoding == Encoding::Auto && t.starts_with(b"\xef\xbb\xbf") { t.drain(..3); }
         let mut binary = false;
         if src.bin != Bin::Text { if let Some(z) = memchr(&t[..t.len().min(64 << 10)], 0) { (r.zero, r.nul) = (Some(z), Some(0)); if src.bin == Bin::Skip { return r; } binary = true; } }
-        if g.multi { self.whole(o, name, &t, binary, &mut r); } else if !t.is_empty() {
+        if g.multi { self.whole(flush, o, name, &t, binary, &mut r); } else if !t.is_empty() {
             if binary && !src.lazy { for c in &mut t { if *c == 0 { *c = b'\n'; } } if !o.count { self.quiet = true; stop = Some(0); } }
             if t.last() != Some(&o.eol) { self.tail = Some(t.len()); t.push(o.eol); }
-            t.reserve(PAD);
-            self.lines(o, name, &t, 0, stop);
+            self.lines(flush, o, name, &t, 0, stop);
         }
         if self.cut { r.nul = Some(self.found - 1); }
         (r.lines, r.hits, r.total) = (self.found, self.hits, self.line);
         r
     }
     /// Empties out if it has grown much.
-    pub fn spill(&mut self) { if self.out.len() > 4 << 20 { if let Some(f) = self.spill { unsafe { (*f)(self, false) } } } }
+    pub fn spill(&mut self, flush: &mut Flush<'_>) { if self.out.len() > 4 << 20 { flush(self, false); } }
     /// Counts lines up to t[i..].
     pub fn count_to(&mut self, o: &Opts, t: &[u8], i: usize) { let from = self.counted - self.base; self.line += rt::count(&t[from..i], o.eol); self.counted = self.base + i; }
     /// Goes through the whole lines t[from..].
-    fn lines(&mut self, o: &Opts, name: &[u8], t: &[u8], from: usize, stop: Option<usize>) {
+    fn lines(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], from: usize, stop: Option<usize>) {
         let mut i = from;
         while i < t.len() && self.left > 0 {
             let hit = self.scan.find(t, i);
@@ -204,7 +210,7 @@ impl Searcher {
                     if g.halt && self.quiet { self.last = self.base + b + 1; }
                     if g.tallies() { self.hits += self.tally(&t[a..b], self.tail == Some(self.base + b)); }
                 }
-                if !self.quiet { self.group(o, name, t, a, b); }
+                if !self.quiet { self.group(flush, o, name, t, a, b); }
                 i = b + 1;
             } else {
                 // The lines in between are the ones to print.
@@ -218,7 +224,7 @@ impl Searcher {
                         let e = i + memchr(&t[i..], o.eol).unwrap();
                         self.found += 1;
                         self.left -= 1;
-                        self.group(o, name, t, i, e);
+                        self.group(flush, o, name, t, i, e);
                         i = e + 1;
                     }
                 }
@@ -226,10 +232,10 @@ impl Searcher {
             }
             if stop.map_or(false, |n| self.found > n) { return; }
         }
-        self.after(o, name, t, t.len());
+        self.after(flush, o, name, t, t.len());
     }
     /// Context lines still owed to the match before, up to t[end..].
-    pub fn after(&mut self, o: &Opts, name: &[u8], t: &[u8], end: usize) {
+    pub fn after(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], end: usize) {
         while self.pending > 0 && self.last - self.base < end {
             let a = self.last - self.base;
             let b = a + memchr(&t[a..], o.eol).unwrap_or(t.len() - a);
@@ -237,22 +243,22 @@ impl Searcher {
             // After the last match allowed, others count as such all the same.
             let hit = self.left == 0 && o.rg.as_ref().map_or(false, |g| !g.pass) && self.scan.find(&t[..=b], a).is_some() != o.invert;
             if hit && o.rg.as_ref().map_or(false, |g| g.tallies()) { self.more += 1; self.hits += self.tally(&t[a..b], false); }
-            self.print(o, name, t, a, b, if hit { b':' } else { b'-' });
+            self.print(flush, o, name, t, a, b, if hit { b':' } else { b'-' });
         }
     }
     /// A selected line and the context before it.
     #[inline]
-    fn group(&mut self, o: &Opts, name: &[u8], t: &[u8], a: usize, b: usize) {
+    fn group(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], a: usize, b: usize) {
         if o.before.is_some() || o.after.is_some() || self.pending > 0 {
-            self.around(o, name, t, a);
+            self.around(flush, o, name, t, a);
             self.pending = if o.rg.as_ref().map_or(false, |g| g.pass) { NONE } else { o.after.unwrap_or(0) };
         }
-        self.print(o, name, t, a, b, b':');
+        self.print(flush, o, name, t, a, b, b':');
     }
     /// What comes before a selected line: the rest of the last one's context, a separator and its own context.
-    pub fn around(&mut self, o: &Opts, name: &[u8], t: &[u8], a: usize) {
+    pub fn around(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], a: usize) {
         if o.before.is_some() || o.after.is_some() || self.pending > 0 {
-            self.after(o, name, t, a);
+            self.after(flush, o, name, t, a);
             let low = if self.last == NONE || self.last < self.base { 0 } else { self.last - self.base };
             let mut c = a;
             for _ in 0..o.before.unwrap_or(0) { if c <= low { break; } c = memrchr(&t[..c - 1], o.eol).map_or(0, |k| k + 1); }
@@ -264,17 +270,17 @@ impl Searcher {
                     self.out.push(b'\n');
                 }
             }
-            while c < a { let e = c + memchr(&t[c..], o.eol).unwrap_or(t.len() - c); self.print(o, name, t, c, e, b'-'); c = e + 1; }
+            while c < a { let e = c + memchr(&t[c..], o.eol).unwrap_or(t.len() - c); self.print(flush, o, name, t, c, e, b'-'); c = e + 1; }
         }
     }
     #[inline]
-    fn print(&mut self, o: &Opts, name: &[u8], t: &[u8], a: usize, b: usize, sep: u8) {
+    fn print(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], a: usize, b: usize, sep: u8) {
         self.last = self.base + b + 1;
         if let Some(g) = &o.rg {
             let n = if o.nums { self.count_to_line(o, t, a); self.line + 1 } else { 1 };
             let mut hits = vec![];
             if sep == b':' && !o.invert && g.fine(o) { let re = &mut self.scan.re; crate::show::matches(&t[a..b], &mut |i| re.find(&t[a..b], i), &mut |x, y| hits.push((x, y))); if self.tail == Some(self.base + b) { hits.retain(|h| h.0 < b - a); } }
-            self.show(o, name, &t[a..(b + 1).min(t.len())], self.base + a, n, hits, sep == b':');
+            self.show(flush, o, name, &t[a..(b + 1).min(t.len())], self.base + a, n, hits, sep == b':');
             return;
         }
         let whole = b + 1 - a;
@@ -341,7 +347,6 @@ fn paint(out: &mut Vec<u8>, c: &Colors, color: &[u8], s: &[u8]) {
 pub fn put_name(out: &mut Vec<u8>, o: &Opts, name: &[u8]) { if let Some(c) = &o.color { paint(out, c, &c.name, name) } else { out.extend_from_slice(name) } }
 /// The separator after a name whose count follows.
 pub fn put_sep(out: &mut Vec<u8>, o: &Opts) { if o.null { out.push(0); } else if let Some(c) = &o.color { paint(out, c, &c.sep, b":") } else { out.push(b':') } }
-fn read(fd: i32, b: &mut Vec<u8>, at: usize, n: usize) -> isize { loop { let r = unsafe { rt::call(0, fd as usize, b.as_mut_ptr() as usize + at, n, 0, 0, 0) }; if r != -4 { return r; } } }
 /// Without UTF-8 every byte is a character.
 fn valid(s: &[u8], utf8: bool) -> bool { !utf8 || s.is_ascii() || core::str::from_utf8(s).is_ok() }
 /// Appends a number.

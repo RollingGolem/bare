@@ -1,6 +1,7 @@
 // Program entry, raw system calls and memory primitives: what a C library would provide. x86-64 Linux; AVX where the processor has it.
 use core::arch::{asm, global_asm, x86_64::*};
 use core::ffi::c_void;
+use crate::simd::{load16, load32};
 
 static mut ENVP: *const *const u8 = core::ptr::null();
 
@@ -204,118 +205,148 @@ pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 { memcmp(a, b, n) }
-/// Aligned loads never cross into an unmapped page, so reading around the string is safe.
+/// The caller supplies a NUL-terminated string. Read only through the terminator.
 #[no_mangle]
 pub unsafe extern "C" fn strlen(p: *const u8) -> usize {
-    let z = _mm_setzero_si128();
-    let off = p as usize & 15;
-    let mut q = p.sub(off);
-    let mut m = (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128(q as *const __m128i), z)) as u32) >> off << off;
-    while m == 0 { q = q.add(16); m = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128(q as *const __m128i), z)) as u32; }
-    q as usize + m.trailing_zeros() as usize - p as usize
+    let mut n = 0;
+    while *p.add(n) != 0 { n += 1; }
+    n
 }
-// The loops below are as fast as the processor can load, or nearly: tests/floor.py.
-pub fn memchr(h: &[u8], c: u8) -> Option<usize> {
-    unsafe {
-        let (p, n) = (h.as_ptr(), h.len());
-        let v = _mm_set1_epi8(c as i8);
-        let eq = |i: usize| _mm_cmpeq_epi8(ld(p.add(i)), v);
-        let mut i = 0;
-        if n >= 16 {
-            while i + 64 <= n {
-                let (w, x, y, z) = (eq(i), eq(i + 16), eq(i + 32), eq(i + 48));
-                if _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(w, x), _mm_or_si128(y, z))) != 0 {
-                    let m = _mm_movemask_epi8(w) as u64 | (_mm_movemask_epi8(x) as u64) << 16 | (_mm_movemask_epi8(y) as u64) << 32 | (_mm_movemask_epi8(z) as u64) << 48;
-                    return Some(i + m.trailing_zeros() as usize);
-                }
-                i += 64;
-                // Most are near, and the wide loop takes a while to start.
-                if i == 256 && n >= 288 && has(1) { return memchr32(p, i, n, c); }
-            }
-            while i < n {
-                let k = i.min(n - 16);
-                let m = _mm_movemask_epi8(eq(k)) as u32;
-                if m != 0 { return Some(k + m.trailing_zeros() as usize); }
-                i += 16;
-            }
-            return None;
+
+// SSE2 is part of the x86-64 ABI. Wider loops need a CPU and OS check.
+#[inline]
+pub fn memchr(h: &[u8], c: u8) -> Option<usize> { unsafe { memchr16(h, c) } }
+
+#[target_feature(enable = "sse2")]
+fn memchr16(h: &[u8], c: u8) -> Option<usize> {
+    if h.len() < 16 { return h.iter().position(|&b| b == c); }
+    let v = _mm_set1_epi8(c as i8);
+    let eq = |a| _mm_cmpeq_epi8(load16(a), v);
+    let mut i = 0;
+    while let Some(p) = h[i..].first_chunk::<64>() {
+        let a = p.as_chunks::<16>().0;
+        let (w,x,y,z) = (eq(&a[0]), eq(&a[1]), eq(&a[2]), eq(&a[3]));
+        if _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(w, x), _mm_or_si128(y, z))) != 0 {
+            let m = _mm_movemask_epi8(w) as u64 | (_mm_movemask_epi8(x) as u64) << 16 | (_mm_movemask_epi8(y) as u64) << 32 | (_mm_movemask_epi8(z) as u64) << 48;
+            return Some(i + m.trailing_zeros() as usize);
         }
-        while i < n { if *p.add(i) == c { return Some(i); } i += 1; }
-        None
+        i += 64;
+        if i == 256 && h.len() >= 288 && has(1) { return unsafe { memchr32(&h[i..], c) }.map(|k| k+i); }
     }
+    while i < h.len() {
+        let k = i.min(h.len() - 16);
+        let m = _mm_movemask_epi8(eq(h[k..].first_chunk().unwrap())) as u32;
+        if m != 0 { return Some(k + m.trailing_zeros() as usize); }
+        i += 16;
+    }
+    None
 }
 /// Starts the next loop on a new line of code, without which a loop this short can take half as long again.
 #[inline(always)] pub fn align() { unsafe { asm!(".p2align 6", options(nomem, nostack, preserves_flags)) } }
-#[inline(always)] unsafe fn ld32(p: *const u8) -> __m256i { _mm256_loadu_si256(p as *const __m256i) }
-/// One bit per byte of both.
-#[inline(always)] unsafe fn bits(a: __m256i, b: __m256i) -> u64 { _mm256_movemask_epi8(a) as u32 as u64 | (_mm256_movemask_epi8(b) as u64) << 32 }
+#[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn memchr32(p: *const u8, mut i: usize, n: usize, c: u8) -> Option<usize> {
+fn bits(a: __m256i, b: __m256i) -> u64 { _mm256_movemask_epi8(a) as u32 as u64 | (_mm256_movemask_epi8(b) as u64) << 32 }
+
+#[target_feature(enable = "avx2")]
+fn memchr32(h: &[u8], c: u8) -> Option<usize> {
     let v = _mm256_set1_epi8(c as i8);
-    let eq = |i: usize| _mm256_cmpeq_epi8(ld32(p.add(i)), v);
+    let eq = |a| _mm256_cmpeq_epi8(load32(a), v);
+    let mut i = 0;
     align();
-    while i + 64 <= n {
-        let (a, b) = (eq(i), eq(i + 32));
-        if _mm256_movemask_epi8(_mm256_or_si256(a, b)) != 0 { return Some(i + bits(a, b).trailing_zeros() as usize); }
+    while i + 128 <= h.len() {
+        let t = h[i..i+128].as_chunks::<32>().0;
+        let (a,b,c,d) = (eq(&t[0]), eq(&t[1]), eq(&t[2]), eq(&t[3]));
+        let (x,y) = (_mm256_or_si256(a,b), _mm256_or_si256(c,d));
+        if _mm256_movemask_epi8(_mm256_or_si256(x,y)) != 0 {
+            let mask = bits(a,b);
+            return Some(i + if mask != 0 { mask.trailing_zeros() as usize } else { 64 + bits(c,d).trailing_zeros() as usize });
+        }
+        i += 128;
+    }
+    if i + 64 <= h.len() {
+        let t = h[i..i+64].as_chunks::<32>().0;
+        let (a,b) = (eq(&t[0]), eq(&t[1]));
+        if _mm256_movemask_epi8(_mm256_or_si256(a,b)) != 0 { return Some(i + bits(a,b).trailing_zeros() as usize); }
         i += 64;
     }
-    while i < n {
-        let k = i.min(n - 32);
-        let m = _mm256_movemask_epi8(eq(k)) as u32;
-        if m != 0 { return Some(k + m.trailing_zeros() as usize); }
-        i += 32;
+    let rest = &h[i..];
+    if let Some(p) = rest.first_chunk() {
+        let m = _mm256_movemask_epi8(eq(p)) as u32;
+        if m != 0 { return Some(i + m.trailing_zeros() as usize); }
+    }
+    if rest.len() % 32 != 0 {
+        let m = _mm256_movemask_epi8(eq(h.last_chunk().unwrap())) as u32;
+        if m != 0 { return Some(h.len() - 32 + m.trailing_zeros() as usize); }
     }
     None
 }
 pub fn memrchr(h: &[u8], c: u8) -> Option<usize> {
-    unsafe {
-        let (p, mut n) = (h.as_ptr(), h.len());
-        if n >= 16 {
-            let v = _mm_set1_epi8(c as i8);
-            while n > 0 {
-                // The last step covers some bytes again.
-                let k = n.saturating_sub(16);
-                let m = _mm_movemask_epi8(_mm_cmpeq_epi8(ld(p.add(k)), v)) as u32 & 0xffff >> (16 - (n - k));
-                if m != 0 { return Some(k + m.ilog2() as usize); }
-                n = k;
-            }
-            return None;
-        }
-        while n > 0 { n -= 1; if *p.add(n) == c { return Some(n); } }
-        None
+    if h.len() < 16 { return h.iter().rposition(|&b| b == c); }
+    unsafe { memrchr16(h,c) }
+}
+#[target_feature(enable = "sse2")]
+fn memrchr16(h: &[u8], c: u8) -> Option<usize> {
+    let v = _mm_set1_epi8(c as i8);
+    let mut n = h.len();
+    while n > 0 {
+        let k = n.saturating_sub(16);
+        let m = _mm_movemask_epi8(_mm_cmpeq_epi8(load16(h[k..].first_chunk().unwrap()), v)) as u32;
+        if m != 0 { return Some(k + m.ilog2() as usize); }
+        n = k;
+        if h.len()-n == 64 && n >= 64 && has(1) { return unsafe { memrchr32(&h[..n], c) }; }
     }
+    None
+}
+#[target_feature(enable = "avx2")]
+fn memrchr32(h: &[u8], c: u8) -> Option<usize> {
+    let v = _mm256_set1_epi8(c as i8);
+    let eq = |a| _mm256_cmpeq_epi8(load32(a), v);
+    let mut n = h.len();
+    align();
+    while n != 0 {
+        let k = n.saturating_sub(64);
+        let p = h[k..].first_chunk::<64>().unwrap();
+        let t = p.as_chunks::<32>().0;
+        let (a,b) = (eq(&t[0]), eq(&t[1]));
+        if _mm256_movemask_epi8(_mm256_or_si256(a, b)) != 0 { return Some(k + bits(a,b).ilog2() as usize); }
+        n = k;
+    }
+    None
 }
 /// How many times a byte occurs.
 pub fn count(h: &[u8], c: u8) -> usize {
-    unsafe {
-        let (p, len) = (h.as_ptr(), h.len());
-        if len >= 32 && has(1) { return count32(p, len, c); }
-        let v = _mm_set1_epi8(c as i8);
-        let (mut i, mut n) = (0, 0);
-        while i + 16 <= len { n += _mm_movemask_epi8(_mm_cmpeq_epi8(ld(p.add(i)), v)).count_ones() as usize; i += 16; }
-        while i < len { n += (*p.add(i) == c) as usize; i += 1; }
-        n
-    }
+    if h.len() >= 32 && has(1) && cpu().one & (1 << 23) != 0 { return unsafe { count32(h,c) }; }
+    unsafe { count16(h,c) }
+}
+#[target_feature(enable = "sse2")]
+fn count16(h: &[u8], c: u8) -> usize {
+    let v = _mm_set1_epi8(c as i8);
+    let (parts, tail) = h.as_chunks::<16>();
+    let n = parts.iter().map(|p| _mm_movemask_epi8(_mm_cmpeq_epi8(load16(p),v)).count_ones() as usize).sum::<usize>();
+    n + tail.iter().filter(|&&b| b == c).count()
 }
 #[target_feature(enable = "avx2,popcnt")]
-unsafe fn count32(p: *const u8, len: usize, c: u8) -> usize {
+fn count32(h: &[u8], c: u8) -> usize {
     let (v, z) = (_mm256_set1_epi8(c as i8), _mm256_setzero_si256());
-    let eq = |i: usize| _mm256_cmpeq_epi8(ld32(p.add(i)), v);
-    let (mut i, mut sum) = (0, z);
-    while i + 64 <= len {
-        // Byte counters hold up to 255 matches. Two of them, so that neither waits for the other.
-        let stop = i + ((len - i) / 64).min(255) * 64;
+    let eq = |a| _mm256_cmpeq_epi8(load32(a), v);
+    let (parts, rest) = h.as_chunks::<64>();
+    let mut sum = z;
+    // Byte counters hold up to 255 matches. Independent chains hide latency.
+    for chunk in parts.chunks(255) {
         let (mut a, mut b) = (z, z);
         align();
-        while i < stop { a = _mm256_sub_epi8(a, eq(i)); b = _mm256_sub_epi8(b, eq(i + 32)); i += 64; }
+        for p in chunk {
+            let t = p.as_chunks::<32>().0;
+            a = _mm256_sub_epi8(a, eq(&t[0]));
+            b = _mm256_sub_epi8(b, eq(&t[1]));
+        }
         sum = _mm256_add_epi64(sum, _mm256_add_epi64(_mm256_sad_epu8(a, z), _mm256_sad_epu8(b, z)));
     }
-    let s: [u64; 4] = core::mem::transmute(sum);
-    let ones = |i: usize| _mm256_movemask_epi8(eq(i)) as u32;
-    let mut n = s.iter().sum::<u64>() as usize;
-    if i + 32 <= len { n += ones(i).count_ones() as usize; i += 32; }
-    // What is left is the end of the last 32 bytes.
-    if i < len { n += (ones(len - 32) >> (32 - (len - i))).count_ones() as usize; }
+    let t = _mm_add_epi64(_mm256_castsi256_si128(sum), _mm256_extracti128_si256::<1>(sum));
+    let mut n = _mm_cvtsi128_si64(_mm_add_epi64(t,_mm_srli_si128::<8>(t))) as usize;
+    let ones = |p| _mm256_movemask_epi8(eq(p)) as u32;
+    if let Some(p) = rest.first_chunk() { n += ones(p).count_ones() as usize; }
+    if rest.len() % 32 != 0 { n += (ones(h.last_chunk().unwrap()) >> (32 - rest.len() % 32)).count_ones() as usize; }
     n
 }
 /// Wrapping byte sum for tar, cpio and System V sum. Both loops operate on
@@ -348,53 +379,67 @@ fn sum64(bytes: &[u8]) -> u32 {
 /// A byte, or a letter in either case (then `fold` is the bit that differs), and how far on it is.
 #[derive(Clone, Copy)]
 pub struct Rare { pub at: usize, pub byte: u8, pub fold: u8 }
-/// The first i in from..to with both bytes in place. If `to` is under 32, that many positions are read all the same.
+/// Match two bytes in the same candidate window. Neither probe needs padding.
+#[inline]
+pub fn pair<const FOLD: bool>(r: &[Rare; 2], s: &[u8], from: usize) -> Option<usize> {
+    let (p, q) = (s.get(r[0].at..)?, s.get(r[1].at..)?);
+    let to = p.len().min(q.len());
+    if to >= 32 && has(1) { return unsafe { pair32::<FOLD>(r,p,q,from) }; }
+    let test = |b: u8, x: Rare| b | if FOLD { x.fold } else { 0 } == x.byte;
+    (from..to).find(|&i| test(p[i],r[0]) && test(q[i],r[1]))
+}
+#[inline(never)]
 #[target_feature(enable = "avx2")]
-pub unsafe fn pair<const FOLD: bool>(r: &[Rare; 2], s: *const u8, from: usize, to: usize) -> Option<usize> {
+fn pair32<const FOLD: bool>(r: &[Rare; 2], p: &[u8], q: &[u8], from: usize) -> Option<usize> {
     let set = |b: u8| _mm256_set1_epi8(b as i8);
     let (a, b, fa, fb) = (set(r[0].byte), set(r[1].byte), set(r[0].fold), set(r[1].fold));
-    let (p, q) = (s.add(r[0].at), s.add(r[1].at));
-    let look = |i: usize| {
-        let (mut x, mut y) = (ld32(p.add(i)), ld32(q.add(i)));
+    let look = |u,v| {
+        let (mut x, mut y) = (load32(u), load32(v));
         if FOLD { x = _mm256_or_si256(x, fa); y = _mm256_or_si256(y, fb); }
         _mm256_and_si256(_mm256_cmpeq_epi8(x, a), _mm256_cmpeq_epi8(y, b))
     };
     let mut i = from;
+    let end = p.len().min(q.len());
+    if i >= end { return None; }
     align();
-    while i + 64 <= to {
-        let (x, y) = (look(i), look(i + 32));
-        if _mm256_movemask_epi8(_mm256_or_si256(x, y)) != 0 { return Some(i + bits(x, y).trailing_zeros() as usize); }
+    while i + 64 <= end {
+        let (u,v) = (p[i..i+64].as_chunks::<32>().0,q[i..i+64].as_chunks::<32>().0);
+        let x = look(&u[0],&v[0]);
+        let y = look(&u[1],&v[1]);
+        if _mm256_movemask_epi8(_mm256_or_si256(x, y)) != 0 { return Some(i + bits(x,y).trailing_zeros() as usize); }
         i += 64;
     }
-    while i < to {
-        let k = i.min(to.saturating_sub(32));
-        let m = _mm256_movemask_epi8(look(k)) as u32 >> (i - k);
-        if m != 0 { return Some(i + m.trailing_zeros() as usize).filter(|i| *i < to); }
+    while i < end {
+        let k = i.min(end - 32);
+        let m = _mm256_movemask_epi8(look(p[k..].first_chunk().unwrap(),q[k..].first_chunk().unwrap())) as u32 >> (i - k);
+        if m != 0 { return Some(i + m.trailing_zeros() as usize); }
         i = k + 32;
     }
     None
 }
 /// Substring search: candidates must match the needle's first and last bytes.
 pub fn memmem(h: &[u8], x: &[u8]) -> Option<usize> {
-    let k = x.len();
-    if k == 0 { return Some(0); }
-    if h.len() < k { return None; }
-    if k == 1 { return memchr(h, x[0]); }
-    unsafe {
-        let (p, to) = (h.as_ptr(), h.len() - k + 1);
-        let (a, b) = (_mm_set1_epi8(x[0] as i8), _mm_set1_epi8(x[k - 1] as i8));
-        let r = [Rare { at: 0, byte: x[0], fold: 0 }, Rare { at: k - 1, byte: x[k - 1], fold: 0 }];
-        let mut i = 0;
-        while i < to {
-            if to >= 32 && has(1) { i = pair::<false>(&r, p, i, to)?; } else if to >= 16 {
-                let j = i.min(to - 16);
-                let m = _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(ld(p.add(j)), a), _mm_cmpeq_epi8(ld(p.add(j + k - 1)), b))) as u32 >> (i - j);
-                if m == 0 { i = j + 16; continue; }
-                i += m.trailing_zeros() as usize;
-            } else if h[i] != x[0] { i += 1; continue; }
-            if memcmp(p.add(i), x.as_ptr(), k) == 0 { return Some(i); }
-            i += 1;
-        }
-        None
+    if x.is_empty() { return Some(0); }
+    if h.len() < x.len() { return None; }
+    if x.len() == 1 { return memchr(h, x[0]); }
+    unsafe { substring(h, x) }
+}
+#[target_feature(enable = "sse2")]
+fn substring(h: &[u8], x: &[u8]) -> Option<usize> {
+    let (k,to) = (x.len(), h.len() - x.len() + 1);
+    let (a, b) = (_mm_set1_epi8(x[0] as i8), _mm_set1_epi8(x[k - 1] as i8));
+    let r = [Rare { at: 0, byte: x[0], fold: 0 }, Rare { at: k - 1, byte: x[k - 1], fold: 0 }];
+    let mut i = 0;
+    while i < to {
+        if to >= 32 && has(1) { i = pair::<false>(&r, h, i)?; } else if to >= 16 {
+            let j = i.min(to - 16);
+            let e = |at: usize, v| _mm_cmpeq_epi8(load16(h[at..].first_chunk().unwrap()),v);
+            let m = _mm_movemask_epi8(_mm_and_si128(e(j,a), e(j + k - 1,b))) as u32 >> (i - j);
+            if m == 0 { i = j + 16; continue; }
+            i += m.trailing_zeros() as usize;
+        } else if h[i] != x[0] { i += 1; continue; }
+        if &h[i..i+k] == x { return Some(i); }
+        i += 1;
     }
+    None
 }

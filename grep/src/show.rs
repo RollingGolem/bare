@@ -1,5 +1,6 @@
 // ripgrep's output: lines, with headings, columns, replacements and colours, and JSON.
-use crate::search::{put_number, Found, Opts, Searcher};
+#![forbid(unsafe_code)]
+use crate::search::{put_number, Flush, Found, Opts, Searcher};
 use bare::{prelude::*, regex::Caps, rt::{self, memchr, memrchr}, sys};
 
 /// What ripgrep has beyond grep's options.
@@ -111,7 +112,7 @@ impl Searcher {
         }
     }
     /// Lines that belong together: a match, which may span several, or one line of context. `hits` are the matches in it.
-    pub fn show(&mut self, o: &Opts, name: &[u8], s: &[u8], at: usize, line: usize, mut hits: Vec<(usize, usize)>, matched: bool) {
+    pub fn show(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], s: &[u8], at: usize, line: usize, mut hits: Vec<(usize, usize)>, matched: bool) {
         let r = o.rg.as_ref().unwrap();
         self.begin(o, r, name);
         let fine = matched && r.fine(o) && !hits.is_empty();
@@ -137,7 +138,7 @@ impl Searcher {
         if o.only && fine {
             let (mut n0, mut at0) = (line, 0);
             for &(a, b) in &hits {
-                self.spill();
+                self.spill(flush);
                 n0 += rt::count(&s[at0..a], o.eol);
                 at0 = a;
                 let mut n = n0;
@@ -156,14 +157,14 @@ impl Searcher {
         let each: &[(usize, usize)] = if r.each && fine { &hits } else { &[] };
         let mut turn = 0;
         loop {
-            self.spill();
+            self.spill(flush);
             let column = if fine { Some(each.get(turn).map_or(first, |h| h.0) + 1) } else { None };
             let (mut i, mut n) = (0, line);
             if let Some(h) = each.get(turn) { while let Some(k) = memchr(&s[i..], o.eol).filter(|k| i + k < h.0) { i += k + 1; n += 1; } }
             while i < s.len() || i == 0 && s.is_empty() {
                 let e = memchr(&s[i..], o.eol).map_or(s.len(), |k| i + k);
                 self.prelude(o, r, name, n, at + each.get(turn).map_or(i, |h| h.0), column.map(|c| if each.is_empty() { c } else { c - i }), matched);
-                self.spill();
+                self.spill(flush);
                 let part: Vec<(usize, usize)>;
                 let mine: &[(usize, usize)] = if fine && i == 0 && e + 1 >= s.len() { &hits } else if fine { part = hits.iter().filter(|h| h.0 < e + 1 && h.1 >= i && (h.1 > i || h.0 == h.1)).map(|h| (h.0.max(i) - i, h.1.min(e) - i)).collect(); &part } else { &[] };
                 self.text(o, r, &s[i..e], mine, matched, fine);
@@ -276,7 +277,7 @@ impl Searcher {
         self.out.extend(format!(",\"binary_offset\":{},\"stats\":{{\"elapsed\":{{\"secs\":{},\"nanos\":{},\"human\":\"{}s\"}},\"searches\":1,\"searches_with_match\":{},\"bytes_searched\":{},\"bytes_printed\":{},\"matched_lines\":{},\"matches\":{}}}}}}}\n", zero, secs, nanos, human, s.with, s.read, s.printed, s.lines, s.matches).bytes());
     }
     /// Goes through a whole text whose matches may span lines.
-    pub fn whole(&mut self, o: &Opts, name: &[u8], t: &[u8], binary: bool, r: &mut Found) {
+    pub fn whole(&mut self, flush: &mut Flush<'_>, o: &Opts, name: &[u8], t: &[u8], binary: bool, r: &mut Found) {
         let rg = o.rg.as_ref().unwrap();
         let start = |i: usize| memrchr(&t[..i], o.eol).map_or(0, |k| k + 1);
         let end = |i: usize| memchr(&t[i..], o.eol).map_or(t.len(), |k| i + k + 1);
@@ -316,15 +317,15 @@ impl Searcher {
                 self.more += rt::count(&t[a..b], o.eol).max(1) - 1;
                 self.hits += hits.len();
                 if self.quiet { if o.stop { self.left = 0; } continue; }
-                self.around(o, name, t, a);
+                self.around(flush, o, name, t, a);
                 let n = if o.nums { self.count_to(o, t, a); self.line + 1 } else { 1 };
-                self.show(o, name, &t[a..b], a, n, hits.iter().map(|h| (h.0 - a, h.1 - a)).collect(), true);
+                self.show(flush, o, name, &t[a..b], a, n, hits.iter().map(|h| (h.0 - a, h.1 - a)).collect(), true);
                 self.last = b;
                 self.pending = o.after.unwrap_or(0);
             }
             done = to;
             if from == t.len() { break; }
         }
-        if !rg.json || self.began { self.after(o, name, t, t.len()); }
+        if !rg.json || self.began { self.after(flush, o, name, t, t.len()); }
     }
 }

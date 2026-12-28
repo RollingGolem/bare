@@ -2,14 +2,12 @@
 // First a vector search for short byte sequences that every match must contain, 32 positions at a time. Then, on the
 // lines it turns up, or on everything if no sequence is rare enough, a DFA over bytes that runs across line ends.
 use crate::prelude::*;
+use crate::simd;
 use crate::locale::{self as loc, decode, Coll};
 use crate::regex::{El, Mat, Mode, Node, Regex, Sub, Syn, Whole, A, I, INF};
 use crate::rt::{align, has, memchr, memrchr, pair, Rare};
 use alloc::collections::BTreeMap;
 use core::arch::x86_64::*;
-
-/// Readable bytes that must follow a text.
-pub const PAD: usize = 71;
 
 // ---- what every match contains ----
 #[derive(Clone, Copy)]
@@ -141,7 +139,7 @@ pub(crate) fn need(n: &Node, mats: &[Mat], o: Mode) -> Option<Need> {
 /// Eight groups of sequences, each known by up to three neighbouring bytes, by half-bytes: a position is a candidate for
 /// a group if all of its halves occur in the group.
 #[derive(Clone)]
-struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], /** By the low 7 bits of the byte, for AVX-512. */ low: [[u8; 128]; 3], pair: Option<[Rare; 2]>, groups: [Vec<(Seq, usize, bool)>; 8] }
+struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], /** By the low 7 bits of the byte, for AVX-512. */ low: [[u8; 128]; 3], pair: Option<[Rare; 2]>, direct: bool, groups: [Vec<(Seq, usize, bool)>; 8] }
 /// The two rarest bytes of a sequence.
 fn rarest(s: &Seq) -> Option<[Rare; 2]> {
     let mut v: Vec<(u64, Rare)> = s.iter().enumerate().filter_map(|(at, b)| {
@@ -153,11 +151,18 @@ fn rarest(s: &Seq) -> Option<[Rare; 2]> {
     v.sort_by_key(|x| x.0);
     if v.len() < 2 { None } else { Some([v[0].1, v[1].1]) }
 }
+#[cold]
+fn padded<const N: usize>(s: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    out[..s.len()].copy_from_slice(s);
+    out
+}
+
 impl Vectors {
     fn new(n: Need, eol: u8) -> Self {
         // A single sequence is quicker to find by its two rarest bytes.
         let pair = if n.seqs.len() == 1 { rarest(&n.seqs[0].0) } else { None };
-        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], low: [[0; 128]; 3], pair, groups: Default::default() };
+        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], low: [[0; 128]; 3], pair, direct: pair.is_some() && !n.seqs[0].1, groups: Default::default() };
         let k = n.seqs.len();
         for (i, (mut s, sure)) in n.seqs.into_iter().enumerate() {
             for b in &mut s { b.0[eol as usize / 64] &= !(1 << (eol % 64)); }
@@ -171,39 +176,45 @@ impl Vectors {
     }
     /// The first sequence at or after `from`, where s[low..] is what may belong to it, and whether that is a match.
     #[inline]
-    unsafe fn next(&self, s: &[u8], low: usize, mut from: usize) -> Option<(usize, bool)> {
+    #[target_feature(enable = "avx2")]
+    fn next(&self, s: &[u8], low: usize) -> Option<(usize, bool)> {
+        let mut from = low;
         // Most are near, and the wide loop takes a while to start.
         let near = if has(2) { s.len().min(from + 256) } else { s.len() };
         loop {
             let (i, g) = if let Some(r) = &self.pair {
-                // Nothing starts after this.
-                let to = s.len().saturating_sub(r[0].at.max(r[1].at));
-                (if r[0].fold | r[1].fold != 0 { pair::<true>(r, s.as_ptr(), from, to) } else { pair::<false>(r, s.as_ptr(), from, to) }?, 1)
-            } else if let Some(x) = self.next_any(s.as_ptr(), from, near) { x } else if near < s.len() { return self.next_any64(s, low, near) } else { return None };
+                (if r[0].fold | r[1].fold != 0 { pair::<true>(r, s, from) } else { pair::<false>(r, s, from) }?, 1)
+            } else if let Some(x) = self.next_any(s, from, near) { x } else if near < s.len() { return unsafe { self.next_any64(s, low, near) } } else { return None };
+            // Let the DFA verify an inexact pair until the first false positive.
+            if self.direct { return Some((i, false)); }
             if let Some(sure) = self.check(&s[low..], i - low, g) { return Some((i, sure)); }
             from = i + 1;
         }
     }
     #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2")]
-    unsafe fn next_any64(&self, s: &[u8], low: usize, mut i: usize) -> Option<(usize, bool)> {
-        let ld = |p: *const u8| _mm512_loadu_si512(p as *const __m512i);
+    fn next_any64(&self, s: &[u8], low: usize, mut i: usize) -> Option<(usize, bool)> {
         while i < s.len() {
             // Loaded again after each check, so that they stay in registers while there is nothing to check.
-            let t = |k: usize| (ld(self.low[k].as_ptr()), ld(self.low[k].as_ptr().add(64)));
+            let t = |k: usize| (simd::load64(self.low[k].first_chunk().unwrap()), simd::load64(self.low[k].last_chunk().unwrap()));
             let (a, b, c) = (t(0), t(1), t(2));
             align();
             let (g, mut m) = loop {
-                let p = s.as_ptr().add(i);
+                let tail = &s[i..];
+                let small;
+                let p = if let Some(p) = tail.first_chunk::<72>() { p } else {
+                    small = padded(tail);
+                    &small
+                };
                 // The next two bytes of each position are shifted in: loads at p + 1 and p + 2 would both cross a cache line and take twice as long.
-                let (x, y) = (ld(p), ld(p.add(8)));
+                let (x, y) = (simd::load64(p.first_chunk().unwrap()), simd::load64(p.last_chunk().unwrap()));
                 let x = (_mm512_permutex2var_epi8(a.0, x, a.1), _mm512_permutex2var_epi8(b.0, _mm512_shrdi_epi64::<8>(x, y), b.1), _mm512_permutex2var_epi8(c.0, _mm512_shrdi_epi64::<16>(x, y), c.1));
                 let g = _mm512_and_si512(x.0, x.1);
                 let m = _mm512_test_epi8_mask(g, x.2);
                 if m != 0 { break (_mm512_and_si512(g, x.2), m); }
-                i += 64 - (p as usize & 63);
+                i += 64 - (tail.as_ptr().addr() & 63);
                 if i >= s.len() { return None; }
             };
-            let g: [u8; 64] = core::mem::transmute(g);
+            let g = simd::bytes64(g);
             while m != 0 {
                 let k = m.trailing_zeros() as usize;
                 if i + k >= s.len() { return None; }
@@ -215,24 +226,23 @@ impl Vectors {
         None
     }
     #[target_feature(enable = "avx2")]
-    unsafe fn next_any(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> {
-        let t = |x: &[u8; 16]| _mm256_broadcastsi128_si256(_mm_loadu_si128(x.as_ptr() as *const __m128i));
+    fn next_any(&self, s: &[u8], from: usize, to: usize) -> Option<(usize, u8)> {
+        let t = |x: &[u8; 16]| _mm256_broadcastsi128_si256(simd::load16(x));
         let (l0, l1, l2, h0, h1, h2) = (t(&self.lo[0]), t(&self.lo[1]), t(&self.lo[2]), t(&self.hi[0]), t(&self.hi[1]), t(&self.hi[2]));
         let f = _mm256_set1_epi8(15);
-        let look = |i: usize| {
-            let at = |k: usize, l, h| { let x = _mm256_loadu_si256(s.add(i + k) as *const __m256i); _mm256_and_si256(_mm256_shuffle_epi8(l, _mm256_and_si256(x, f)), _mm256_shuffle_epi8(h, _mm256_and_si256(_mm256_srli_epi16(x, 4), f))) };
+        let look = |p: &[u8; 34]| {
+            let at = |k: usize, l, h| { let x = simd::load32(p[k..].first_chunk().unwrap()); _mm256_and_si256(_mm256_shuffle_epi8(l, _mm256_and_si256(x, f)), _mm256_shuffle_epi8(h, _mm256_and_si256(_mm256_srli_epi16(x, 4), f))) };
             _mm256_and_si256(_mm256_and_si256(at(0, l0, h0), at(1, l1, h1)), at(2, l2, h2))
         };
         let mut i = from;
         while i < to {
-            let a = look(i);
+            let tail = &s[i..];
+            let a = if let Some(part) = tail.first_chunk() { look(part) } else { look(&padded(tail)) };
             if _mm256_testz_si256(a, a) != 0 { i += 32; continue; }
             let m = !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, _mm256_setzero_si256())) as u32);
             let k = m.trailing_zeros() as usize;
             if i + k >= to { return None; }
-            let mut b = [0u8; 32];
-            _mm256_storeu_si256(b.as_mut_ptr() as *mut __m256i, a);
-            return Some((i + k, b[k]));
+            return Some((i + k, simd::bytes32(a)[k]));
         }
         None
     }
@@ -400,22 +410,19 @@ impl Scan {
         let mut i = from;
         let mut q = 0u32;
         'all: while i < s.len() {
-            let (tr, cl) = (self.trans.as_ptr(), &self.class);
             let mut t;
-            unsafe {
-                let step = |q: u32, i: usize| *tr.add(q as usize + cl[*s.get_unchecked(i) as usize] as usize);
-                loop {
-                    if i + 4 <= s.len() {
-                        t = step(q, i); if t >= LOST { break; }
-                        let u = step(t, i + 1); if u >= LOST { q = t; t = u; i += 1; break; }
-                        let v = step(u, i + 2); if v >= LOST { q = u; t = v; i += 2; break; }
-                        t = step(v, i + 3); if t >= LOST { q = v; i += 3; break; }
-                        q = t; i += 4;
-                    } else {
-                        if i == s.len() { break 'all; }
-                        t = step(q, i); if t >= LOST { break; }
-                        q = t; i += 1;
-                    }
+            let step = |q: u32, c: u8| self.trans[q as usize + self.class[c as usize] as usize];
+            loop {
+                if let Some(&[a,b,c,d]) = s[i..].first_chunk() {
+                    t = step(q, a); if t >= LOST { break; }
+                    let u = step(t, b); if u >= LOST { q = t; t = u; i += 1; break; }
+                    let v = step(u, c); if v >= LOST { q = u; t = v; i += 2; break; }
+                    t = step(v, d); if t >= LOST { q = v; i += 3; break; }
+                    q = t; i += 4;
+                } else {
+                    if i == s.len() { break 'all; }
+                    t = step(q, s[i]); if t >= LOST { break; }
+                    q = t; i += 1;
                 }
             }
             if t == NEW { t = self.learn(q, self.class[s[i] as usize]); }
@@ -424,26 +431,26 @@ impl Scan {
         }
         None
     }
-    /// The first matching line of s[from..], as its start and its end. `from` starts a line, s ends with a line end, and PAD
-    /// more bytes are readable.
+    /// First matching line in s[from..]. The range starts and ends at line boundaries.
     pub fn find(&mut self, s: &[u8], mut from: usize) -> Option<(usize, usize)> {
-        let mut i = from;
-        while i < s.len() {
-            if self.all {} else if let Some(v) = &self.vec {
-                let (k, sure) = unsafe { v.next(s, from, i) }?;
-                i = k;
-                if !sure {
-                    let (a, b) = self.line(s, from, i);
-                    self.work = (self.work.0 + b - a + 32, self.work.1 + b - from);
-                    // The sequences are too common to save anything.
-                    if self.work.0 > 1 << 16 && self.work.0 > self.work.1 / 4 * 3 { self.vec = None; }
-                    if self.dfa(&s[..b + 1], a).is_none() { from = b + 1; i = from; continue; }
-                }
-            } else { i = self.dfa(s, i)?; }
+        while from < s.len() {
+            let (i, sure) = if self.all { (from, true) } else if let Some(v) = &self.vec {
+                // Scan::new only constructs Vectors on AVX2.
+                unsafe { v.next(s, from) }?
+            } else { (self.dfa(s, from)?, true) };
             let (a, b) = self.line(s, from, i);
+            if !sure {
+                self.work = (self.work.0 + b - a + 32, self.work.1 + b - from);
+                // The sequences are too common to save anything.
+                if self.work.0 > 1 << 16 && self.work.0 > self.work.1 / 4 * 3 { self.vec = None; }
+                if self.dfa(&s[..=b], a).is_none() {
+                    if let Some(v) = &mut self.vec { v.direct = false; }
+                    from = b + 1;
+                    continue;
+                }
+            }
             if !self.confirm && !self.re.skip_byte(s[a]) || self.span(&s[a..b], 0).is_some() { return Some((a, b)); }
             from = b + 1;
-            i = from;
         }
         None
     }

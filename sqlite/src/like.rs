@@ -44,8 +44,7 @@ fn contains(s: &[u8], part: &[u8], pair: &[Rare; 2]) -> bool {
     let mut i = 0;
     while i < end {
         if vector {
-            // Both probes stay inside s, including the final 32-byte load.
-            let Some(k) = (unsafe { rt::pair::<true>(pair, s.as_ptr(), i, end) }) else { return false };
+            let Some(k) = rt::pair::<true>(pair, s, i) else { return false };
             i = k;
         } else if s[i] | pair[0].fold != pair[0].byte { i += 1; continue; }
         if s[i..i+part.len()].eq_ignore_ascii_case(part) { return rt::memchr(&s[..i], 0).is_none(); }

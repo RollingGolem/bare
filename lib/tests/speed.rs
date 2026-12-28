@@ -3,7 +3,7 @@
 #![no_main]
 #[macro_use]
 extern crate alloc;
-use bare::{locale::Coll, regex::{Mode, Regex, Syn, Whole}, rt, scan::{Scan, PAD}, sys};
+use bare::{locale::Coll, regex::{Mode, Regex, Syn, Whole}, rt, scan::Scan, sys};
 bare::program!(main, false);
 unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     // perf_event_open: this program's cycles, without the kernel's.
@@ -13,7 +13,7 @@ unsafe fn main(_: i32, _: *const *const u8, _: *const *const u8) -> i32 {
     if fd < 0 { let _ = sys::write_all(2, b"speed: no access to the cycle counter\n"); return 1; }
     let now = || { let mut t = 0u64; rt::call(0, fd as usize, &mut t as *mut _ as usize, 8, 0, 0, 0); t };
     // Lines of 50, without what is searched for.
-    let text: alloc::vec::Vec<u8> = (0..(8 << 20) + PAD).map(|i| if i % 50 == 49 { b'\n' } else { b"the quick brown fox jumps over a lazy dog, "[i * 7 % 43] }).collect();
+    let text: alloc::vec::Vec<u8> = (0..(8 << 20)).map(|i| if i % 50 == 49 { b'\n' } else { b"the quick brown fox jumps over a lazy dog, "[i * 7 % 43] }).collect();
     let scan = |p: &[&[u8]]| Scan::new(Regex::any(p, Mode { utf8: false, coll: Coll::Code, icase: false }, Syn::Ere, Whole::No).ok().unwrap(), b'\n');
     let (mut one, mut fold, mut any) = (scan(&[b"XQZW"]), scan(&[b"[Xx][Qq]ZW"]), scan(&[b"SHADER", b"VULKAN", b"TERRAIN", b"BUFFER"]));
     let mut loops: [(&str, &mut dyn FnMut(&[u8]) -> usize); 8] = [

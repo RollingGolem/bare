@@ -10,10 +10,10 @@ UNITS = dict(issue=6, alu=8, vec=4, vec512=2, p5=2, shuf=2, p1=4, load=2, load51
 DELAY = dict(vec=1, vec512=1, p5=3, shuf=1, gf=3, fp=3, fma=4, alu=1, lea3=1, mul=3, p1=1, mullq=3, load=4, vload=7, store=0, branch=0)
 ZEN4 = dict(arch='x86', name='Zen 4', key='zen4', resources={k: dict(cap=v, measured=None, source='') for k, v in UNITS.items()}, latency=DELAY)
 # What speed.rs calls a loop, the function it is in, and the bytes it covers per round.
-LOOPS = [l.split() for l in '''memchr memchr32 64
+LOOPS = [l.split() for l in '''memchr memchr32 128
 count count32 64
-next_pair pairKb0_ 64
-next_pair_i pairKb1_ 64
+next_pair pair32Kb0_ 64
+next_pair_i pair32Kb1_ 64
 next_any next_any64 64'''.split('\n')]
 
 def loop(funcs, name):
