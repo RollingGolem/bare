@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use crate::*;
 use bare::num::digits;
 use bare::{cli::{Long, Options, Out}, locale as loc, regex::{Mode, Regex, Syn, Whole}};
@@ -179,6 +180,7 @@ fn line_break(t: &[u8]) -> Option<usize> {
     use core::arch::x86_64::*;
     let mut i = 0;
     while let Some(part) = t[i..].first_chunk::<16>() {
+        #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
         let mask = unsafe {
             let v = bare::simd::load16(part);
             _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(10)), _mm_cmpeq_epi8(v, _mm_set1_epi8(12))))

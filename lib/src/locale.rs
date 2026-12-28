@@ -1,8 +1,9 @@
 // Locale behaviour of glibc's C, C.UTF-8 and en_US.UTF-8: character classes, case mapping and collation.
 // Other language_TERRITORY locales behave like en_US.
+#![forbid(unsafe_code)]
 use crate::prelude::*;
 use crate::tables as t;
-use core::{ptr::null_mut, sync::atomic::{AtomicU8, AtomicPtr, Ordering::*}};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Coll { Code, Iso }
@@ -141,9 +142,10 @@ impl Weight {
     }
 }
 
-type Page = [Weight; 256];
-fn unpack(k: usize) -> Box<Page> {
-    let mut page = Box::new([Weight::default(); 256]);
+type Page = [AtomicU64; 256];
+#[cold]
+fn unpack(k: usize, slots: &Page) {
+    let mut page = [Weight::default(); 256];
     let mut i = t::WEIGHTS + t::STARTS[k] as usize;
     let (mut pos, mut w1, mut w4) = (0usize, 0i32, 0i32);
     while i < t::WEIGHTS + t::STARTS[k+1] as usize {
@@ -163,26 +165,26 @@ fn unpack(k: usize) -> Box<Page> {
             page[pos-1] = Weight { first, rank: w4 as u16, pattern: p };
         }
     }
-    page
+    // Each word is self-contained. Racing decoders publish identical values.
+    for (slot, w) in slots.iter().zip(page) {
+        slot.store(1 << 63 | w.first as u64 | (w.rank as u64) << 16 | (w.pattern as u64) << 32, Relaxed);
+    }
 }
-/// Each Unicode page is decoded at most once per racing thread. Keep the winner.
 fn entry(c: u32) -> Option<Weight> {
-    static PAGES: [AtomicPtr<Page>; t::STARTS.len()-1] = [const { AtomicPtr::new(null_mut()) }; t::STARTS.len()-1];
+    static PAGES: [Page; t::STARTS.len()-1] = [const { [const { AtomicU64::new(0) }; 256] }; t::STARTS.len()-1];
     if c >= 0x110000 { return None; }
     let c = c as usize;
     let top = BLOB[t::COLL_TOP + (c >> 12)] as usize;
     let k = (BLOB[t::COLL_PAGES + 16 * top + (c >> 8 & 15)] as usize).checked_sub(1)?;
-    let slot = &PAGES[k];
-    let mut ptr = slot.load(Acquire);
-    if ptr.is_null() {
-        ptr = Box::into_raw(unpack(k));
-        if let Err(other) = slot.compare_exchange(null_mut(), ptr, AcqRel, Acquire) {
-            unsafe { drop(Box::from_raw(ptr)); }
-            ptr = other;
-        }
+    let page = &PAGES[k];
+    let slot = &page[c & 255];
+    let mut w = slot.load(Relaxed);
+    if w == 0 {
+        unpack(k, page);
+        w = slot.load(Relaxed);
     }
-    let w = unsafe { (*ptr)[c & 255] };
-    (w.rank != 0).then_some(w)
+    let rank = (w >> 16) as u16;
+    (rank != 0).then_some(Weight { first: w as u16, rank, pattern: (w >> 32) as u16 })
 }
 /// Position in the order that regex ranges use; None if the locale doesn't place the character.
 pub fn rank(c: u32, o: Coll) -> Option<u32> {

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // GNU strings scans from every byte, even when the character width is two or four.
 use crate::*;
 use bare::cli::{Long, Options};
@@ -334,6 +335,7 @@ fn mask(b: &[u8; 64], space: bool, high: bool) -> u64 {
     use core::arch::x86_64::*;
     let mut bits = 0;
     for (i, part) in b.as_chunks::<16>().0.iter().enumerate() {
+        #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
         unsafe {
             let c = bare::simd::load16(part);
             let mut printable = _mm_cmpgt_epi8(c, _mm_set1_epi8(31));

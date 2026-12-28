@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use crate::*;
 use core::arch::x86_64::*;
 use bare::{cli::{Long, Options, Out}, locale};
@@ -45,10 +46,12 @@ impl Ends {
                 self.scanned = 64;
             } else {
                 let i = self.scanned.min(b.len() - 64);
+                let blocks = b[i..].first_chunk::<64>().unwrap().as_chunks::<16>().0;
+                #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
                 unsafe {
                     let x = _mm_set1_epi8(end as i8);
-                    let bits = |j| _mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_loadu_si128(b.as_ptr().add(j).cast()))) as u64;
-                    self.mask = bits(i) | bits(i + 16) << 16 | bits(i + 32) << 32 | bits(i + 48) << 48;
+                    let bits = |j: usize| _mm_movemask_epi8(_mm_cmpeq_epi8(x, bare::simd::load16(&blocks[j]))) as u64;
+                    self.mask = bits(0) | bits(1) << 16 | bits(2) << 32 | bits(3) << 48;
                 }
                 self.mask &= u64::MAX << (self.scanned - i);
                 self.scanned = i + 64;

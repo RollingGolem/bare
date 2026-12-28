@@ -40,6 +40,7 @@ pub(super) fn run(args: Args) -> i32 {
                 // most recent space in the printable run for -s.
                 if pos+16 <= buf.len() && pos-start+16 < WINDOW && col < width {
                     use core::arch::x86_64::*;
+                    #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
                     let (ctrl, blanks) = unsafe {
                         let v = bare::simd::load16(buf[pos..].first_chunk().unwrap());
                         let space = _mm_set1_epi8(32);

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::cli::{Long, Options, Out};
 
@@ -57,6 +58,10 @@ impl Format {
     /// Text must not wait here while more input is awaited.
     fn wait(&mut self, fd: i32) { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; if p.poll(0) == 0 { self.out.flush(); } }
     fn text(&mut self, mut t: &[u8]) {
+        // Unnumbered transformations can include newlines in the byte pass.
+        if (self.s.all || self.s.tabs && !self.s.ends) && !self.s.num && !self.s.filled && !self.s.squeeze {
+            return self.plain(t);
+        }
         while !t.is_empty() {
             let end = sys::find_byte(t, b'\n');
             let l = &t[..end.unwrap_or(t.len())];
@@ -86,34 +91,94 @@ impl Format {
         if self.s.ends && !self.s.all && l.last() == Some(&b'\r') { l = &l[..l.len() - 1]; if open { self.plain(l); self.cr = true; return; } self.plain(l); self.out.put(b"^M"); return; }
         self.plain(l);
     }
-    fn plain(&mut self, l: &[u8]) {
-        if !self.s.all && !self.s.tabs { return self.out.put(l); }
-        for l in l.chunks(4096) {
-            // No byte becomes more than four.
-            self.out.buf.reserve(l.len() * 4);
-            unsafe {
-                let base = self.out.buf.as_mut_ptr();
-                let mut p = base.add(self.out.buf.len());
-                let mut i = 0;
-                while i < l.len() {
-                    // Eight plain bytes at once.
-                    if i + 8 <= l.len() {
-                        const ONE: u64 = 0x0101010101010101;
-                        let x = (l.as_ptr().add(i) as *const u64).read_unaligned();
-                        if (x | x.wrapping_add(ONE) | !x.wrapping_add(ONE * 0x60)) & ONE << 7 == 0 { (p as *mut u64).write_unaligned(x); p = p.add(8); i += 8; continue; }
-                    }
-                    let c = l[i];
-                    i += 1;
-                    let mut add = |b: u8| { *p = b; p = p.add(1); };
-                    if (32..127).contains(&c) || c == b'\t' && !self.s.tabs || c != b'\t' && !self.s.all { add(c); continue; }
-                    let low = c & 127;
-                    if c >= 128 { add(b'M'); add(b'-'); }
-                    if low == 127 { add(b'^'); add(b'?'); } else if low < 32 { add(b'^'); add(low + 64); } else { add(low); }
+    fn plain(&mut self, mut line: &[u8]) {
+        if !self.s.all && !self.s.tabs { return self.out.put(line); }
+        if !self.s.all {
+            while let Some(i) = rt::memchr(line, b'\t') {
+                let buf = &mut self.out.buf;
+                buf.extend_from_slice(&line[..i]);
+                line = &line[i+1..];
+                buf.extend_from_slice(b"^I");
+                // Batch dense tabs to avoid searching once per byte.
+                if !line.get(..4).is_some_and(|b| b.contains(&b'\t')) { continue; }
+                let mut n = buf.len();
+                let (block, rest) = line.split_at(line.len().min(256));
+                buf.resize(n + block.len() * 2, 0);
+                for &c in block {
+                    let tab = c == b'\t';
+                    buf[n..n+2].copy_from_slice(&[if tab { b'^' } else { c }, b'I']);
+                    n += 1 + tab as usize;
                 }
-                let n = p.offset_from(base) as usize;
-                self.out.buf.set_len(n);
+                buf.truncate(n);
+                line = rest;
             }
+            return self.out.put(line);
+        }
+        for mut l in line.chunks(4096) {
+            let buf = &mut self.out.buf;
+            let mut n = buf.len();
+            // Mark bytes outside printable ASCII up to the first match.
+            let plain = |b: &[u8; 8]| {
+                const ONE: u64 = 0x0101010101010101;
+                let x = u64::from_le_bytes(*b);
+                x | x.wrapping_add(ONE) | x.wrapping_sub(ONE * 32)
+            };
+            if l.as_chunks::<8>().0.iter().all(|b| plain(b) & 0x8080808080808080 == 0)
+                && l.as_chunks::<8>().1.iter().all(|b| (32..127).contains(b)) {
+                self.out.put(l);
+                continue;
+            }
+            buf.resize(n + 4 * l.len(), 0);
+            let escape = |buf: &mut [u8], n: &mut usize, c| {
+                let (bytes, len) = match c {
+                    b'\t' if !self.s.tabs => ([c; 4], 1),
+                    b'\n' if self.s.ends => (*b"$\n\0\0", 2),
+                    b'\n' => ([c; 4], 1),
+                    _ => ESCAPE[c as usize],
+                };
+                buf[*n..*n+4].copy_from_slice(&bytes);
+                *n += len as usize;
+            };
+            while !l.is_empty() {
+                if let Some(bytes) = l.first_chunk::<8>() {
+                    let mask = plain(bytes) & 0x8080808080808080;
+                    if mask & 0x8080 == 0x8080 {
+                        for &c in bytes { escape(buf, &mut n, c); }
+                        l = &l[8..];
+                        continue;
+                    }
+                    buf[n..n+8].copy_from_slice(bytes);
+                    if mask == 0 {
+                        n += 8;
+                        l = &l[8..];
+                        continue;
+                    }
+                    let k = (mask.trailing_zeros() / 8) as usize;
+                    n += k;
+                    l = &l[k..];
+                }
+                escape(buf, &mut n, l[0]);
+                l = &l[1..];
+            }
+            buf.truncate(n);
             self.out.put(b"");
         }
     }
 }
+
+// A nonprinting byte expands to at most M-^?.
+static ESCAPE: [([u8; 4], u8); 256] = {
+    let mut table = [([0; 4], 0); 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as u8 & 127;
+        let (a, b, n) = match c {
+            127 => (b'^', b'?', 2),
+            0..32 => (b'^', c + 64, 2),
+            _ => (c, 0, 1),
+        };
+        table[i] = if i < 128 { ([a, b, 0, 0], n) } else { ([b'M', b'-', a, b], n + 2) };
+        i += 1;
+    }
+    table
+};

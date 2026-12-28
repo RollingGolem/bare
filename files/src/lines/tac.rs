@@ -281,7 +281,7 @@ fn reverse_text<const BYTE: bool>(t: &[u8], mut n: usize, word: &[u8], before: b
     if BYTE && rt::has(2) {
         for part in t[..n].as_rchunks::<64>().1.iter().rev() {
             n -= 64;
-            // has(2) checks AVX-512BW and OS state.
+            #[expect(unsafe_code, reason = "AVX-512BW dispatch after CPU and OS checks")]
             let mut hits = unsafe { matches64(part, word[0]) };
             while hits != 0 {
                 let bit = 63 - hits.leading_zeros();
@@ -292,7 +292,7 @@ fn reverse_text<const BYTE: bool>(t: &[u8], mut n: usize, word: &[u8], before: b
     }
     for part in t[..n].as_rchunks::<16>().1.iter().rev() {
         n -= 16;
-        // SSE2 is baseline on x86-64.
+        #[expect(unsafe_code, reason = "SSE2 is part of the x86-64 ABI")]
         let mut hits = unsafe {
             let eq = |p, c: u8| _mm_cmpeq_epi8(bare::simd::load16(p), _mm_set1_epi8(c as i8));
             let first = eq(part, word[0]);
