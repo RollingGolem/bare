@@ -1,6 +1,6 @@
 // JSON in and out.
 use crate::prelude::*;
-use crate::{over, run::*, text::{arg, only, float}, val::*};
+use crate::{over, text::{arg, only, float}, val::*, vm::*};
 
 struct In<'a> { s: &'a [u8], i: usize, deep: usize }
 impl In<'_> {
@@ -9,8 +9,8 @@ impl In<'_> {
     fn value(&mut self) -> V {
         self.space(); self.deep += 1; if self.deep > 500 { over("deep JSON") }
         let v = match self.peek() {
-            b'{' => { self.i += 1; let mut d = Dict::new(); self.space(); if self.peek() == b'}' { self.i += 1; } else { loop { self.space(); if self.peek() != b'"' { over("wrong JSON") } let k = self.text(); self.space(); if self.peek() != b':' { over("wrong JSON") } self.i += 1; let v = self.value(); d.put(k, v); self.space(); self.i += 1; match self.s.get(self.i - 1) { Some(b',') => {} Some(b'}') => break, _ => over("wrong JSON") } } } V::Dict(M::new(d)) }
-            b'[' => { self.i += 1; let mut v = vec![]; self.space(); if self.peek() == b']' { self.i += 1; } else { loop { v.push(self.value()); self.space(); self.i += 1; match self.s.get(self.i - 1) { Some(b',') => {} Some(b']') => break, _ => over("wrong JSON") } } } list(v) }
+            b'{' => { self.i += 1; let mut d = Dict::new(); self.space(); if self.peek() == b'}' { self.i += 1; } else { loop { self.space(); if self.peek() != b'"' { over("wrong JSON") } let k = self.text(); self.space(); if self.peek() != b':' { over("wrong JSON") } self.i += 1; let v = self.value(); d.put(k, v); self.space(); self.i += 1; match self.s.get(self.i - 1) { Some(b',') => {} Some(b'}') => break, _ => over("wrong JSON") } } } d.fit(); V::Dict(Rc::new(d)) }
+            b'[' => { self.i += 1; let mut v = List::new(); self.space(); if self.peek() == b']' { self.i += 1; } else { loop { v.push(self.value()); self.space(); self.i += 1; match self.s.get(self.i - 1) { Some(b',') => {} Some(b']') => break, _ => over("wrong JSON") } } } v.fit(); V::List(Rc::new(v)) }
             b'"' => self.text(),
             b't' if self.s[self.i..].starts_with(b"true") => { self.i += 4; V::Bool(true) } b'f' if self.s[self.i..].starts_with(b"false") => { self.i += 5; V::Bool(false) } b'n' if self.s[self.i..].starts_with(b"null") => { self.i += 4; V::None }
             _ => {
@@ -44,25 +44,25 @@ impl In<'_> {
     }
     fn hex(&mut self) -> u32 { let t = self.s.get(self.i..self.i + 4).filter(|t| t.iter().all(|c| c.is_ascii_hexdigit())).unwrap_or_else(|| over("wrong JSON")); self.i += 4; u32::from_str_radix(core::str::from_utf8(t).unwrap(), 16).unwrap() }
 }
-fn quoted(t: &Str, ascii: bool, o: &mut Vec<u8>) {
+fn quoted(t: Text, ascii: bool, o: &mut Vec<u8>) {
     o.push(b'"');
     for c in t.str().chars() { match c { '"' => o.extend(b"\\\""), '\\' => o.extend(b"\\\\"), '\n' => o.extend(b"\\n"), '\r' => o.extend(b"\\r"), '\t' => o.extend(b"\\t"), '\x08' => o.extend(b"\\b"), '\x0c' => o.extend(b"\\f"), ' '..='~' => o.push(c as u8), c if c < ' ' || ascii => for u in c.encode_utf16(&mut [0; 2]) { o.extend(format!("\\u{u:04x}").bytes()); }, c => o.extend(c.encode_utf8(&mut [0; 4]).as_bytes()) } }
     o.push(b'"');
 }
 struct Out { ascii: bool, indent: Option<Vec<u8>>, comma: Vec<u8>, colon: Vec<u8>, sort: bool }
 fn write(v: &V, w: &Out, deep: usize, o: &mut Vec<u8>) {
+    if let Some(t) = v.text() { return quoted(t, w.ascii, o); }
     if deep > 200 { over("deep JSON") }
     let line = |d: usize, o: &mut Vec<u8>| if let Some(i) = &w.indent { o.push(b'\n'); for _ in 0..d { o.extend(i); } };
     match v {
         V::None => o.extend(b"null"), V::Bool(b) => o.extend(if *b { &b"true"[..] } else { b"false" }), V::Int(i) => o.extend(format!("{i}").bytes()),
         V::Float(f) => o.extend(if f.is_nan() { "NaN".to_string() } else if f.is_infinite() { if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string() } else { float(*f) }.bytes()),
-        V::Str(t) => quoted(t, w.ascii, o),
-        V::List(_) | V::Tuple(_) => { let l = all(v); if l.is_empty() { return o.extend(b"[]"); } o.push(b'['); for (i, x) in l.iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); write(x, w, deep + 1, o); } line(deep, o); o.push(b']'); }
+        V::List(_) | V::Tuple(_) => { let l = crate::iter::all(v); if l.is_empty() { return o.extend(b"[]"); } o.push(b'['); for (i, x) in l.iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); write(x, w, deep + 1, o); } line(deep, o); o.push(b']'); }
         V::Dict(d) => {
             if d.n == 0 { return o.extend(b"{}"); }
             let mut e: Vec<(&V, &V)> = d.iter().collect(); if w.sort { e.sort_by(|a, b| cmp(a.0, b.0).unwrap()); }
             o.push(b'{');
-            for (i, (k, x)) in e.into_iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); match k { V::Str(k) => quoted(k, w.ascii, o), V::Int(_) | V::Float(_) | V::Bool(_) | V::None => { o.push(b'"'); write(k, w, deep, o); o.push(b'"'); } _ => over("such a key") } o.extend(&w.colon); write(x, w, deep + 1, o); }
+            for (i, (k, x)) in e.into_iter().enumerate() { if i > 0 { o.extend(&w.comma); } line(deep + 1, o); match k { V::Short(..) | V::Str(_) => quoted(k.text().unwrap(), w.ascii, o), V::Int(_) | V::Float(_) | V::Bool(_) | V::None => { o.push(b'"'); write(k, w, deep, o); o.push(b'"'); } _ => over("such a key") } o.extend(&w.colon); write(x, w, deep + 1, o); }
             line(deep, o); o.push(b'}');
         }
         _ => over("such a thing in JSON"),
@@ -72,18 +72,18 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
     match n {
         N::load | N::loads => {
             only(&a, 1, &kw, &[]); let t = match (n, a.first()) { (N::load, Some(f @ V::File(_))) => run_read(f), (N::loads, Some(v)) => v.clone(), _ => over("such an argument") };
-            let b = match &t { V::Str(t) => &t.b, V::Bytes(b) if core::str::from_utf8(b).is_ok() => &**b, _ => over("such an argument") };
+            let b = match &t { V::Bytes(b) if core::str::from_utf8(b.b()).is_ok() => b.b(), _ => t.bytes().unwrap_or_else(|| over("such an argument")) };
             let mut p = In { s: b, i: 0, deep: 0 }; let v = p.value(); p.space(); if p.i != b.len() { over("wrong JSON") } v
         }
         _ => {
             let k = if n == N::dump { 2 } else { 1 }; only(&a, k, &kw, &[N::indent, N::ensure_ascii, N::separators, N::sort_keys]); if a.len() < k { over("a missing argument") }
             let get = |n| arg(&a, &kw, 9, n);
-            let indent = match get(N::indent) { None | Some(V::None) => None, Some(V::Int(i)) => Some(vec![b' '; (*i).max(0) as usize]), Some(V::Str(t)) => Some(t.b.clone()), _ => over("such an argument") };
-            let (comma, colon) = match get(N::separators) { None | Some(V::None) => (if indent.is_some() { b",".to_vec() } else { b", ".to_vec() }, b": ".to_vec()), Some(V::Tuple(t)) => match &t[..] { [V::Str(a), V::Str(b)] => (a.b.clone(), b.b.clone()), _ => over("such an argument") }, _ => over("such an argument") };
+            let indent = match get(N::indent) { None | Some(V::None) => None, Some(V::Int(i)) => Some(vec![b' '; (*i).max(0) as usize]), Some(t) => Some(t.bytes().unwrap_or_else(|| over("such an argument")).to_vec()) };
+            let (comma, colon) = match get(N::separators) { None | Some(V::None) => (if indent.is_some() { b",".to_vec() } else { b", ".to_vec() }, b": ".to_vec()), Some(V::Tuple(t)) => match &t[..] { [a, b] if a.text().is_some() && b.text().is_some() => (a.bytes().unwrap().to_vec(), b.bytes().unwrap().to_vec()), _ => over("such an argument") }, _ => over("such an argument") };
             let w = Out { ascii: get(N::ensure_ascii).is_none_or(truth), indent, comma, colon, sort: get(N::sort_keys).is_some_and(truth) };
             let mut o = vec![]; write(&a[0], &w, 0, &mut o);
-            if n == N::dumps { return s(o); } method(&a[1], N::write, vec![s(o)], vec![]); V::None
+            if n == N::dumps { return s(o); } method(&a[1], N::write as u32, vec![s(o)], vec![], false); V::None
         }
     }
 }
-fn run_read(f: &V) -> V { method(f, N::read, vec![], vec![]) }
+fn run_read(f: &V) -> V { method(f, N::read as u32, vec![], vec![], false) }

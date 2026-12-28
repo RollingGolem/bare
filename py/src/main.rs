@@ -10,17 +10,23 @@ use bare::prelude;
 use bare::{cli, rt, sys};
 use prelude::*;
 mod builtin;
+mod code;
 mod files;
 mod json;
 mod parse;
 mod re;
-mod run;
+mod iter;
+mod jit;
 mod text;
 mod val;
+mod vm;
 use val::*;
 bare::program!(main, false);
 
-pub struct All { pub code: parse::Code, pub top: alloc::rc::Rc<Frame>, pub argv: Vec<V>, pub deep: usize, pub out: Vec<u8>, pub err: Vec<u8>, /** Files to be written, in order. */ pub files: Vec<(Vec<u8>, alloc::rc::Rc<M<Vec<u8>>>)>, pub stdin: Option<Vec<u8>>, pub read: usize, pub cache: Vec<(Vec<u8>, alloc::rc::Rc<re::Re>)> }
+pub struct All {
+    pub syms: Vec<&'static [u8]>, /** The module's registers, and where the next function's may begin. */ pub base: *mut V, pub top: *mut V, pub deep: usize, /** Where a generator stopped. */ pub pause: usize,
+    pub argv: Vec<V>, pub out: Vec<u8>, pub err: Vec<u8>, /** Files to be written, in order. */ pub files: Vec<(Vec<u8>, Rc<Vec<u8>>)>, pub stdin: Option<Vec<u8>>, pub cache: Vec<(Vec<u8>, Rc<re::Re>)>,
+}
 static mut ALL: Option<All> = None;
 static mut ARGS: Vec<&'static [u8]> = vec![];
 static mut ENVP: *const *const u8 = core::ptr::null();
@@ -69,14 +75,13 @@ unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32
     let code = match code { Some(c) => c, None => { if sys::isatty(0) == 1 { over("a terminal") } let c = came(); CAME = Some(c.to_vec()); let c: &'static [u8] = c.to_vec().leak(); c } };
     if core::str::from_utf8(code).is_err() || code.contains(&0) || code.starts_with(b"#") && code[..code.len().min(200)].windows(6).any(|w| w == b"coding") { over("another encoding") }
     let mut args = vec![files::utf8(name.to_vec())]; args.extend(ARGS[i.min(ARGS.len())..].iter().map(|a| files::utf8(a.to_vec())));
-    ALL = Some(All { code: parse::Code { body: vec![], at: vec![], slots: vec![], syms: vec![], mods: vec![] }, top: Frame::new(0, None), argv: args, deep: 0, out: vec![], err: vec![], files: vec![], stdin: None, read: 0, cache: vec![] });
-    let c = parse::parse(code);
+    // Pages of it exist once they're used.
+    let regs = rt::call(9, 0, 1 << 28, 3, 0x4022, usize::MAX, 0) as *mut V; // mmap, NORESERVE
+    ALL = Some(All { syms: vec![], base: regs, top: regs, deep: 0, pause: usize::MAX, argv: args, out: vec![], err: vec![], files: vec![], stdin: None, cache: vec![] });
+    let t = parse::parse(code);
     // A file of the same name goes before a module.
-    for m in &c.mods { for e in [&b".py\0"[..], b"\0"] { if *m != b"sys" && *m != b"time" && sys::access([&dir[..], m, e].concat().as_ptr(), 0) == 0 { over("a module of its own") } } }
-    let top = Frame::new(c.slots[0], None);
-    g().top = top.clone(); g().code = c;
-    // The tree stays where it is.
-    let body: &'static [parse::S] = core::mem::take(&mut g().code.body).leak();
-    run::run(body, &top);
+    for m in &t.mods { for e in [&b".py\0"[..], b"\0"] { if *m != b"sys" && *m != b"time" && sys::access([&dir[..], m, e].concat().as_ptr(), 0) == 0 { over("a module of its own") } } }
+    let c = code::compile(&t); g().syms = t.syms;
+    vm::exec(c, regs, 0);
     leave(0)
 }

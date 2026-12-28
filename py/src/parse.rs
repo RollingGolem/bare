@@ -1,58 +1,58 @@
 // From text to a tree. What ours doesn't know ends here, before anything has run.
 use crate::prelude::*;
 use crate::{over, val::*};
-use alloc::rc::Rc;
+use alloc::rc::Rc as Arc;
 
 pub enum E {
     Const(V), /** Which use of a name: see Parser::uses. */ Name(u32), Tuple(Vec<E>), List(Vec<E>), Set(Vec<E>), Dict(Vec<(Option<E>, E)>), Bin(Op, Box<E>, Box<E>), Neg(Box<E>), Not(Box<E>), And(Box<E>, Box<E>), Or(Box<E>, Box<E>),
-    Cmp(Box<E>, Vec<(Op, E)>), If(Box<E>, Box<E>, Box<E>), Attr(Box<E>, N), Sub(Box<E>, Box<E>), Slice(Box<[Option<E>; 3]>), Call(Box<E>, Vec<E>, Vec<(Option<u32>, E)>), Lambda(Rc<Def>),
-    /** What it makes, its parts (a dict has two), and its loops. */ Comp(u8, Vec<E>, Vec<(E, E, Vec<E>)>), Text(Vec<Piece>), Star(Box<E>), Put(Box<E>, Box<E>),
+    Cmp(Box<E>, Vec<(Op, E)>), If(Box<E>, Box<E>, Box<E>), Attr(Box<E>, u32), Sub(Box<E>, Box<E>), Slice(Box<[Option<E>; 3]>), Call(Box<E>, Vec<E>, Vec<(Option<u32>, E)>), Lambda(Arc<Def>),
+    /** What it makes, its parts (a dict has two), and its loops. */ Comp(u8, Vec<E>, Vec<(E, E, Vec<E>)>), Text(Vec<Piece>), Star(Box<E>), Put(Box<E>, Box<E>), Yield(Option<Box<E>>, /** from */ bool), /** Has to be a file. */ File(Box<E>),
 }
 pub enum Piece { Lit(Vec<u8>), /** r, s or 0, and a format of its own. */ Val(E, u8, Vec<Piece>) }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op { Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot }
-pub enum S { Expr(E), Assign(Vec<E>, E), Aug(E, Op, E), If(E, Vec<S>, Vec<S>), For(E, E, Vec<S>, Vec<S>), While(E, Vec<S>, Vec<S>), Def(E, Rc<Def>), Return(Option<E>), Break, Continue, Import(E, V), Assert(E), Del(E), Block(Vec<S>), /** An exception. */ Fail, Exit(Option<E>) }
-pub struct Def { /** Slots 0.. are the parameters: name, and whether it has a default. */ pub params: Vec<(u32, bool)>, pub defaults: Vec<E>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub scope: usize, pub body: Vec<S> }
-pub const GLOBAL: u32 = u32::MAX;
-pub const BUILTIN: u32 = u32::MAX - 1;
+pub enum S { Expr(E), Assign(Vec<E>, E), Aug(E, Op, E), If(E, Vec<S>, Vec<S>), For(E, E, Vec<S>, Vec<S>), While(E, Vec<S>, Vec<S>), Def(E, Arc<Def>), /** Its body is a function whose variables end up in the class. */ Class(E, Option<E>, Arc<Def>), Return(Option<E>), Break, Continue, Import(E, V), Assert(E), Del(E), Block(Vec<S>), /** An exception. */ Fail }
+pub struct Def { /** Slots 0.. are the parameters: name, and whether it has a default. */ pub params: Vec<(u32, bool)>, pub defaults: Vec<E>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub scope: usize, pub body: Vec<S>, pub gen: bool }
+pub const BUILTIN: u32 = u32::MAX;
 
 #[derive(Clone, PartialEq)]
 enum T { Name(u32), Num(Vec<u8>), Quote { raw: bool, bytes: bool, f: bool, q: u8, long: bool }, Op(&'static str), New, In, Out, End }
-struct Scope { up: usize, /** The function whose slots it uses. */ owner: usize, vars: Vec<(u32, u32)>, globals: Vec<u32>, n: u32 }
+pub struct Scope { pub up: usize, /** The function whose slots it uses. */ pub owner: usize, pub vars: Vec<(u32, u32)>, globals: Vec<u32>, outer: Vec<u32>, pub n: u32, pub class: bool, gen: bool }
 pub struct Parser { s: &'static [u8], i: usize, t: T, at: usize, depth: usize, indents: Vec<usize>, out: usize, fresh: bool, syms: Vec<&'static [u8]>, scopes: Vec<Scope>, cur: usize, uses: Vec<(usize, u32)>, pub mods: Vec<&'static [u8]> }
-/// Names' places by use, and how many slots each scope has.
-pub struct Code { pub body: Vec<S>, pub at: Vec<(u32, u32)>, pub slots: Vec<usize>, pub syms: Vec<&'static [u8]>, pub mods: Vec<&'static [u8]> }
+/// For each use of a name the function that it was in, the one whose variable it is, and which.
+pub struct Tree { pub body: Vec<S>, pub at: Vec<(u32, u32, u32)>, pub scopes: Vec<Scope>, pub syms: Vec<&'static [u8]>, pub mods: Vec<&'static [u8]> }
 static WORDS: &[&str] = &["if", "else", "elif", "for", "while", "def", "return", "in", "not", "and", "or", "is", "import", "from", "as", "pass", "break", "continue", "lambda", "global", "assert", "del", "try", "except", "finally", "with", "raise", "class", "yield", "async", "await", "nonlocal", "None", "True", "False"];
 static OPS: &[&str] = &["**=", "//=", ">>=", "<<=", "**", "//", ">>", "<<", "<=", ">=", "==", "!=", "->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ":=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".", ";", "=", "!"];
 
-pub fn parse(s: &'static [u8]) -> Code {
-    let syms = KNOWN.iter().map(|k| match *k { "match_" => "match", "type_" => "type", "glob_" | "string_" | "True_" => "", k => k }.as_bytes()).collect();
-    let mut p = Parser { s, i: if s.starts_with(b"\xEF\xBB\xBF") { over("a byte order mark") } else { 0 }, t: T::New, at: 0, depth: 0, indents: vec![0], out: 0, fresh: true, syms, scopes: vec![Scope { up: 0, owner: 0, vars: vec![], globals: vec![], n: 0 }], cur: 0, uses: vec![], mods: vec![] };
+pub fn parse(s: &'static [u8]) -> Tree {
+    let syms = KNOWN.iter().map(|k| match *k { "match_" => "match", "type_" => "type", k => k }.as_bytes()).collect();
+    let mut p = Parser { s, i: if s.starts_with(b"\xEF\xBB\xBF") { over("a byte order mark") } else { 0 }, t: T::New, at: 0, depth: 0, indents: vec![0], out: 0, fresh: true, syms, scopes: vec![Scope { up: 0, owner: 0, vars: vec![], globals: vec![], outer: vec![], n: 0, class: false, gen: false }], cur: 0, uses: vec![], mods: vec![] };
     p.next();
     let mut body = vec![];
     while p.t != T::End { p.stmt(&mut body); }
-    let at = p.uses.iter().map(|u| p.place(u.0, u.1)).collect();
-    Code { body, at, slots: p.scopes.iter().map(|s| s.n as usize).collect(), syms: p.syms, mods: p.mods }
+    let at = p.uses.iter().map(|u| { let (o, v) = p.place(u.0, u.1); (p.scopes[u.0].owner as u32, o, v) }).collect();
+    Tree { body, at, scopes: p.scopes, syms: p.syms, mods: p.mods }
 }
 impl Parser {
     fn place(&self, mut s: usize, sym: u32) -> (u32, u32) {
-        let mut depth = 0;
+        let from = self.scopes[s].owner;
         loop {
             let c = &self.scopes[s];
             if c.globals.contains(&sym) { s = 0; continue; }
-            if let Some(v) = c.vars.iter().find(|v| v.0 == sym) { return (if c.owner == 0 { GLOBAL } else { depth }, v.1); }
+            // Functions in a class don't see its variables.
+            if !(c.outer.contains(&sym) || self.scopes[c.owner].class && c.owner != from) { if let Some(v) = c.vars.iter().find(|v| v.0 == sym) { return (c.owner as u32, v.1); } }
             if s == 0 { return if (sym as usize) < KNOWN.len() { (BUILTIN, sym) } else { over("an unknown name") }; }
-            if c.owner == s { depth += 1; }
             s = c.up;
         }
     }
     fn bind(&mut self, s: usize, sym: u32) -> u32 {
+        if self.scopes[s].outer.contains(&sym) { return 0; }
         let s = if self.scopes[s].globals.contains(&sym) { 0 } else { s };
         if let Some(v) = self.scopes[s].vars.iter().find(|v| v.0 == sym) { return v.1; }
         let o = self.scopes[s].owner; let n = self.scopes[o].n; self.scopes[o].n += 1;
         self.scopes[s].vars.push((sym, n)); n
     }
-    fn scope(&mut self, fun: bool) -> usize { let n = self.scopes.len(); let owner = if fun { n } else { self.scopes[self.cur].owner }; self.scopes.push(Scope { up: self.cur, owner, vars: vec![], globals: vec![], n: 0 }); n }
+    fn scope(&mut self, fun: bool) -> usize { let n = self.scopes.len(); let owner = if fun { n } else { self.scopes[self.cur].owner }; self.scopes.push(Scope { up: self.cur, owner, vars: vec![], globals: vec![], outer: vec![], n: 0, class: false, gen: false }); n }
     fn name(&mut self, sym: u32) -> E { self.uses.push((self.cur, sym)); E::Name(self.uses.len() as u32 - 1) }
     fn sym(&mut self, b: &'static [u8]) -> u32 { match self.syms.iter().position(|s| *s == b) { Some(i) => i as u32, None => { self.syms.push(b); self.syms.len() as u32 - 1 } } }
     fn peek(&self, k: usize) -> u8 { self.s.get(self.i + k).copied().unwrap_or(0) }
@@ -118,6 +118,8 @@ impl Parser {
     fn word(&mut self) -> u32 { match self.t { T::Name(s) => { self.next(); s } _ => self.odd() } }
 
     // ---- statements ----
+    /// Reads what never runs, whatever names it has.
+    fn skip<R>(&mut self, f: impl FnOnce(&mut Parser) -> R) -> R { let n = self.uses.len(); let r = f(self); for u in &mut self.uses[n..] { *u = (0, N::print as u32); } r }
     fn block(&mut self) -> Vec<S> {
         self.want(":");
         let mut v = vec![];
@@ -132,16 +134,22 @@ impl Parser {
             "if" => { self.next(); let s = self.branch(); v.push(s); }
             "while" => { self.next(); let c = self.named(); let b = self.block(); let e = self.rest("else"); v.push(S::While(c, b, e)); }
             "for" => { self.next(); let t = self.targets(); self.want("in"); let i = self.many(); let b = self.block(); let e = self.rest("else"); v.push(S::For(t, i, b, e)); }
-            "def" => { self.next(); let n = self.word(); self.bind(self.cur, n); let t = self.name(n); self.want("("); let d = self.def(")", |p| { if p.eat("->") { p.expr(); } p.block() }); v.push(S::Def(t, d)); }
+            "def" => { self.next(); let n = self.word(); self.bind(self.cur, n); let t = self.name(n); self.want("("); let d = self.def(")", |p| { if p.eat("->") { p.skip(|p| p.expr()); } p.block() }); v.push(S::Def(t, d)); }
             "try" => {
                 // What goes wrong is handed over, so nothing here ever catches anything.
                 self.next(); let mut b = self.block();
-                let n = self.uses.len(); while self.eat("except") { if !self.is(":") { self.many(); if self.eat("as") { let n = self.word(); self.bind(self.cur, n); } } self.block(); }
-                for u in &mut self.uses[n..] { *u = (0, N::print as u32); }
+                self.skip(|p| while p.eat("except") { p.eat("*"); if !p.is(":") { p.many(); if p.eat("as") { let n = p.word(); p.bind(p.cur, n); } } p.block(); });
                 b.extend(self.rest("else")); b.extend(self.rest("finally")); v.push(S::Block(b));
             }
-            "with" => { self.next(); let mut b = vec![]; loop { let e = self.expr(); if self.eat("as") { let t = self.or_expr(); self.target(&t); b.push(S::Assign(vec![t], E::Call(Box::new(E::Const(V::Fn(Mo::Of, N::open))), vec![e], vec![]))); } else { b.push(S::Expr(e)); } if !self.eat(",") { break; } } b.extend(self.block()); v.push(S::Block(b)); }
-            "class" | "async" | "yield" | "await" | "nonlocal" => over(o),
+            "with" => { self.next(); let mut b = vec![]; loop { let e = self.expr(); if self.eat("as") { let t = self.or_expr(); self.target(&t); b.push(S::Assign(vec![t], E::File(Box::new(e)))); } else { b.push(S::Expr(E::File(Box::new(e)))); } if !self.eat(",") { break; } } b.extend(self.block()); v.push(S::Block(b)); }
+            "class" => {
+                self.next(); let n = self.word(); self.bind(self.cur, n); let t = self.name(n);
+                let base = if self.eat("(") { if self.eat(")") { None } else { let e = self.expr(); self.want(")"); if matches!(e, E::Name(u) if self.uses[u as usize].1 == N::object as u32) { None } else { Some(e) } } } else { None };
+                let outer = self.cur; let scope = self.scope(true); self.scopes[scope].class = true;
+                self.cur = scope; let body = self.block(); self.cur = outer;
+                v.push(S::Class(t, base, Arc::new(Def { params: vec![], defaults: vec![], only: n as usize, star: None, kw: None, scope, body, gen: false })));
+            }
+            "async" | "await" => over(o),
             _ => self.line(v),
         }
     }
@@ -152,14 +160,15 @@ impl Parser {
             if let Some(s) = one { self.next(); v.push(s); return; }
             match o {
                 "return" => { self.next(); let e = if self.t == T::New || self.is(";") { None } else { Some(self.many()) }; if self.scopes[self.cur].owner == 0 { over("return outside") } v.push(S::Return(e)); return; }
-                "assert" => { self.next(); let e = self.expr(); if matches!(e, E::Tuple(_)) { over("a warning") } if self.eat(",") { self.expr(); } v.push(S::Assert(e)); return; }
+                "assert" => { self.next(); let e = self.expr(); if matches!(e, E::Tuple(_)) { over("a warning") } if self.eat(",") { self.skip(|p| p.expr()); } v.push(S::Assert(e)); return; }
                 "del" => { self.next(); let e = self.many(); v.push(S::Del(e)); return; }
-                "raise" => { self.next(); if self.t != T::New { self.expr(); if self.eat("from") { self.expr(); } } v.push(S::Fail); return; }
+                "nonlocal" => { self.next(); loop { let n = self.word(); let c = &mut self.scopes[self.cur]; if c.vars.iter().any(|v| v.0 == n) { over("nonlocal after use") } c.outer.push(n); if !self.eat(",") { break; } } return; }
+                "raise" => { self.next(); if self.t != T::New { self.skip(|p| { p.expr(); if p.eat("from") { p.expr(); } }); } v.push(S::Fail); return; }
                 "global" => { self.next(); loop { let n = self.word(); if self.cur != 0 { let c = &mut self.scopes[self.cur]; if c.vars.iter().any(|v| v.0 == n) { over("global after use") } c.globals.push(n); self.bind(0, n); } if !self.eat(",") { break; } } return; }
                 "import" => { self.next(); loop { let (whole, first) = self.dotted(); let (n, m) = if self.eat("as") { (self.word(), whole) } else { (first.0, first.1) }; self.bind(self.cur, n); let t = self.name(n); v.push(S::Import(t, V::Mod(m))); if !self.eat(",") { break; } } return; }
                 "from" => {
                     self.next(); let (m, _) = self.dotted(); self.want("import"); let p = self.eat("(");
-                    loop { let n = self.word(); let k = known(n).unwrap_or_else(|| over("an import")); let to = if self.eat("as") { self.word() } else { n }; self.bind(self.cur, to); let t = self.name(to); v.push(S::Import(t, crate::run::member(m, k))); if !self.eat(",") || self.is(")") { break; } }
+                    loop { let n = self.word(); let k = known(n).unwrap_or_else(|| over("an import")); let to = if self.eat("as") { self.word() } else { n }; self.bind(self.cur, to); let t = self.name(to); v.push(S::Import(t, crate::vm::member(m, k as u32))); if !self.eat(",") || self.is(")") { break; } }
                     if p { self.want(")"); } return;
                 }
                 _ => {}
@@ -167,7 +176,7 @@ impl Parser {
         }
         let e = self.many();
         if let T::Op(o) = self.t {
-            if o == ":" { over("types of variables") }
+            if o == ":" { self.next(); self.target(&e); self.skip(|p| p.expr()); if self.eat("=") { let x = self.many(); v.push(S::Assign(vec![e], x)); } return; }
             if o == "=" {
                 let mut v2 = vec![e]; while self.eat("=") { let e = self.many(); v2.push(e); }
                 let e = v2.pop().unwrap(); for t in &v2 { self.target(t); } v.push(S::Assign(v2, e)); return;
@@ -187,25 +196,25 @@ impl Parser {
         (w, (n, m))
     }
     /// Makes the names in it belong to the scope.
-    fn target(&mut self, e: &E) { match e { E::Name(n) => { let (s, sym) = self.uses[*n as usize]; self.bind(s, sym); } E::Tuple(v) | E::List(v) => for e in v { self.target(e); }, E::Star(e) => self.target(e), E::Sub(..) => {} _ => over("assigning to such a thing") } }
+    fn target(&mut self, e: &E) { match e { E::Name(n) => { let (s, sym) = self.uses[*n as usize]; self.bind(s, sym); } E::Tuple(v) | E::List(v) => for e in v { self.target(e); }, E::Star(e) => self.target(e), E::Sub(..) | E::Attr(..) => {} _ => over("assigning to such a thing") } }
     fn targets(&mut self) -> E { let mut v = vec![]; let mut comma = false; loop { let e = if self.eat("*") { E::Star(Box::new(self.or_expr())) } else { self.or_expr() }; self.target(&e); v.push(e); if !self.eat(",") { break; } comma = true; if self.is("in") { break; } } if comma { E::Tuple(v) } else { v.pop().unwrap() } }
-    fn def(&mut self, close: &str, body: impl FnOnce(&mut Parser) -> Vec<S>) -> Rc<Def> {
+    fn def(&mut self, close: &str, body: impl FnOnce(&mut Parser) -> Vec<S>) -> Arc<Def> {
         let outer = self.cur; let scope = self.scope(true);
-        let mut d = Def { params: vec![], defaults: vec![], only: usize::MAX, star: None, kw: None, scope, body: vec![] };
+        let mut d = Def { params: vec![], defaults: vec![], only: usize::MAX, star: None, kw: None, scope, body: vec![], gen: false };
         let (mut star, mut kw) = (None, None);
         while !self.is(close) {
             if self.eat("**") { kw = Some(self.word()); } else if self.eat("*") { d.only = d.params.len(); if !self.is(",") { star = Some(self.word()); } } else if self.is("/") { over("positional parameters") } else {
-                let n = self.word(); if close == ")" && self.eat(":") { self.expr(); }
+                let n = self.word(); if close == ")" && self.eat(":") { self.skip(|p| p.expr()); }
                 let has = self.eat("="); if has { let e = self.expr(); d.defaults.push(e); }
                 self.bind(scope, n); d.params.push((n, has));
             }
-            if star.is_some() && close == ")" && self.eat(":") { self.expr(); }
+            if star.is_some() && close == ")" && self.eat(":") { self.skip(|p| p.expr()); }
             if !self.eat(",") { break; }
         }
-        self.want(close_of(close));
+        self.want(close);
         d.star = star.map(|n| self.bind(scope, n)); d.kw = kw.map(|n| self.bind(scope, n));
-        self.cur = scope; d.body = body(self); self.cur = outer;
-        Rc::new(d)
+        self.cur = scope; d.body = body(self); self.cur = outer; d.gen = self.scopes[scope].gen;
+        Arc::new(d)
     }
 
     // ---- expressions ----
@@ -219,6 +228,11 @@ impl Parser {
         e
     }
     pub fn expr(&mut self) -> E {
+        if self.eat("yield") {
+            let o = self.scopes[self.cur].owner; if o == 0 || o != self.cur { over("yield outside") } self.scopes[o].gen = true;
+            if self.eat("from") { let e = self.expr(); return E::Yield(Some(Box::new(e)), true); }
+            return E::Yield(if self.ends() { None } else { Some(Box::new(self.many())) }, false);
+        }
         if self.eat("lambda") { return E::Lambda(self.def(":", |p| vec![S::Return(Some(p.expr()))])); }
         let e = self.or();
         if self.eat("if") { let c = self.or(); self.want("else"); let b = self.expr(); return E::If(Box::new(c), Box::new(e), Box::new(b)); }
@@ -249,7 +263,7 @@ impl Parser {
     fn unary(&mut self) -> E {
         if self.eat("-") { return match self.unary() { E::Const(V::Int(i)) => E::Const(V::Int(-i)), E::Const(V::Float(f)) => E::Const(V::Float(-f)), e => E::Neg(Box::new(e)) }; }
         if self.eat("+") { return E::Neg(Box::new(E::Neg(Box::new(self.unary())))); }
-        if self.is("~") { over("~") }
+        if self.eat("~") { let e = self.unary(); return E::Bin(Op::Xor, Box::new(e), Box::new(E::Const(V::Int(-1)))); }
         let e = self.postfix();
         if self.eat("**") { let r = self.unary(); return E::Bin(Op::Pow, Box::new(e), Box::new(r)); }
         e
@@ -257,7 +271,7 @@ impl Parser {
     fn postfix(&mut self) -> E {
         let mut e = self.atom();
         loop {
-            if self.eat(".") { let n = self.word(); e = E::Attr(Box::new(e), known(n).unwrap_or_else(|| over("an attribute"))); }
+            if self.eat(".") { let n = self.word(); e = E::Attr(Box::new(e), n); }
             else if self.eat("[") {
                 let mut v = vec![]; let mut comma = false;
                 loop { v.push(self.subscript()); if !self.eat(",") { break; } comma = true; if self.is("]") { break; } }
@@ -353,7 +367,7 @@ impl Parser {
             }
             self.next();
         }
-        if plain { return E::Const(if kind == Some(true) { V::Bytes(Rc::new(b)) } else { s(b) }); }
+        if plain { return E::Const(if kind == Some(true) { raw(&b) } else { s(b) }); }
         if !b.is_empty() { v.push(Piece::Lit(b)); }
         E::Text(v)
     }
@@ -399,4 +413,3 @@ impl Parser {
     }
     fn hex(&mut self, n: usize) -> u32 { let t = self.s.get(self.i..self.i + n).and_then(|t| core::str::from_utf8(t).ok()).and_then(|t| u32::from_str_radix(t, 16).ok()).unwrap_or_else(|| over("such a string")); self.i += n; t }
 }
-fn close_of(c: &str) -> &str { c }
