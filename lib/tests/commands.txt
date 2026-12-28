@@ -22,9 +22,9 @@ cksum -a sm3 text
 cmp text other
 comm -12 keys keys
 cp text work/copy
+csplit -s -f work/p text 8192 16384
 curl -q -sS file://WORKDIR/text
 curl -q -fsS -r 17-47 -o /dev/null -w %{size_download} file://WORKDIR/text
-csplit -s -f work/p text 8192 16384
 cut -d: -f2 text
 cut -c1-12 text
 date -u -d @1700000000 +%FT%TZ
@@ -41,6 +41,8 @@ env -i A=1 B=2 /bin/sh -c :
 expand tabs
 expr 123 + 456
 false
+file text text.gz text.zip
+file -bi records
 flock -n work/lock /bin/sh -c :
 fmt -w72 text
 fold -w40 text
@@ -65,6 +67,8 @@ ln -s small work/link
 logname
 look 012 keys
 ls -la text
+lscpu -p
+lscpu -J -C
 md5sum big
 mkdir work/dir
 mkfifo work/f
