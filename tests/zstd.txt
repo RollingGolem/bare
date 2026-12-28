@@ -3,3 +3,9 @@
 printf '\x28\xb5\x2f\xfd\x20\x04\x23\x00\x00x' | zstd -dc -
 printf '\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00' | zstd --test
 !{ printf '\x28\xb5\x2f\xfd\x00\x50'; printf '\x02\x00\x10x%.0s' {1..19}; printf '\x03\x00\x10x'; } > unknown; zstd -dc unknown | wc -c
+!zstd -q -k t && zstd -dc t.zst && test -f t
+!zstd -z bin && zstd -t bin.zst
+!tar -cf a.tar num long t && zstd -q -T1 a.tar && test "$(stat -c%s a.tar.zst)" -lt 100000 && zstd -dc a.tar.zst | cmp - a.tar && rm a.tar.zst
+!zstd -qc --no-check num > a && zstd -dc a | cmp - num && rm a
+printf 'small stream\n' | zstd -qc
+zstd -c empty
