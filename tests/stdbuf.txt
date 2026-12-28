@@ -1,0 +1,3 @@
+stdbuf -oL -i2KiB -e0 /usr/bin/printenv _STDBUF_I _STDBUF_O _STDBUF_E LD_PRELOAD
+stdbuf -iL true
+stdbuf -o16E true

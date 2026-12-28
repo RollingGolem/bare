@@ -1,0 +1,3 @@
+nohup /usr/bin/env --list-signal-handling /usr/bin/true
+nohup nonexistent_bare_command
+POSIXLY_CORRECT=1 nohup

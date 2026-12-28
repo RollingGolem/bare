@@ -1,0 +1,3 @@
+tty
+tty --quiet
+tty -s extra

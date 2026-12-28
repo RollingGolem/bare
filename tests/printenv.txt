@@ -1,0 +1,3 @@
+A= B='two words' printenv -0 B A nonexistent_bare_name B
+A=one printenv A -0 A
+printenv --bad
