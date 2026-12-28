@@ -8,7 +8,7 @@ pub enum List { No, With, Without }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Bin { Report, Text, Skip }
 pub struct Opts {
-    pub invert: bool, pub count: bool, pub list: List, pub quiet: bool, pub only: bool, pub names: Option<bool>, pub nums: bool, pub bytes: bool, pub null: bool, pub tab: bool,
+    pub invert: bool, pub count: bool, pub list: List, pub quiet: bool, pub only: bool, pub match_eol: bool, pub names: Option<bool>, pub nums: bool, pub bytes: bool, pub null: bool, pub tab: bool,
     pub before: Option<usize>, pub after: Option<usize>, pub max: usize, pub sep: Option<Vec<u8>>, pub color: Option<Colors>, pub bin: Bin, pub eol: u8, pub flush: bool, pub silent: bool,
     pub label: &'static [u8], pub utf8: bool, /** What only ripgrep has; then its output rather than grep's. */ pub rg: Option<Rg>, /** One match per file is enough. */ pub stop: bool, /** Device and inode of a file that output goes to. */ pub stdout: Option<(u64, u64)>,
 }
@@ -67,7 +67,10 @@ impl Searcher {
         self.quiet = o.stop || o.count || o.quiet;
         let mut stop = if o.stop { Some(0) } else { None };
         let start = if stdin && o.max < NONE { unsafe { sys::lseek(fd, 0, 1) } } else { -1 };
-        if o.tab && (o.nums || o.bytes) { if let Some(s) = sys::do_fstat(fd) { self.wide = s.size.max(1).ilog10() as usize + 1; } }
+        if o.tab && (o.nums || o.bytes) {
+            let size = sys::do_fstat(fd).filter(|_| regular).map_or(i64::MAX, |s| s.size);
+            self.wide = size.saturating_add(o.nums as i64).max(1).ilog10() as usize + 1;
+        }
         let (mut from, mut end, mut first, mut binary) = (0, 0, part.is_none(), false);
         let mut r = Found::default();
         // What a read past the end of the last chunk returned.
@@ -284,8 +287,10 @@ impl Searcher {
         let mut at = a;
         if matching {
             let mut i = 0;
-            while let Some((x, y)) = self.scan.re.find(&t[a..b], i) {
-                if y == x { i = x + 1; while i < b - a && o.utf8 && t[a + i] & 0xC0 == 0x80 { i += 1; } if i > b - a { break; } continue; }
+            while i <= b - a {
+                let Some((x, y)) = self.scan.span(&t[a..b], i) else { break; };
+                let y = y + o.match_eol as usize;
+                if y == x { i = x + 1; continue; }
                 let m = &t[a + x..a + y];
                 if o.only {
                     if o.bin != Bin::Text && !valid(m, o.utf8) { self.broken = true; } else {

@@ -184,7 +184,8 @@ impl Walk {
             put_number(out, lines);
             out.push(b'\n');
         }
-        if !o.stop && !o.count && o.bin == Bin::Report && (f.broken || f.nul.map_or(false, |n| lines > n)) { note(out, b"binary file matches"); }
+        let report = if o.list == List::No { !o.stop && !o.count } else { o.max < usize::MAX };
+        if report && o.bin == Bin::Report && (f.broken || f.nul.is_some_and(|n| lines > n)) { note(out, b"binary file matches"); }
     }
 
     fn close(&self, g: &crate::show::Rg, f: &Found, path: &[u8], out: &mut Vec<u8>, notes: &mut Vec<(usize, Vec<u8>)>, group: &mut Option<usize>, new: bool) {

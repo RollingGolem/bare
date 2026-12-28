@@ -10,7 +10,7 @@ GNU grep's options, patterns, messages and output, searching with every processo
 | Step | How |
 |---|---|
 | Find | The pattern is reduced to a few short byte sequences that every match contains. An AVX2 search finds them 32 to 64 positions at a time, across line ends. A sequence that turns out common is dropped. |
-| Check | Where containing a sequence isn't proof, a DFA over bytes, built as it's needed, checks the line. UTF-8 is part of the DFA. Only back-references, lookaround and `-o` need the full engine. |
+| Check | A lazy DFA over bytes checks candidate lines, including UTF-8. The full matcher handles back-references, lookaround, ambiguous word boundaries and repeated anchors, and finds spans for `-o` and colour. |
 | Read | 96 KB at a time into one buffer per thread, 32 KB first so that binary files are skipped quickly. No memory maps: they would be slower with many threads and small files. |
 | Order | Each task owns a slot in a list that is in output order. Whichever thread finishes the next one in line writes it. |
 | Memory | The earliest task is always done first, and little output may wait for its turn, however much there is. |
@@ -19,9 +19,8 @@ GNU grep's options, patterns, messages and output, searching with every processo
 ## Differences from GNU grep
 
 - Next to lines with broken characters, GNU repeats `--` and drops the rest of the context. We print it.
-- `-w` accepts an empty match beside a longer one that isn't a whole word (`grep -w 'b*'`).
-- `({)`, `(*)` and repeated `\b` or `\<` do what they say; GNU rejects or misreads some.
-- `-P`: no recursion, conditionals or verbs.
+- Repeated groups with anchors can select different lines. Back-references can differ when several copies or empty alternatives close at the same position.
+- `-P` lacks recursion, conditionals and verbs. PCRE2 optimizations and resource limits can change results.
 - `[0-9]` and other digit ranges are only those digits. GNU picks lines that way too, but `-o` and sed's `s` then also take others, such as `²` and `۶`.
 - Only UTF-8 and C locales. Every `ll_CC` locale behaves like en_US.
 - Folders with over 10,000 entries aren't sorted by inode.

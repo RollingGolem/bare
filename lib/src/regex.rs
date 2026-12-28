@@ -12,14 +12,14 @@ pub(crate) struct Set { pub neg: bool, pub els: Vec<El>, pub ascii: u128 }
 #[derive(PartialEq, Clone)]
 pub(crate) enum Mat { Ch(u32), Any, /** Whatever byte but a line end, half characters too. */ Raw, Set(Box<Set>) }
 #[derive(Clone)]
-pub(crate) enum Node { Empty, Mat(u32), Cat(Vec<Node>), Alt(Vec<Node>), Group(u32, Box<Node>), Rep(Box<Node>, u32, u32, bool), At(A), Back(u32), /** \K */ Keep, Sub(Sub, Box<Node>) }
+pub(crate) enum Node { Empty, Mat(u32), Cat(Vec<Node>), Alt(Vec<Node>), Group(u32, Box<Node>), Rep(Box<Node>, u32, u32, bool), At(A), Back(u32, bool), /** \K */ Keep, Sub(Sub, Box<Node>) }
 /// A part matched on its own: an atomic group, or a look ahead or (within a range of characters) behind.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sub { Atomic, Ahead(bool), Behind(bool, u32, u32) }
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum A { Bol, Eol, /** of the text, whatever lines it has */ Start, End, Wb, Nwb, Ws, We, /** no word character before */ Wl, /** none after */ Wr }
+pub(crate) enum A { Bol, Eol, /** of the text, whatever lines it has */ Start, End, Wb, Nwb, Ws, We, /** no word character before */ Wl, /** none after */ Wr, AfterLf, BeforeLf }
 #[derive(Clone, Copy)]
-pub(crate) enum I { Mat(u32), Split(u32, u32), Jmp(u32), Save(u32), At(A), Back(u32), Open(u32), Close(u32, u32, u32), /** with where it ends */ Sub(Sub, u32), Fence, Match }
+pub(crate) enum I { Mat(u32), Split(u32, u32), Jmp(u32), Save(u32), Maybe(u32), At(A), MaybeAt(A, u32), Late(A), Back(u32, bool), Open(u32, bool), Close(u32, u32, u32), /** with where it ends */ Sub(Sub, u32), Fence, Match }
 pub(crate) const INF: u32 = u32::MAX;
 const MAX_PROG: usize = 1 << 20;
 #[derive(Clone, Copy, PartialEq)]
@@ -36,12 +36,16 @@ pub enum Syn { Posix, Sed, Ere, Bre, Fixed, Perl, /** ripgrep's, with what Perl 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Whole { No, Word, Line }
 
-pub(crate) struct Parser<'a> { pub s: &'a [u8], pub i: usize, pub o: Mode, pub syn: Syn, pub mats: Vec<Mat>, pub ngroup: u32, base: u32, done: u128, pub depth: u32, pub names: Vec<(&'a [u8], u32)>, pub icase: bool, /** highest group referred to */ pub far: u32, warn: Vec<String> }
+pub(crate) struct Parser<'a> { pub s: &'a [u8], pub i: usize, pub o: Mode, pub syn: Syn, pub mats: Vec<Mat>, pub ngroup: u32, base: u32, done: u16, refs: u16, pub depth: u32, pub names: Vec<(&'a [u8], u32)>, pub icase: bool, /** highest group referred to */ pub far: u32, pub behind: bool, warn: Vec<String>,
+    /** GNU grep's exact matcher, constructs requiring it, and where its parsing may differ. */
+    exact: bool, fallback: bool, unbound: bool, anchors: bool, copies: bool,
+}
+type Errors = Vec<(usize, &'static str)>;
 pub(crate) type R<T> = Result<T, &'static str>;
 const REPEAT: &str = "Invalid preceding regular expression";
 const BRACKET: &str = "Unmatched [, [^, [:, [., or [=";
 impl<'a> Parser<'a> {
-    fn new(s: &'a [u8], o: Mode, syn: Syn) -> Self { Parser { s, i: 0, o, syn, mats: vec![], ngroup: 0, base: 0, done: 0, depth: 0, names: vec![], icase: o.icase, far: 0, warn: vec![] } }
+    fn new(s: &'a [u8], o: Mode, syn: Syn) -> Self { Parser { s, i: 0, o, syn, mats: vec![], ngroup: 0, base: 0, done: 0, refs: 0, depth: 0, names: vec![], icase: o.icase, far: 0, behind: false, warn: vec![], exact: false, fallback: false, unbound: false, anchors: false, copies: false } }
     pub fn peek(&self) -> Option<u8> { self.s.get(self.i).copied() }
     pub fn at(&self, t: &[u8]) -> bool { self.s[self.i..].starts_with(t) }
     fn up(&self, c: u32) -> u32 { self.o.up(c) }
@@ -77,16 +81,27 @@ impl<'a> Parser<'a> {
     fn closes(&self) -> bool { if self.syn == Syn::Bre { self.at(b"\\)") } else { (self.depth > 0 || self.syn == Syn::Sed) && self.at(b")") } }
     fn cat(&mut self) -> R<Node> {
         let mut v = vec![];
+        let mut start = true;
         while self.i < self.s.len() && !self.bar() && !self.closes() {
-            let start = v.iter().all(|n| matches!(n, Node::At(_)));
-            let a = if self.syn == Syn::Ere && start && self.repeat()?.is_some() { Node::Empty } else { self.atom(start, v.is_empty())? };
-            let at = matches!(a, Node::At(_));
-            if self.posix() && at { if matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{')) { return Err(REPEAT); } v.push(a); continue; }
-            if self.syn == Syn::Ere && start && (at || matches!(a, Node::Empty)) && self.repeat()?.is_some() {
-                self.warn.push(format!("{} at start of expression", match self.s[self.i] { b'{' => "{...}", b'+' => "+", b'?' => "?", _ => "*" }));
+            let ere = self.syn == Syn::Ere;
+            // An operator with no operand eats just its introducer in glibc. Even a
+            // closing parenthesis immediately after it is read as an ordinary atom.
+            if ere && self.exact && matches!(v.last(), None | Some(Node::At(_))) {
+                while matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{')) { self.i += 1; }
+                if self.i == self.s.len() || self.bar() { break; }
             }
-            // After an anchor at its start, a basic expression's repeats are ordinary characters.
-            v.push(if self.syn == Syn::Bre && start && at { a } else { self.reps(a)? });
+            let leading = ere && start && self.repeat(false)?.is_some();
+            let a = if leading { Node::Empty } else { self.atom(start, v.is_empty())? };
+            let at = matches!(a, Node::At(_));
+            if at {
+                self.anchors = true;
+                let op = matches!(self.peek(), Some(b'*' | b'+' | b'?' | b'{'));
+                if self.posix() && op { return Err(REPEAT); }
+                if self.exact || self.posix() || self.syn == Syn::Bre && start { v.push(a); continue; }
+                self.unbound |= if ere { op } else { self.at(b"*") || self.at(b"\\+") || self.at(b"\\?") || self.at(b"\\{") };
+            }
+            start &= at || leading;
+            v.push(self.reps(a, &mut start)?);
         }
         Ok(match v.len() { 0 => Node::Empty, 1 => v.pop().unwrap(), _ => Node::Cat(v) })
     }
@@ -105,7 +120,11 @@ impl<'a> Parser<'a> {
     /// `start`: only anchors before it. `first`: nothing before it.
     fn atom(&mut self, start: bool, first: bool) -> R<Node> {
         let (c, bre) = (self.s[self.i], self.syn == Syn::Bre);
+        // Even a literal ^ or $ keeps a BRE out of the fixed-string matcher.
+        self.anchors |= matches!(c, b'^' | b'$');
         match c {
+            b'{' if self.syn == Syn::Ere && first => { self.unbound = true; Ok(self.ch()) }
+            b'*' if bre && first => { self.unbound = true; Ok(self.ch()) }
             b'*' | b'+' | b'?' | b'{' if self.posix() => Err(REPEAT),
             b'^' if !bre || first => { self.i += 1; Ok(Node::At(A::Bol)) }
             b'$' if !bre || self.i + 1 == self.s.len() || self.s[self.i + 1..].starts_with(b"\\)") || self.s[self.i + 1..].starts_with(b"\\|") => { self.i += 1; Ok(Node::At(A::Eol)) }
@@ -116,9 +135,11 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 let Some(c) = self.peek() else { return Err("Trailing backslash") };
                 if bre && c == b'(' { self.i += 1; return self.group(); }
+                self.unbound |= bre && first && b"+?{".contains(&c);
+                self.fallback |= self.o.utf8 && b"bB<>wWsS".contains(&c);
                 let cls = |k: &[u8], neg| { let mut e = vec![El::Class(loc::class(k).unwrap())]; if k == b"alnum" { let r = loc::rank(b'_' as u32, self.o.coll).unwrap(); e.push(El::R(r, r)); } (e, neg) };
                 let (els, neg) = match c {
-                    b'1'..=b'9' => { let n = c - b'0'; if self.done >> n & 1 == 0 { return Err("Invalid back reference"); } self.i += 1; return Ok(Node::Back(self.base + n as u32)); }
+                    b'1'..=b'9' => { let n = c - b'0'; if self.done >> n & 1 == 0 { return Err("Invalid back reference"); } self.i += 1; self.refs |= 1 << n; return Ok(Node::Back(self.base + n as u32, self.o.icase)); }
                     b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => { self.i += 1; return Ok(Node::At(match c { b'b' => A::Wb, b'B' => A::Nwb, b'<' => A::Ws, b'>' => A::We, b'`' => A::Start, _ => A::End })); }
                     b'w' => cls(b"alnum", false), b'W' => cls(b"alnum", true), b's' => cls(b"space", false), b'S' => cls(b"space", true),
                     _ => {
@@ -141,7 +162,7 @@ impl<'a> Parser<'a> {
         self.mat(Mat::Set(Box::new(s)))
     }
     /// The repeat operator at i, as (least, most, end). An interval that isn't well-formed is an error or ordinary text.
-    pub fn repeat(&self) -> R<Option<(u32, u32, usize)>> {
+    pub fn repeat(&mut self, bound: bool) -> R<Option<(u32, u32, usize)>> {
         let mut i = self.i;
         let bre = self.syn == Syn::Bre;
         let c = match (self.peek(), bre) {
@@ -157,19 +178,79 @@ impl<'a> Parser<'a> {
         let comma = self.s.get(i) == Some(&b',');
         let hi = if comma { i += 1; num(&mut i).or(Some(INF)) } else { lo };
         let ends = self.s[i..].starts_with(if bre { b"\\}" } else { b"}" });
-        match hi {
-            Some(hi) if ends && !(self.syn == Syn::Perl && lo.is_none()) => {
-                let lo = lo.unwrap_or(0);
-                if lo > hi { return Err("Invalid content of \\{\\}"); }
-                if lo > 32767 || hi != INF && hi > 32767 { return Err("Regular expression too big"); }
-                Ok(Some((lo, hi, i + 1 + bre as usize)))
+        let bad = "Invalid content of \\{\\}";
+        if let Some(hi) = hi.filter(|_| ends && !(self.syn == Syn::Perl && lo.is_none())) {
+            let lo = lo.unwrap_or(0);
+            if lo > hi {
+                if !bound && !bre { return Ok(None); }
+                return Err(if !bound { "invalid content of \\{\\}" } else { bad });
             }
-            _ => match self.syn { Syn::Posix | Syn::Sed => Err(if i >= self.s.len() { "Unmatched \\{" } else { "Invalid content of \\{\\}" }), Syn::Bre => Err(if i >= self.s.len() { "Unmatched \\{" } else { "Invalid content of \\{\\}" }), _ => Ok(None) },
+            if lo > 32767 || hi != INF && hi > 32767 {
+                return Err(if !bound { "regular expression too big" } else { "Regular expression too big" });
+            }
+            return Ok(Some((lo, hi, i + 1 + bre as usize)));
         }
+        if bre {
+            if !bound { return Err("invalid content of \\{\\}"); }
+            // An ill-formed number still runs up to its comma or closing brace.
+            while i < self.s.len() && self.s[i] != b',' && !self.s[i..].starts_with(b"\\}") {
+                i += 1 + (self.s[i] == b'\\') as usize;
+            }
+        }
+        if bre || self.posix() { return Err(if i >= self.s.len() { "Unmatched \\{" } else { bad }); }
+        // Only grep's exact parser diagnoses a{} and malformed upper bounds.
+        if bound && self.syn == Syn::Ere && (ends || comma && self.s.get(i) == Some(&b',')) {
+            if self.exact { return Err(bad); }
+            self.unbound = true;
+        }
+        Ok(None)
     }
-    fn reps(&mut self, mut a: Node) -> R<Node> {
-        while let Some((lo, hi, e)) = self.repeat()? { self.i = e; a = Node::Rep(Box::new(a), lo, hi, false); }
+    fn reps(&mut self, mut a: Node, start: &mut bool) -> R<Node> {
+        let bound = !matches!(a, Node::At(_) | Node::Empty);
+        while let Some((lo, hi, e)) = self.repeat(bound)? {
+            if self.syn == Syn::Ere && *start {
+                self.unbound = true;
+                self.warn.push(format!("{} at start of expression", match self.s[self.i] { b'{' => "{...}", b'+' => "+", b'?' => "?", _ => "*" }));
+                *start = self.s[self.i] != b'{';
+            }
+            self.copies |= hi > 1 && (lo > 0 || hi != INF) && matches!(a, Node::Group(..) | Node::Rep(..));
+            self.i = e;
+            if !matches!(a, Node::Empty) { a = Node::Rep(Box::new(a), lo, hi, false); }
+        }
         Ok(a)
+    }
+    /// GNU batches plain expressions as fixed strings if folding them can't
+    /// change a multibyte character or turn a single byte into several.
+    fn keywords(&self, v: &[Node], whole: Whole) -> bool {
+        if self.syn == Syn::Fixed {
+            if whole == Whole::No { return true; }
+            if !self.o.utf8 { return v.len() > 1; }
+        } else {
+            if !matches!(self.syn, Syn::Bre | Syn::Ere) || v.len() < 2 || self.unbound || self.anchors { return false; }
+            let text = |n: &Node| matches!(n, Node::Mat(_));
+            if !v.iter().all(|n| match n { Node::Cat(v) => v.iter().all(text), Node::Empty => true, n => text(n) }) { return false; }
+        }
+        self.mats.iter().all(|m| {
+            let Mat::Ch(c) = *m else { return false; };
+            if !self.o.utf8 { return true; }
+            if (0xDC80..0xDD00).contains(&c) { return false; }
+            !self.o.icase || if c < 128 { !matches!(c, 73 | 83) } else { !loc::folds(c).into_iter().any(|x| x != c && loc::upper(x) == c) }
+        })
+    }
+    /// GNU's candidate filter keeps literal text and drops multibyte
+    /// constraints it can't settle. The exact matcher checks the rest.
+    fn filter(&mut self, n: &mut Node) {
+        match n {
+            Node::At(A::Ws | A::We | A::Wb | A::Nwb) if self.o.utf8 => *n = Node::Empty,
+            Node::Mat(k) if self.o.utf8 => if let Mat::Set(s) = &self.mats[*k as usize] {
+                if s.neg || s.els.iter().any(|e| match *e { El::R(a, b) => a != b, El::Class(c) => c != loc::DIGIT, El::Eq(_) => true }) {
+                    *n = Node::Rep(Box::new(self.mat(Mat::Any)), 0, INF, false);
+                }
+            },
+            Node::Cat(v) | Node::Alt(v) => for a in v { self.filter(a); },
+            Node::Group(_, a) | Node::Rep(a, ..) => self.filter(a),
+            _ => {}
+        }
     }
     /// One bracket item: a character, or a [: :], [. .] or [= =] name.
     fn item(&mut self) -> R<(u8, u32)> {
@@ -198,17 +279,20 @@ impl<'a> Parser<'a> {
             if self.at(b":") { if let Some(n) = self.s[self.i..].iter().position(|&c| c == b']') { if n > 2 && self.s[self.i + n - 1] == b':' { return Err("character class syntax is [[:space:]], not [:space:]"); } } }
         }
         let neg = self.peek() == Some(b'^');
+        self.fallback |= self.o.utf8 && neg;
         if neg { self.i += 1; }
         let first = self.i;
         let mut els = vec![];
         loop {
             match self.peek() { None => return Err(BRACKET), Some(b']') if self.i > first => { self.i += 1; break; } _ => {} }
             let (k, c) = self.item()?;
+            self.fallback |= self.o.utf8 && k != 0 && !(k == b':' && c == loc::DIGIT as u32);
             let range = self.peek() == Some(b'-') && self.s.get(self.i + 1).map_or(false, |&c| c != b']');
             if range {
                 self.i += 1;
                 if matches!(k, b':' | b'=') { return Err(RANGE); }
                 let (k2, d) = self.item()?;
+                self.fallback |= self.o.utf8 && !((48..58).contains(&c) && (48..58).contains(&d));
                 if matches!(k2, b':' | b'=') { return Err(RANGE); }
                 // glibc places [. .] endpoints before everything else, and has no order for non-ASCII characters in C.UTF-8.
                 let rank = |k: u8, c: u32| match self.o.coll { Coll::Iso if k == b'.' => Some(0), Coll::Code if self.o.utf8 && c > 127 => None, o => loc::rank(c, o) };
@@ -256,22 +340,34 @@ impl Set {
         self.els.iter().any(|e| match *e { El::R(a, b) => a <= r && r <= b, El::Class(k) => (c < 128 || o.utf8) && loc::is(k, c), El::Eq(x) => loc::same_primary(x, up, o.coll) }) != self.neg
     }
 }
+fn references(n: &Node) -> bool {
+    match n {
+        Node::Back(..) => true,
+        Node::Cat(v) | Node::Alt(v) => v.iter().any(references),
+        Node::Group(_, a) | Node::Rep(a, ..) => references(a),
+        _ => false,
+    }
+}
 fn nullable(n: &Node) -> bool {
     match n {
-        Node::Empty | Node::At(_) | Node::Back(_) | Node::Keep | Node::Sub(Sub::Ahead(_) | Sub::Behind(..), _) => true, Node::Sub(_, a) => nullable(a), Node::Mat(_) => false, Node::Cat(v) => v.iter().all(nullable), Node::Alt(v) => v.iter().any(nullable),
+        Node::Empty | Node::At(_) | Node::Back(..) | Node::Keep | Node::Sub(Sub::Ahead(_) | Sub::Behind(..), _) => true, Node::Sub(_, a) => nullable(a), Node::Mat(_) => false, Node::Cat(v) => v.iter().all(nullable), Node::Alt(v) => v.iter().any(nullable),
         Node::Group(_, a) => nullable(a), Node::Rep(a, lo, ..) => *lo == 0 || nullable(a),
     }
 }
-struct Gen { p: Vec<I>, slots: u32 }
+#[derive(Clone, Copy, PartialEq)]
+enum Recheck { None, Retry, Reject }
+/// BRE and ERE references use only groups 1 through 9.
+fn referenced(mask: u16, group: u32) -> bool { group < 10 && mask >> group & 1 != 0 }
+struct Gen { p: Vec<I>, slots: u32, refs: u16, exact: bool, perl: bool, copy: bool, optional: u32, check: Recheck }
 impl Gen {
     fn put(&mut self, i: I) -> R<u32> { if self.p.len() >= MAX_PROG { return Err(""); } self.p.push(i); Ok(self.p.len() as u32 - 1) }
     /// An optional or repeated body. An empty pass ends the loop; `keep` then restores the groups of the pass before.
     fn body(&mut self, a: &Node, keep: bool) -> R<Option<u32>> {
         if !nullable(a) { self.gen(a)?; return Ok(None); }
-        let g = match a { Node::Group(g, _) if keep => *g, _ => 0 };
+        let g = match a { Node::Group(g, _) if keep && !self.exact && !self.perl => *g, _ => 0 };
         let s = self.slots;
         self.slots += 1;
-        self.put(I::Open(s))?;
+        self.put(I::Open(s, g != 0))?;
         self.gen(a)?;
         Ok(Some(self.put(I::Close(s, g, 0))?))
     }
@@ -280,17 +376,45 @@ impl Gen {
         match n {
             Node::Empty => {}
             Node::Mat(m) => { self.put(I::Mat(*m))?; }
-            Node::At(a) => { self.put(I::At(*a))?; }
-            Node::Back(g) => { self.put(I::Back(*g))?; }
+            Node::At(a) => { self.put(if self.optional != 0 && !matches!(a, A::Bol | A::Start) { I::MaybeAt(*a, self.optional) } else { I::At(*a) })?; }
+            Node::Back(g, fold) => { self.put(I::Back(*g, *fold))?; }
             Node::Keep => { self.put(I::Save(0))?; }
             Node::Sub(k, a) => { let s = self.put(I::Jmp(0))?; self.gen(a)?; self.put(I::Fence)?; self.p[s as usize] = I::Sub(*k, self.p.len() as u32); }
-            Node::Cat(v) => for a in v { self.gen(a)?; },
+            Node::Cat(v) => {
+                let mut next = 0;
+                for (k, a) in v.iter().enumerate() {
+                    // A copied character loses its next-character constraints.
+                    // The preceding-character tests survive until reconstruction.
+                    if let Node::At(a) = a {
+                        if self.copy {
+                            next = next.max(k + 1);
+                            while matches!(v.get(next), Some(Node::At(_))) { next += 1; }
+                            let consumes = match v.get(next) {
+                                Some(Node::Rep(a, lo, ..)) => *lo == 0 || !matches!(**a, Node::Group(..)),
+                                Some(Node::Mat(_)) => true,
+                                _ => false,
+                            };
+                            if consumes || matches!(v.get(k + 1), Some(Node::At(A::Wb | A::Nwb))) {
+                                if self.check == Recheck::None { self.check = Recheck::Retry; }
+                                if matches!(a, A::Bol | A::Start | A::Ws | A::We) && (k == 0 || !matches!(v[k - 1], Node::Mat(_))) { self.check = Recheck::Reject; }
+                                self.put(I::Late(*a))?;
+                                continue;
+                            }
+                        }
+                    }
+                    self.gen(a)?;
+                }
+            }
             Node::Group(g, a) => { self.put(I::Save(g * 2))?; self.gen(a)?; self.put(I::Save(g * 2 + 1))?; }
             Node::Alt(v) => {
                 let mut ends = vec![];
+                // glibc groups alternatives to the left. This affects which
+                // branch gets priority when an assertion is copied.
+                let first = self.p.len() as u32;
+                if self.copy { for _ in 1..v.len() { self.put(I::Jmp(0))?; } }
                 for (i, a) in v.iter().enumerate() {
                     if i + 1 == v.len() { self.gen(a)?; break; }
-                    let s = self.put(I::Jmp(0))?;
+                    let s = if self.copy { first + (v.len() - i - 2) as u32 } else { self.put(I::Jmp(0))? };
                     self.gen(a)?;
                     ends.push(self.put(I::Jmp(0))?);
                     self.p[s as usize] = I::Split(s + 1, self.p.len() as u32);
@@ -300,23 +424,59 @@ impl Gen {
             }
             Node::Rep(a, lo, hi, lazy) => {
                 let split = |a, b| if *lazy { I::Split(b, a) } else { I::Split(a, b) };
+                // At the initial position glibc can consider a skipped empty
+                // group for a back-reference, then reject it on reconstruction.
+                let optional = self.optional;
+                if self.refs != 0 && *lo == 0 && *hi != 0 {
+                    if let Node::Group(g, b) = &**a {
+                        if referenced(self.refs, *g) && nullable(b) {
+                            if matches!(*hi, 1 | INF) { self.optional = *g * 2 + 1; }
+                            self.put(I::Maybe(*g * 2))?;
+                        }
+                    }
+                }
+                let outer = self.copy;
+                let mut last = None;
                 for k in 0..*lo {
+                    self.copy |= self.exact && k > 0;
+                    // Perl stops an unbounded repeat after an empty last mandatory pass.
+                    if self.perl && *hi == INF && k + 1 == *lo { last = self.body(a, false)?; continue; }
                     // glibc treats all passes but the first of an open-ended repeat alike.
-                    if k == 0 || *hi != INF { self.gen(a)?; } else { let c = self.body(a, true)?; let e = self.p.len() as u32; self.close(c, e); }
+                    if k == 0 || *hi != INF || self.perl { self.gen(a)?; } else { let c = self.body(a, true)?; let e = self.p.len() as u32; self.close(c, e); }
                 }
                 if *hi == INF {
+                    self.copy |= self.exact && *lo > 0;
                     let s = self.put(I::Jmp(0))?;
                     let c = self.body(a, true)?;
                     self.put(I::Jmp(s))?;
                     let e = self.p.len() as u32;
                     self.p[s as usize] = split(s + 1, e);
                     self.close(c, e);
+                    self.close(last, e);
+                } else if self.exact && hi - lo > 1 {
+                    // In glibc optional copies are nested to the left. Skipping
+                    // one skips its predecessors too, leaving the last copy.
+                    let first = self.p.len() as u32;
+                    for _ in *lo..*hi { self.put(I::Jmp(0))?; }
+                    for k in *lo..*hi {
+                        self.copy |= k > 0;
+                        self.gen(a)?;
+                        let s = first + hi - k - 1;
+                        self.p[s as usize] = split(s + 1, self.p.len() as u32);
+                    }
                 } else {
                     let mut fix = vec![];
-                    for _ in *lo..*hi { let s = self.put(I::Jmp(0))?; fix.push((s, self.body(a, false)?)); }
+                    for k in *lo..*hi {
+                        self.copy |= self.exact && k > 0;
+                        let s = self.put(I::Jmp(0))?;
+                        let c = if self.perl { self.gen(a)?; None } else { self.body(a, false)? };
+                        fix.push((s, c));
+                    }
                     let e = self.p.len() as u32;
                     for (s, c) in fix { self.p[s as usize] = split(s + 1, e); self.close(c, e); }
                 }
+                self.copy = outer;
+                self.optional = optional;
             }
         }
         Ok(())
@@ -329,19 +489,28 @@ const NONE: u32 = u32::MAX;
 struct State { pcs: Box<[u32]>, acc: bool, end: bool }
 #[derive(Clone)]
 struct Dfa { states: Vec<State>, trans: Vec<u32>, width: usize, index: alloc::collections::BTreeMap<(Box<[u32]>, bool, bool), u32>, start: [u32; 2], held: usize, flushes: u32 }
+#[derive(Clone, Copy, PartialEq)]
+enum Grep { Other, Keywords, PerlUtf8, Exact, Word, NullableWord }
 #[derive(Clone)]
 pub struct Regex {
+    grep: Grep, check: Recheck, repeated: u16, subject: usize,
     pub(crate) p: Vec<I>, pub(crate) mats: Vec<Mat>, pub(crate) o: Mode, pub ngroup: usize, slots: usize, /** needs sim */ word: bool, pub(crate) back: bool, perl: bool, /** ^ and $ also match at the text's inner line ends, or $ before its last one. */ multi: bool, last: bool, /** The last search gave up. */ pub spent: bool,
     pub warn: Vec<String>, /** Names of groups. */ pub names: Vec<(Vec<u8>, u32)>, pub(crate) need: Option<crate::scan::Need>,
     pub(crate) ascii: [u16; 128], sigs: Vec<Box<[u64]>>, cache: Vec<(u32, u16)>, d: Dfa, pub(crate) mark: Vec<u32>, pub(crate) gen: u32, seen: Vec<u64>, stack: Vec<J>, sig: Vec<u64>,
     /** All it matches, if that's one text. */ lit: Option<Vec<u8>>, first: Option<Box<[bool; 256]>>, /** A path looked past the text's end. */ touched: bool,
 }
+/// Priority of the last assertion, or a capture that must close empty
+/// before a multibyte dot or class resolves its pending assertion.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Guard { Free, At(u32), Capture(u32), Multibyte }
 #[derive(Clone)]
-enum J { Go(u32, usize), Cap(u32, usize), Slot(u32, (usize, Vec<usize>)) }
+enum J { Go(u32, usize, bool, Guard), Cap(u32, usize), Slot(u32, (usize, Vec<usize>)) }
 pub type Caps = Vec<Option<(usize, usize)>>;
 /// Where a walk ends: at a known place, or wherever the longest or the first path does.
 #[derive(Clone, Copy, PartialEq)]
-enum Goal { At(usize), Longest, First }
+enum Goal { At(usize), Longest, First(usize) }
+#[derive(Clone, Copy, PartialEq)]
+enum Pass { Normal, Candidate, Verify(usize), Short(usize) }
 
 impl Regex {
     /// glibc's extended syntax.
@@ -350,21 +519,79 @@ impl Regex {
         let n = x.whole().ok()?;
         Regex::make(&n, x).ok()
     }
+    /// GNU grep validates all patterns with its exact matcher, even when its
+    /// line scanner can answer alone. Only parse twice where the two disagree.
+    pub(crate) fn grep(pats: &[&[u8]], o: Mode, syn: Syn, whole: Whole, details: bool, nul: bool) -> Result<(Regex, Vec<Regex>, bool), Errors> {
+        let (mut x, mut v) = match Self::parse(pats, o, syn, false) {
+            Err(e) if syn == Syn::Ere => return Err(Self::parse(pats, o, syn, true).err().unwrap_or(e)),
+            r => r?,
+        };
+        let mut exact = vec![];
+        let keywords = x.keywords(&v, whole);
+        if keywords { x.warn.clear(); }
+        else if syn == Syn::Fixed { x.exact = o.utf8 && whole == Whole::Word; }
+        else if matches!(syn, Syn::Ere | Syn::Bre) {
+            let direct = x.refs != 0 || x.fallback || whole == Whole::Word && o.utf8;
+            let inner = nul && x.anchors && whole != Whole::Line;
+            let separate = pats.len() > 1 && x.refs != 0;
+            if separate || x.unbound || inner && (direct || details) || !direct && x.copies && x.anchors && details {
+                if separate && x.unbound { Self::parse(pats, o, syn, true)?; }
+                let mut add = |p: &[&[u8]]| -> Result<(), Errors> {
+                    let (y, nodes) = Self::parse(p, o, syn, true)?;
+                    if direct || details {
+                        let mut r = Self::compile(y, nodes, whole)?;
+                        if inner { r.record_anchors(); }
+                        r.need = None;
+                        exact.push(r);
+                    }
+                    Ok(())
+                };
+                // References have pattern-local group numbers and candidates.
+                if separate {
+                    let mut ordinary = vec![];
+                    for (&p, n) in pats.iter().zip(&v) {
+                        if references(n) { add(&[p])?; }
+                        else { ordinary.push(p); }
+                    }
+                    if !ordinary.is_empty() { add(&ordinary)?; }
+                } else { add(pats)?; }
+                if direct {
+                    for n in &mut v { x.filter(n); }
+                    let filter = if whole == Whole::Word && o.utf8 { Whole::No } else { whole };
+                    return Self::compile(x, v, filter).map(|r| (r, exact, true));
+                }
+            }
+            x.exact = direct;
+        }
+        let verify = x.exact;
+        let mut r = Self::compile(x, v, whole)?;
+        if keywords { r.grep = Grep::Keywords; }
+        else if syn == Syn::Perl && o.utf8 { r.grep = Grep::PerlUtf8; }
+        let check = verify && r.grep == Grep::NullableWord || r.check != Recheck::None;
+        Ok((r, exact, check))
+    }
+    pub fn keywords(&self) -> bool { self.grep == Grep::Keywords }
     /// Any of several patterns, for finding lines. The errors of every wrong one, with its position.
-    pub fn any(pats: &[&[u8]], mut o: Mode, syn: Syn, whole: Whole) -> Result<Regex, Vec<(usize, &'static str)>> {
+    pub fn any(pats: &[&[u8]], o: Mode, syn: Syn, whole: Whole) -> Result<Regex, Errors> {
+        let (x, v) = Self::parse(pats, o, syn, false)?;
+        Self::compile(x, v, whole)
+    }
+    fn parse<'a>(pats: &[&'a [u8]], mut o: Mode, syn: Syn, exact: bool) -> Result<(Parser<'a>, Vec<Node>), Errors> {
         let icase = o.icase;
         // The Perl parser folds case itself, because (?i) can change it midway.
         if matches!(syn, Syn::Perl | Syn::Rust) { o.icase = false; o.coll = Coll::Code; }
         let mut x = Parser::new(b"", o, syn);
+        x.exact = exact;
         let (mut v, mut bad) = (vec![], vec![]);
         for (i, p) in pats.iter().enumerate() {
-            x = Parser { s: p, i: 0, base: x.ngroup, done: 0, depth: 0, icase, ..x };
+            x = Parser { s: p, i: 0, base: x.ngroup, done: 0, depth: 0, behind: false, icase, ..x };
             match x.whole() { Ok(n) => v.push(n), Err(e) => bad.push((i, e)) }
         }
         if !bad.is_empty() { return Err(bad); }
-        // GNU grep takes several plain words as fixed strings, without a word about stray backslashes.
-        let text = |n: &Node| matches!(n, Node::Mat(k) if matches!(x.mats[*k as usize], Mat::Ch(_)));
-        if v.len() > 1 && v.iter().all(|n| match n { Node::Cat(v) => v.iter().all(text), Node::Empty => true, n => text(n) }) { x.warn.clear(); }
+        Ok((x, v))
+    }
+    fn compile(x: Parser, mut v: Vec<Node>, whole: Whole) -> Result<Regex, Errors> {
+        let (o, syn) = (x.o, x.syn);
         let plain = |n: &Node| match n { Node::Mat(_) => true, Node::Cat(v) => v.iter().all(|n| matches!(n, Node::Mat(_))), _ => false };
         let mut n = if v.len() == 1 { v.pop().unwrap() } else {
             // Many plain words share beginnings; the rest stay as they are.
@@ -372,21 +599,27 @@ impl Regex {
             if !words.is_empty() { rest.push(trie(words.iter().map(|n| match n { Node::Cat(v) => &v[..], n => core::slice::from_ref(n) }).collect())); }
             Node::Alt(rest)
         };
+        let check_word = whole == Whole::Word && (x.exact || matches!(syn, Syn::Bre | Syn::Ere)) && nullable(&n);
         if whole != Whole::No { let l = whole == Whole::Line; n = Node::Cat(vec![Node::At(if l { A::Bol } else { A::Wl }), n, Node::At(if l { A::Eol } else { A::Wr })]); }
         let need = crate::scan::need(&n, &x.mats, o);
         let mut r = Regex::make(&n, x).map_err(|e| vec![(0, e)])?;
+        if check_word { r.grep = Grep::NullableWord; }
+        else if matches!(syn, Syn::Bre | Syn::Ere) && whole == Whole::Word { r.grep = Grep::Word; }
         r.need = need;
         r.lit = r.plain().filter(|l| !l.is_empty());
         Ok(r)
     }
     fn make(n: &Node, x: Parser) -> R<Regex> {
-        let mut g = Gen { p: vec![], slots: 0 };
+        let refs = if x.exact { x.refs } else { 0 };
+        let mut g = Gen { p: vec![], slots: 0, refs, exact: x.exact, perl: x.syn == Syn::Perl, copy: false, optional: 0, check: Recheck::None };
         g.gen(n).and_then(|_| g.put(I::Match)).map_err(|_| "Regular expression too big")?;
-        let word = g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
-        let back = g.p.iter().any(|i| matches!(i, I::Back(_)));
+        let back = g.p.iter().any(|i| matches!(i, I::Back(..)));
+        // A {0} may discard the last reference.
+        if refs != 0 && !back { for i in &mut g.p { if let I::MaybeAt(a, _) = *i { *i = I::At(a); } } }
+        let word = g.check != Recheck::None || g.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let mark = vec![0; g.p.len()];
         let mut r = Regex { p: g.p, mats: x.mats, o: x.o, ngroup: x.ngroup as usize, slots: g.slots as usize, word, back, perl: matches!(x.syn, Syn::Perl | Syn::Rust), multi: false, last: false, spent: false, warn: x.warn, names: x.names.iter().map(|n| (n.0.to_vec(), n.1)).collect(), need: None, ascii: [0; 128], sigs: vec![], cache: vec![], mark, gen: 0, seen: vec![], stack: vec![], sig: vec![], lit: None, first: None, touched: false,
-            d: Dfa { states: vec![], trans: vec![], width: 0, index: Default::default(), start: [NONE; 2], held: 0, flushes: 0 } };
+            grep: if x.exact { Grep::Exact } else { Grep::Other }, check: g.check, repeated: if x.copies || x.anchors { refs } else { 0 }, subject: 0, d: Dfa { states: vec![], trans: vec![], width: 0, index: Default::default(), start: [NONE; 2], held: 0, flushes: 0 } };
         r.classify_ascii();
         r.d.width = (r.sigs.len() + 8).next_power_of_two();
         r.flush();
@@ -458,8 +691,8 @@ impl Regex {
                 I::Match => acc = true,
                 I::At(A::Bol | A::Start) => if bol { st.push(pc + 1) },
                 I::At(A::Eol | A::End) => if eol { st.push(pc + 1) },
-                I::At(_) | I::Back(_) => {}
-                I::Save(_) | I::Open(_) | I::Close(..) | I::Sub(..) | I::Fence => st.push(pc + 1),
+                I::At(_) | I::MaybeAt(..) | I::Late(_) | I::Back(..) => {}
+                I::Save(_) | I::Maybe(_) | I::Open(..) | I::Close(..) | I::Sub(..) | I::Fence => st.push(pc + 1),
             }
         }
         acc
@@ -541,43 +774,167 @@ impl Regex {
         }
     }
     pub(crate) fn is_word(&self, c: u32) -> bool { c == b'_' as u32 || (c < 128 || self.o.utf8) && loc::is(loc::ALNUM, c) }
-    fn at(&self, a: A, s: &[u8], i: usize) -> bool {
-        let word = |c: u32| self.is_word(c);
-        let prev = || { if i == 0 { return false; } let mut k = i - 1; if self.o.utf8 { while k > 0 && i - k < 4 && s[k] & 0xC0 == 0x80 { k -= 1; } if k + decode(s, k, true).1 != i { k = i - 1; } } word(decode(s, k, self.o.utf8).0) };
-        let next = || i < s.len() && word(decode(s, i, self.o.utf8).0);
-        match a { A::Start => i == 0, A::End => i == s.len(), A::Bol => i == 0 || self.multi && s[i - 1] == b'\n', A::Eol => i == s.len() || self.multi && s[i] == b'\n' || self.last && i + 1 == s.len() && s[i] == b'\n', A::Wl => !prev(), A::Wr => !next(), A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
+    // glibc tests the byte value at an encoding error. grep's outer -w does not.
+    pub(crate) fn boundary_word(&self, c: u32) -> bool {
+        self.is_word(if (0xDC80..0xDD00).contains(&c) && matches!(self.grep, Grep::Exact | Grep::Word | Grep::NullableWord) { c & 255 } else { c })
     }
-    /// Thread simulation: linear in the text however the pattern behaves. Threads stay ordered by start.
-    fn sim(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
-        let (mut cur, mut nxt): (Vec<(u32, usize)>, Vec<(u32, usize)>) = (vec![], vec![]);
-        let mut best: Option<(usize, usize)> = None;
-        let mut st = vec![];
-        let mut i = from;
-        let mut seeds: Vec<(u32, usize)> = vec![];
+    pub(crate) fn skip_byte(&self, b: u8) -> bool { self.grep == Grep::PerlUtf8 && matches!(b, 0x80..=0xC1 | 0xFE..=0xFF) }
+    fn before(&self, s: &[u8], i: usize) -> usize {
+        let mut k = i.saturating_sub(1);
+        if self.o.utf8 && i > 0 {
+            while k > 0 && i - k < 4 && s[k] & 0xC0 == 0x80 { k -= 1; }
+            if k + decode(s, k, true).1 != i { k = i - 1; }
+        }
+        k
+    }
+    fn at(&self, a: A, s: &[u8], i: usize, start: usize) -> bool {
+        let word = |c: u32| if matches!(a, A::Wl | A::Wr) { self.is_word(c) } else { self.boundary_word(c) };
+        let prev = || i > self.subject && word(decode(s, self.before(s, i), self.o.utf8).0);
+        let next = || i < s.len() && word(decode(s, i, self.o.utf8).0);
+        match a { A::Start => i == self.subject, A::End | A::BeforeLf => i == s.len(), A::Bol => i == 0 || self.multi && s[i - 1] == b'\n', A::Eol => i == s.len() || self.multi && s[i] == b'\n' || self.last && i + 1 == s.len() && s[i] == b'\n', A::Wl => !prev(), A::Wr => !next(), A::AfterLf => i == 0 || i > start && s[i - 1] == b'\n', A::Wb => prev() != next(), A::Nwb => prev() == next(), A::Ws => !prev() && next(), A::We => prev() && !next() }
+    }
+    fn copied(&self, a: A, s: &[u8], i: usize, start: usize) -> bool {
+        match a {
+            A::Ws | A::We => (a == A::We) == (i > 0 && self.boundary_word(decode(s, self.before(s, i), self.o.utf8).0)),
+            A::Bol | A::Start | A::AfterLf => self.at(a, s, i, start),
+            _ => true,
+        }
+    }
+    /// Starts with a non-empty match, irrespective of the right word boundary.
+    /// One reverse pass settles every disputed empty match, even for .*a|.
+    fn nonempty(&mut self, s: &[u8], from: usize) -> Vec<bool> {
+        let end = self.p.len() - 2; // final -w test
+        let mut prev = vec![vec![]; end + 1];
+        for pc in 1..end {
+            match self.p[pc] {
+                I::Split(x, y) => { prev[x as usize].push(pc); prev[y as usize].push(pc); }
+                I::Jmp(x) => prev[x as usize].push(pc),
+                _ => prev[pc + 1].push(pc),
+            }
+        }
+        let mut longer = vec![false; s.len() - from + 1];
+        let (mut st, mut next, mut i) = (vec![], vec![], s.len());
         loop {
             self.bump();
-            cur.clear();
-            if best.is_none() { seeds.push((0, i)); }
-            for &(pc, b) in &seeds {
-                if best.map_or(false, |x| b > x.0) { break; }
-                st.push(pc);
-                while let Some(pc) = st.pop() {
-                    if self.mark[pc as usize] == self.gen { continue; }
-                    self.mark[pc as usize] = self.gen;
-                    match self.p[pc as usize] {
-                        I::Mat(_) => cur.push((pc, b)),
-                        I::Split(x, y) => { st.push(y); st.push(x); }
-                        I::Jmp(x) => st.push(x),
-                        I::Match => if best.map_or(true, |x| b <= x.0) { best = Some((b, i)); },
-                        I::At(a) => if self.at(a, s, i) { st.push(pc + 1) },
-                        _ => st.push(pc + 1),
+            let k = self.before(s, i).max(from);
+            let mut positive = true;
+            loop {
+                let pc = match st.pop() { Some(pc) => pc, None if positive => { positive = false; end }, _ => break };
+                if self.mark[pc] == self.gen { continue; }
+                self.mark[pc] = self.gen;
+                if pc == 1 { longer[i - from] = positive; }
+                for &q in &prev[pc] {
+                    match self.p[q] {
+                        I::Mat(m) => if i > from && self.hits(m as usize, decode(s, k, self.o.utf8).0) { next.push(q); },
+                        I::At(a) | I::Late(a) if !self.at(a, s, i, from) => {}
+                        _ => st.push(q),
                     }
                 }
             }
-            if i >= s.len() || cur.is_empty() && best.is_some() { return best; }
+            if i == from { break; }
+            core::mem::swap(&mut st, &mut next);
+            i = k;
+        }
+        longer
+    }
+    /// A shorter -w retry is anchored to the same match. GNU counts its
+    /// maximum length relative to the beginning of this search.
+    fn shorter(&mut self, s: &[u8], from: usize, b: usize, mut limit: usize) -> Option<(usize, usize)> {
+        while limit > b {
+            let (_, end) = self.sim(s, b, Pass::Short(limit))?;
+            if end == b { break; }
+            if self.at(A::Wr, s, end, b) { return Some((b, end)); }
+            limit = end.saturating_sub(from + 1);
+        }
+        None
+    }
+    /// Threads stay ordered by start, then by branch priority.
+    fn sim(&mut self, s: &[u8], from: usize, pass: Pass) -> Option<(usize, usize)> {
+        let (mut cur, mut nxt): (Vec<(u32, usize, bool)>, Vec<(u32, usize, bool)>) = (vec![], vec![]);
+        let mut best: Option<(usize, usize)> = None;
+        let candidate = self.check != Recheck::None && matches!(pass, Pass::Candidate | Pass::Short(_));
+        let limit = match pass { Pass::Short(end) | Pass::Verify(end) => Some(end), _ => None };
+        // An unconstrained accepting node precedes the clones made by each assertion.
+        let mut priority = 0;
+        let mut failed = false;
+        let mut disputed = None;
+        let mut overlap = 0;
+        let mut longer = vec![];
+        let mut st = vec![];
+        let mut i = from;
+        let mut seeds: Vec<(u32, usize, bool)> = vec![];
+        loop {
+            self.bump();
+            cur.clear();
+            if best.is_none() && (i == from || limit.is_none()) { seeds.push((0, i, false)); }
+            for &(pc, b, bad) in &seeds {
+                if best.map_or(false, |x| b > x.0) { break; }
+                st.push((pc, bad, 0u32));
+                while let Some((pc, bad, constrained)) = st.pop() {
+                    let k = pc as usize;
+                    // Re-entering an empty loop body still takes its exit before
+                    // the loop's other branch. Only branches and consuming states merge.
+                    if !candidate || matches!(self.p[k], I::Mat(_) | I::Split(..)) {
+                        if self.mark[k] == self.gen { continue; }
+                        self.mark[k] = self.gen;
+                    }
+                    match self.p[pc as usize] {
+                        I::Mat(_) => cur.push((pc, b, bad)),
+                        I::Split(x, y) => {
+                            let later = candidate && constrained == 0 && matches!(self.p[x as usize], I::Late(a) if !self.copied(a, s, i, b));
+                            let (x, y) = if later { (y, x) } else { (x, y) };
+                            st.push((y, bad, constrained)); st.push((x, bad, constrained));
+                        }
+                        I::Close(_, _, exit) if candidate && matches!(self.p[pc as usize + 1], I::Jmp(x) if self.mark[x as usize] == self.gen) => st.push((exit, bad, constrained)),
+                        I::Jmp(x) => st.push((x, bad, constrained)),
+                        I::Match => if (b < i || longer.is_empty() || !longer[b - from])
+                            && best.is_none_or(|(a, e)| b < a || b == a && (i > e || constrained < priority)) {
+                            best = Some((b, i)); failed = bad; priority = constrained;
+                        },
+                        I::At(A::Wl | A::Wr) if pass != Pass::Normal => st.push((pc + 1, bad, constrained)),
+                        I::Late(a) if constrained == 0 => {
+                            if self.copied(a, s, i, b) { st.push((pc + 1, bad, 0)); }
+                            else if candidate { st.push((pc + 1, true, 0)); }
+                        }
+                        I::At(A::BeforeLf) if i < s.len() => {
+                            if candidate && s[i] == b'\n' { st.push((pc + 1, true, pc + 1)); }
+                        }
+                        I::At(a) | I::Late(a) => if self.at(a, s, i, b) { st.push((pc + 1, bad, if constrained == 0 { pc + 1 } else { constrained })) }
+                            else if matches!(self.grep, Grep::Word | Grep::NullableWord) && a == A::Wr && b < i && best.is_some() { disputed = Some(b); },
+                        _ => st.push((pc + 1, bad, constrained)),
+                    }
+                }
+            }
+            if i >= s.len() || cur.is_empty() && best.is_some() || limit.is_some_and(|end| i >= end || cur.is_empty()) {
+                if failed {
+                    let (b, e) = best?;
+                    if self.check != Recheck::Retry { return None; }
+                    if self.sim(s, b, Pass::Verify(e)) == Some((b, e)) { return best; }
+                    if b == s.len() { return None; }
+                    i = b + decode(s, b, self.o.utf8).1;
+                } else if let Some(start) = disputed {
+                    let (b, e) = best?;
+                    if b == e && self.grep == Grep::NullableWord && longer.is_empty() {
+                        // Usually only a few bytes have to be revisited. Pay for
+                        // a reverse pass once retries would cost a whole scan.
+                        overlap += i - b;
+                        if start == b && overlap < s.len() - from { i = b + decode(s, b, self.o.utf8).1; }
+                        else { longer = self.nonempty(s, from); i = b; }
+                    } else if from > 0 && b < e && e < s.len() {
+                        if let Some(m) = self.shorter(s, from, b, s.len()) { return Some(m); }
+                        i = b + decode(s, b, self.o.utf8).1;
+                    } else { return best; }
+                } else { return best; }
+                best = None;
+                failed = false;
+                disputed = None;
+                seeds.clear();
+                continue;
+            }
             let (c, n) = self.class_at(s, i);
+            if limit.is_some_and(|end| i + n > end) { return best; }
             nxt.clear();
-            for &(pc, b) in &cur { if let I::Mat(m) = self.p[pc as usize] { if self.sigs[c][m as usize / 64] >> (m % 64) & 1 != 0 { nxt.push((pc + 1, b)); } } }
+            for &(pc, b, bad) in &cur { if let I::Mat(m) = self.p[pc as usize] { if self.sigs[c][m as usize / 64] >> (m % 64) & 1 != 0 { nxt.push((pc + 1, b, bad)); } } }
             core::mem::swap(&mut seeds, &mut nxt);
             i += n;
         }
@@ -587,15 +944,27 @@ impl Regex {
     fn walk(&mut self, s: &[u8], pc: u32, from: usize, goal: Goal, mut caps: Vec<usize>, memo: Option<usize>, budget: &mut usize) -> Option<(usize, Vec<usize>)> {
         let mut seen = if memo.is_some() { core::mem::take(&mut self.seen) } else { vec![] };
         let base = memo.unwrap_or(0);
-        let end = if let Goal::At(e) = goal { e } else { s.len() };
+        let end = match goal { Goal::At(e) | Goal::First(e) => e, Goal::Longest => s.len() };
         let mut slots: Vec<(usize, Vec<usize>)> = vec![(NIL, vec![]); self.slots];
         let mut best: Option<(usize, Vec<usize>)> = None;
+        let mut priority = Guard::Free;
+        let mut blocked = false;
+        let mut closed: Vec<Vec<(u32, bool)>> = if self.repeated != 0 { vec![vec![]; self.ngroup.min(9) + 1] } else { vec![] };
+        let mut replay = false;
         let mut st = core::mem::take(&mut self.stack);
         st.clear();
-        st.push(J::Go(pc, from));
-        'all: while let Some(j) = st.pop() {
-            let (mut pc, mut i) = match j {
-                J::Go(p, i) => (p, i),
+        st.push(J::Go(pc, from, false, Guard::Free));
+        'all: loop {
+            let Some(j) = st.pop() else {
+                if !replay || best.is_none() { break; }
+                // A later alternative reached an earlier copy. Recheck with
+                // the closing positions now known.
+                replay = false; best = None; blocked = false;
+                st.push(J::Go(pc, from, false, Guard::Free));
+                continue;
+            };
+            let (mut pc, mut i, mut bad, mut guard) = match j {
+                J::Go(p, i, bad, guard) => (p, i, bad, guard),
                 J::Cap(k, v) => { caps[k as usize] = v; continue; }
                 J::Slot(k, v) => { slots[k as usize] = v; continue; }
             };
@@ -603,7 +972,13 @@ impl Regex {
                 if i + self.last as usize >= s.len() && !matches!(self.p[pc as usize], I::Match) { self.touched = true; }
                 if memo.is_none() { if *budget == 0 { break 'all; } *budget -= 1; }
                 match self.p[pc as usize] {
-                    I::Mat(m) => { if i >= end { break; } let (c, n) = self.class_at(s, i); if self.sigs[c][m as usize / 64] >> (m % 64) & 1 == 0 { break; } i += n; pc += 1; }
+                    I::Mat(m) => {
+                        if i >= end { break; }
+                        let (c, n) = self.class_at(s, i);
+                        if i + n > end || self.sigs[c][m as usize / 64] >> (m % 64) & 1 == 0 { break; }
+                        if matches!(guard, Guard::Capture(_)) || guard == Guard::Multibyte && (n == 1 || matches!(self.mats[m as usize], Mat::Ch(_))) { break; }
+                        i += n; pc += 1; guard = Guard::Free;
+                    }
                     I::Split(a, b) => {
                         if let I::Mat(m) = self.p[a as usize] {
                             // The first choice can't start here.
@@ -615,19 +990,70 @@ impl Regex {
                             if seen[k / 64] >> (k % 64) & 1 != 0 { break; }
                             seen[k / 64] |= 1 << (k % 64);
                         }
-                        st.push(J::Go(b, i));
+                        st.push(J::Go(b, i, bad, guard));
                         pc = a;
                     }
                     I::Jmp(a) => pc = a,
-                    I::Save(k) => { st.push(J::Cap(k, caps[k as usize])); caps[k as usize] = i; pc += 1; }
-                    I::At(a) => { if !self.at(a, s, i) { break; } pc += 1; }
-                    I::Back(g) => {
-                        let (a, b) = (caps[g as usize * 2], caps[g as usize * 2 + 1]);
-                        if a == NIL || b == NIL || i + (b - a) > s.len() || !self.same(&s[a..b], &s[i..i + b - a]) { break; }
-                        i += b - a;
+                    I::Maybe(k) => {
+                        if i == from && caps[k as usize] == NIL { st.push(J::Cap(k, NIL)); caps[k as usize] = i; }
                         pc += 1;
                     }
-                    I::Open(k) => { let old = core::mem::replace(&mut slots[k as usize], (i, caps.clone())); st.push(J::Slot(k, old)); pc += 1; }
+                    I::Save(mut k) => {
+                        if guard == Guard::Capture(k) { guard = Guard::Multibyte; }
+                        // A reference inside a repeated group sees its last completed capture.
+                        if self.perl && self.back && k > 0 {
+                            let start = (self.ngroup as u32 * 2 + 1) + k / 2;
+                            if k % 2 == 0 { k = start; }
+                            else { st.push(J::Cap(k - 1, caps[k as usize - 1])); caps[k as usize - 1] = caps[start as usize]; }
+                        }
+                        st.push(J::Cap(k, caps[k as usize]));
+                        caps[k as usize] = if k % 2 == 1 && referenced(self.repeated, k / 2) {
+                            // Only the earliest copy closing here can supply a back-reference.
+                            let ends = &mut closed[k as usize / 2];
+                            if ends.len() <= i - from { ends.resize(i - from + 1, (NONE, false)); }
+                            let (first, empty) = &mut ends[i - from];
+                            let order = if guard == Guard::Free { pc } else { MAX_PROG as u32 + pc };
+                            if *first > order {
+                                replay |= *first != NONE && best.is_some();
+                                *first = order; *empty = false;
+                            }
+                            if *first < order { NIL } else { *empty |= caps[k as usize - 1] == i; i }
+                        } else { i };
+                        pc += 1;
+                    }
+                    I::Late(a) if guard == Guard::Free => {
+                        if !self.copied(a, s, i, from) { if self.check == Recheck::Retry { break; } bad = true; }
+                        pc += 1;
+                    }
+                    I::At(a) | I::MaybeAt(a, _) | I::Late(a) => {
+                        if !self.at(a, s, i, from) {
+                            if let I::MaybeAt(_, k) = self.p[pc as usize] {
+                                if self.o.utf8 && i < end && s[i] >= 128 && caps[k as usize - 1] == i && self.copied(a, s, i, from) {
+                                    guard = Guard::Capture(k); pc += 1; continue;
+                                }
+                            }
+                            if self.grep == Grep::NullableWord && a == A::Wr && i > from {
+                                blocked = true;
+                                if best.as_ref().is_some_and(|b| b.0 == from) { best = None; }
+                            }
+                            break;
+                        }
+                        if guard == Guard::Free && !matches!(a, A::Wl | A::Wr) { guard = Guard::At(pc); }
+                        pc += 1;
+                    }
+                    I::Back(..) | I::Match if matches!(guard, Guard::Capture(_) | Guard::Multibyte) => break,
+                    I::Back(g, fold) => {
+                        let (a, b) = (caps[g as usize * 2], caps[g as usize * 2 + 1]);
+                        if b == NIL && a == i && !self.perl && closed.get(g as usize).and_then(|v| v.get(i - from)).is_none_or(|&(pc, empty)| pc == NONE || empty) {
+                            bad = true; pc += 1; continue;
+                        }
+                        if b == NIL || a > b { break; }
+                        let Some(n) = self.back_len(&s[a..b], &s[i..end], fold) else { break; };
+                        i += n;
+                        if n != 0 { guard = Guard::Free; }
+                        pc += 1;
+                    }
+                    I::Open(k, keep) => { let old = core::mem::replace(&mut slots[k as usize], (i, if keep { caps.clone() } else { vec![] })); st.push(J::Slot(k, old)); pc += 1; }
                     I::Close(k, g, exit) => {
                         if slots[k as usize].0 != i { pc += 1; continue; }
                         if g > 0 && slots[k as usize].1[g as usize * 2 + 1] != NIL {
@@ -637,24 +1063,34 @@ impl Regex {
                     }
                     I::Sub(k, e) => {
                         let m = if let Sub::Behind(_, lo, hi) = k {
-                            let (mut at, mut n, mut m) = (i, 0, None);
-                            while m.is_none() && n <= hi {
-                                if n >= lo { m = self.walk(s, pc + 1, at, Goal::At(i), caps.clone(), None, budget); }
-                                if at == 0 { break; }
+                            let (mut at, mut n) = (i, 0);
+                            while at > 0 && n < hi {
+                                at = self.before(s, at);
                                 n += 1;
-                                at -= 1;
-                                while self.o.utf8 && at > 0 && s[at] & 0xC0 == 0x80 { at -= 1; }
                             }
-                            m
-                        } else { self.walk(s, pc + 1, i, Goal::First, caps.clone(), None, budget) };
+                            loop {
+                                if n < lo { break None; }
+                                let m = self.walk(s, pc + 1, at, Goal::At(i), caps.clone(), None, budget);
+                                if m.is_some() || n == lo { break m; }
+                                at += decode(s, at, self.o.utf8).1;
+                                n -= 1;
+                            }
+                        } else {
+                            let stop = if k == Sub::Atomic { end } else { s.len() };
+                            self.walk(s, pc + 1, i, Goal::First(stop), caps.clone(), None, budget)
+                        };
                         let neg = matches!(k, Sub::Ahead(true) | Sub::Behind(true, ..));
                         if m.is_some() == neg { break; }
                         if let Some((e, new)) = m { for c in 0..caps.len() { if caps[c] != new[c] { st.push(J::Cap(c as u32, caps[c])); caps[c] = new[c]; } } if k == Sub::Atomic { i = e; } }
                         pc = e;
                     }
                     I::Match | I::Fence => {
-                        if goal != Goal::Longest { if goal == Goal::First || i == end { best = Some((i, caps)); break 'all; } break; }
-                        if best.as_ref().map_or(true, |b| i > b.0) { best = Some((i, caps.clone())); }
+                        if blocked && i == from { break; }
+                        if goal != Goal::Longest { if matches!(goal, Goal::First(_)) || i == end { best = Some((i, caps)); break 'all; } break; }
+                        if best.as_ref().is_none_or(|b| i > b.0 || i == b.0 && (guard < priority || guard == priority && b.1.is_empty() && !bad)) {
+                            priority = guard;
+                            best = Some((i, if bad { vec![] } else { caps.clone() }));
+                        }
                         break;
                     }
                 }
@@ -664,12 +1100,19 @@ impl Regex {
         self.stack = st;
         best
     }
-    fn same(&self, a: &[u8], b: &[u8]) -> bool {
-        if a == b { return true; }
-        if !self.o.icase { return false; }
-        let mut i = 0;
-        while i < a.len() { let ((x, n), (y, m)) = (decode(a, i, self.o.utf8), decode(b, i, self.o.utf8)); if n != m || loc::upper(x) != loc::upper(y) { return false; } i += n; }
-        true
+    fn back_len(&self, a: &[u8], b: &[u8], fold: bool) -> Option<usize> {
+        if b.starts_with(a) { return Some(a.len()); }
+        if !fold { return None; }
+        if !self.o.utf8 { return a.eq_ignore_ascii_case(b.get(..a.len())?).then_some(a.len()); }
+        let key = |c| if self.perl { crate::perl::fold(c) } else { loc::upper(c) };
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() {
+            if j == b.len() { return None; }
+            let ((x, n), (y, m)) = (decode(a, i, true), decode(b, j, true));
+            if key(x) != key(y) { return None; }
+            i += n; j += m;
+        }
+        Some(j)
     }
     /// The bytes that a match can start with.
     fn firsts(&self) -> [bool; 256] {
@@ -682,7 +1125,7 @@ impl Regex {
                 I::Split(a, b) => st.extend([a, b]),
                 I::Jmp(a) => st.push(a),
                 I::Sub(k, e) => st.push(if k == Sub::Atomic { pc + 1 } else { e }),
-                I::Match | I::Fence | I::Back(_) => return [true; 256],
+                I::Match | I::Fence | I::Back(..) => return [true; 256],
                 _ => st.push(pc + 1),
             }
         }
@@ -693,7 +1136,7 @@ impl Regex {
         let mut budget = 50_000_000;
         let first = match &self.first { Some(f) => **f, None => { let f = self.firsts(); self.first = Some(Box::new(f)); f } };
         let mut w = 4096;
-        let none = vec![NIL; (self.ngroup + 1) * 2];
+        let none = vec![NIL; 2 + self.ngroup * if self.perl && self.back { 3 } else { 2 }];
         'window: loop {
             let base = from;
             let mut e = (from + w).min(s.len());
@@ -703,14 +1146,43 @@ impl Regex {
             loop {
                 while from < e && !first[s[from] as usize] { from += 1; }
                 self.touched = false;
-                let r = self.walk(&s[..e], 0, from, if self.perl { Goal::First } else { Goal::Longest }, none.clone(), memo, &mut budget);
+                let r = self.walk(&s[..e], 0, from, if self.perl { Goal::First(e) } else { Goal::Longest }, none.clone(), memo, &mut budget);
                 if self.touched && e < s.len() { if from == base { w *= 8; } continue 'window; }
-                if let Some((e, c)) = r { return Some((if c[0] == NIL { from } else { c[0] }, e, c)); }
+                if let Some((e, c)) = r {
+                    if c.is_empty() { return None; } // No valid path to the longest candidate.
+                    return Some((if c[0] == NIL { from } else { c[0] }, e, c));
+                }
                 if from >= s.len() || budget == 0 { self.spent = budget == 0; return None; }
                 from += decode(s, from, self.o.utf8).1;
                 if e < s.len() && from - base > w / 2 { continue 'window; }
             }
         }
+    }
+    /// Under -z glibc checks an internal newline when a consuming
+    /// instruction carries the anchor. The record still ends only at NUL.
+    fn record_anchors(&mut self) {
+        for pc in 0..self.p.len() {
+            match self.p[pc] {
+                I::At(A::Bol) => self.p[pc] = I::At(A::AfterLf),
+                I::Late(A::Bol) => self.p[pc] = I::Late(A::AfterLf),
+                I::MaybeAt(A::Eol, k) => self.p[pc] = I::MaybeAt(A::End, k),
+                I::At(A::Eol) => {
+                    if self.ngroup == 0 {
+                        let mut next = vec![];
+                        self.bump();
+                        self.close(pc as u32 + 1, false, false, &mut next, &mut vec![]);
+                        if next.iter().any(|&k| matches!(self.p[k as usize], I::Mat(m) if self.hits(m as usize, 10))) { continue; }
+                    } else if !self.back && !matches!(self.p[pc + 1], I::Match | I::Jmp(_)) && !matches!(self.p[pc + 1], I::Save(k) if k % 2 == 1) {
+                        self.p[pc] = I::At(A::BeforeLf);
+                        if self.check == Recheck::None { self.check = Recheck::Retry; }
+                        continue;
+                    }
+                    self.p[pc] = I::At(A::End);
+                }
+                _ => {}
+            }
+        }
+        self.lines();
     }
     /// Lets ^ and $ match at the lines within a text.
     pub fn lines(&mut self) { self.multi = true; self.word = true; self.need = None; }
@@ -721,9 +1193,30 @@ impl Regex {
     /// Start and end of the first match at or after `from`.
     pub fn find(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
         if let Some(l) = &self.lit { return crate::rt::memmem(&s[from..], l).map(|k| (from + k, from + k + l.len())); }
-        if self.back || self.perl { return self.slow(s, from).map(|m| (m.0, m.1)); }
-        if self.word { return self.sim(s, from); }
-        match self.dfa(s, from) { Ok(r) => r, Err(from) => { self.d.flushes = 0; self.sim(s, from) } }
+        if self.back || self.perl {
+            // After a broken byte PCRE sees a fresh subject, but not a line start.
+            let mut i = from;
+            while i < s.len() && self.skip_byte(s[i]) { i += 1; }
+            self.subject = if i > from { i } else { 0 };
+            return self.slow(s, i).map(|m| (m.0, m.1));
+        }
+        if self.keywords() { self.subject = from; }
+        if self.check != Recheck::None {
+            // Reconstruct the first path to the longest match before checking -w.
+            let mut at = from;
+            loop {
+                let (a, b) = self.sim(s, at, Pass::Candidate)?;
+                if !matches!(self.grep, Grep::Word | Grep::NullableWord) { return Some((a, b)); }
+                if self.at(A::Wl, s, a, a) {
+                    if self.at(A::Wr, s, b, a) { return Some((a, b)); }
+                    if let Some(m) = self.shorter(s, from, a, b.saturating_sub(from + 1)) { return Some(m); }
+                }
+                if a == s.len() { return None; }
+                at = a + decode(s, a, self.o.utf8).1;
+            }
+        }
+        if self.word { return self.sim(s, from, Pass::Normal); }
+        match self.dfa(s, from) { Ok(r) => r, Err(from) => { self.d.flushes = 0; self.sim(s, from, Pass::Normal) } }
     }
     pub fn exec(&mut self, s: &[u8]) -> Option<Caps> { self.exec_at(s, 0) }
     /// The first match at or after `from`, and its groups.

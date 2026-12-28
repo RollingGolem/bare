@@ -114,7 +114,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             Err(e) => say(&[b"failed to read the file specified in RIPGREP_CONFIG_PATH: ", f, b": ", &sys::strerr(e), format!(" (os error {})", e).as_bytes()]),
         }
     }
-    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: tty, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"<stdin>", utf8: true, stop: false, stdout: None, rg: None };
+    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, match_eol: false, names: None, nums: tty, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"<stdin>", utf8: true, stop: false, stdout: None, rg: None };
     let mut g = Rg { heading: tty, column: false, each: false, replace: None, matches: false, zero: false, limit: usize::MAX, preview: false, trim: false, pass: false, json: false, stats: false, multi: false, halt: false, files: false, sep: b":".to_vec(), dash: b"-".to_vec(), slash: None, paint: None, link: None, encoding: Encoding::Auto, pre: None, pre_globs: Globs::default(), zip: false, binary: false, depth: usize::MAX, one_fs: false, max_size: usize::MAX, order: 1 };
     let mut f = Filter { dot: true, vcs: true, exclude: true, parents: true, need_git: true, ..Default::default() };
     let (mut global, mut use_files, mut ignore_files): (bool, bool, Vec<&[u8]>) = (true, true, vec![]);

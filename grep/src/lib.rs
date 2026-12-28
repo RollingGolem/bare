@@ -8,7 +8,7 @@ mod search;
 mod show;
 mod walk;
 
-use bare::{cli::{self, say, Long, Options}, locale, prelude::*, regex::{Mode, Regex, Syn, Whole}, rt, scan::Scan, sys, thread};
+use bare::{cli::{self, say, Long, Options}, locale, prelude::*, regex::{Mode, Syn, Whole}, rt, scan::Scan, sys, thread};
 use ignore::{Filter, Rules};
 use search::{Bin, Colors, List, Opts, Searcher};
 
@@ -45,19 +45,62 @@ const LONG: &[Long] = &[
 fn die(m: &[&[u8]]) -> ! { cli::die(2, m) }
 const USAGE: &[u8] = b"Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n";
 fn usage() -> ! { let _ = sys::write_all(2, USAGE); cli::exit(2) }
+fn directories(arg: &[u8]) -> (bool, bool) {
+    let actions: [&[u8]; 3] = [b"read", b"recurse", b"skip"];
+    let mut choices = actions.into_iter().filter(|a| a.starts_with(arg));
+    let kind: &[u8] = match (choices.next(), choices.next()) {
+        (Some(a), None) => return (a == b"recurse", a == b"skip"),
+        (None, _) => b"invalid",
+        _ => b"ambiguous",
+    };
+    let mut msg = [kind, b" argument ", &cli::quote(arg), b" for ", &cli::quote(b"--directories"), b"\nValid arguments are:"].concat();
+    for a in actions { msg.extend(b"\n  - "); msg.extend(cli::quote(a)); }
+    say(&[&msg]);
+    let _ = sys::write_all(2, USAGE);
+    cli::exit(1)
+}
 /// A count that is too big to matter is as good as none.
 fn number(s: &[u8]) -> Option<i64> { let (neg, d) = match s { [b'-', d @ ..] => (true, d), [b'+', d @ ..] | d => (false, d) }; if d.is_empty() || !d.iter().all(|c| c.is_ascii_digit()) { return None; } let n = d.iter().fold(0i64, |n, c| n.saturating_mul(10).saturating_add((c - b'0') as i64)); Some(if neg { -n } else { n }) }
+
+/// PCRE validates the pattern before parsing it. With -w it ends in an ASCII assertion.
+fn invalid_utf8(s: &[u8], word: bool) -> ! {
+    let n = s[0].leading_ones() as usize;
+    let error = match n {
+        1 => "isolated byte with 0x80 bit set".into(),
+        7.. => "illegal byte (0xfe or 0xff)".into(),
+        _ if !word && n > s.len() => match n - s.len() { 1 => "1 byte missing at end".into(), k => format!("{k} bytes missing at end") },
+        _ => {
+            let bad = (1..n).find(|&k| !matches!(s.get(k), Some(0x80..=0xbf)));
+            if let Some(k) = bad { format!("byte {} top bits not 0x80", k + 1) }
+            else { match (s[0], s[1]) {
+                (0xc0 | 0xc1, _) | (0xe0, ..=0x9f) | (0xf0, ..=0x8f) | (0xf8, ..=0x87) | (0xfc, ..=0x83) => format!("overlong {n}-byte sequence"),
+                (0xed, _) => "code points 0xd800-0xdfff are not defined".into(),
+                _ if n > 4 => format!("{n}-byte character is not allowed (RFC 3629)"),
+                _ => "code points greater than 0x10ffff are not defined".into(),
+            } }
+        }
+    };
+    die(&[b"UTF-8 error: ", error.as_bytes()])
+}
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
     let mut mode = Mode { utf8: locale::cur(0).utf8, coll: if locale::cur(1).iso { locale::Coll::Iso } else { locale::Coll::Code }, icase: false };
 
-    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None, rg: None };
+    let mut o = Opts { invert: false, count: false, list: List::No, quiet: false, only: false, match_eol: false, names: None, nums: false, bytes: false, null: false, tab: false, before: None, after: None, max: usize::MAX, sep: Some(b"--".to_vec()), color: None, bin: Bin::Report, eol: b'\n', flush: false, silent: false, label: b"(standard input)", utf8: mode.utf8, stop: false, stdout: None, rg: None };
     let mut rules = Rules::default();
     let (mut syn, mut whole, mut keys): (Option<Syn>, Whole, Option<Vec<u8>>) = (None, Whole::No, None);
-    // Its older names say which patterns they mean.
-    match cli::base(cli::name()) { b"egrep" => syn = Some(Syn::Ere), b"fgrep" => syn = Some(Syn::Fixed), _ => {} }
+    // Fedora's wrappers warn once, then all diagnostics come from grep.
+    let name = cli::base(cli::name());
+    if matches!(name, b"egrep" | b"fgrep") {
+        let (matcher, flag) = if name == b"egrep" { (Syn::Ere, b"-E") } else { (Syn::Fixed, b"-F") };
+        cli::set_name(name);
+        say(&[b"warning: ", name, b" is obsolescent; using grep ", flag]);
+        cli::set_name(b"grep");
+        syn = Some(matcher);
+    }
     let (mut recurse, mut follow, mut skip_dirs, mut color, mut around) = (false, false, false, false, None::<usize>);
+    let mut max = i64::MAX;
     // Where in keys the patterns of each -e or -f start, and the file.
     let mut sources: Vec<(usize, &[u8])> = vec![];
     let mut keys_add = |keys: &mut Option<Vec<u8>>, p: &[u8], file: &'static [u8]| { let k = keys.get_or_insert_with(Vec::new); sources.push((k.len(), file)); k.extend_from_slice(p); k.push(b'\n'); };
@@ -82,13 +125,13 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                         // An empty file holds no patterns.
                         if t.is_empty() { keys.get_or_insert_with(Vec::new); } else { if t.last() == Some(&b'\n') { t.pop(); } keys_add(&mut keys, &t, arg); }
                     }
-                    b'i' | b'y' => mode.icase = true, b'v' => o.invert = true, b'w' => if whole == Whole::No { whole = Whole::Word }, b'x' => whole = Whole::Line, b'z' => o.eol = 0,
+                    b'i' | b'y' => mode.icase = true, b'v' => o.invert = true, b'w' => { o.match_eol = true; if whole == Whole::No { whole = Whole::Word } }, b'x' => whole = Whole::Line, b'z' => o.eol = 0,
                     b's' => o.silent = true, b'c' => o.count = true, b'l' => o.list = List::With, b'L' => o.list = List::Without, b'q' => o.quiet = true, b'o' => o.only = true,
-                    b'm' => o.max = match number(arg) { Some(n) => if n < 0 { usize::MAX } else { n as usize }, None => die(&[b"invalid max count"]) },
+                    b'm' => max = number(arg).unwrap_or_else(|| die(&[b"invalid max count"])),
                     b'b' => o.bytes = true, b'n' => o.nums = true, b'H' => o.names = Some(true), b'h' => o.names = Some(false), b'T' => o.tab = true, b'Z' => o.null = true,
                     b'a' => o.bin = Bin::Text, b'I' => o.bin = Bin::Skip, b'U' | b'u' | b'J' => {}
-                    b'r' => { recurse = true; follow = false; } b'R' => { recurse = true; follow = true; }
-                    b'd' => match arg { b"read" => (recurse, skip_dirs) = (false, false), b"skip" => (recurse, skip_dirs) = (false, true), b"recurse" => (recurse, skip_dirs) = (true, false), _ => { say(&[b"invalid argument '", arg, b"' for '--directories'\nValid arguments are:\n  - 'read'\n  - 'recurse'\n  - 'skip'"]); let _ = sys::write_all(2, USAGE); cli::exit(1) } },
+                    b'r' | b'R' => { recurse = true; follow |= opt == b'R' as u32; }
+                    b'd' => (recurse, skip_dirs) = directories(arg),
                     b'D' => match arg { b"read" => rules.devices = Some(true), b"skip" => rules.devices = Some(false), _ => die(&[b"unknown devices method"]) },
                     b'V' => { let _ = sys::write_all(1, concat!("grep (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU grep 3.12\n").as_bytes()); return 0; }
                     _ => opts.invalid(opt),
@@ -105,6 +148,10 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             }
     }
     let mut files = opts.free;
+    let out = if o.quiet { None } else { sys::do_fstat(1) };
+    let null = out.is_some_and(|s| s.mode & sys::S_IFMT == 0o020000 && s.rdev == 0x103);
+    if o.quiet || null { o.list = List::No; }
+    if o.quiet || null || o.list != List::No { o.count = false; }
     o.before = o.before.or(around);
     o.after = o.after.or(around);
     let keys = match keys { Some(k) => k, None => { if files.is_empty() { usage() } [files.remove(0), b"\n"].concat() } };
@@ -113,15 +160,20 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     // Patterns end at newlines, and one given twice counts once.
     let mut pats: Vec<&[u8]> = if keys.is_empty() { vec![] } else { keys[..keys.len() - 1].split(|&c| c == b'\n').collect() };
     if pats.len() > 1 { let mut seen = alloc::collections::BTreeSet::new(); pats.retain(|p| seen.insert(*p)); }
-    if (o.max == 0 || pats.is_empty() && !o.invert || o.invert && whole == Whole::No && pats == [b""]) && o.list != List::Without { return 1; }
+    if (max == 0 || pats.is_empty() && !o.invert || o.invert && whole == Whole::No && pats == [b""]) && o.list != List::Without { return 1; }
+    // GNU counts inverted runs up to the signed limit. Listing tests for a hit first.
+    o.max = match max { i64::MAX => usize::MAX, ..0 if o.invert && o.list == List::No => 0, ..0 => i64::MAX as usize, n => n as usize };
     let mut syn = syn.unwrap_or(Syn::Bre);
     if syn == Syn::Perl && pats.len() > 1 { die(&[b"the -P option only supports a single pattern"]) }
     // No pattern matches nothing, like one that no line can contain.
     let eol = [o.eol];
     if pats.is_empty() { syn = Syn::Fixed; pats.push(&eol); }
+    if syn == Syn::Perl && mode.utf8 {
+        if let Err(e) = core::str::from_utf8(pats[0]) { invalid_utf8(&pats[0][e.valid_up_to()..], whole == Whole::Word); }
+    }
     // `\-` is how many a script keeps a pattern from looking like an option.
-    if matches!(syn, Syn::Bre | Syn::Ere) && pats[0].starts_with(b"\\-") { pats[0] = &pats[0][1..]; }
-    let re = match Regex::any(&pats, mode, syn, whole) {
+    if sources.is_empty() && matches!(syn, Syn::Bre | Syn::Ere) && pats[0].starts_with(b"\\-") { pats[0] = &pats[0][1..]; }
+    let scan = match Scan::grep(&pats, mode, syn, whole, o.only || color, o.eol) {
         Ok(r) => r,
         Err(bad) => {
             for (i, e) in bad {
@@ -133,16 +185,15 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             return 2;
         }
     };
-    for w in &re.warn { say(&[b"warning: ", w.as_bytes()]); }
+    // With both -w and -x, GNU's regex matcher includes the record terminator.
+    o.match_eol &= whole == Whole::Line && syn != Syn::Perl && !scan.re.keywords();
+    for w in &scan.re.warn { say(&[b"warning: ", w.as_bytes()]); }
 
-    let out = sys::do_fstat(1);
-    let null = out.map_or(false, |s| s.mode & sys::S_IFMT == 0o020000 && s.rdev == 0x103);
     if let Some(s) = out { if s.mode & sys::S_IFMT == sys::S_IFREG { o.stdout = Some((s.dev, s.ino)); } }
-    o.stop = o.quiet || o.list != List::No || null;
+    o.stop = o.quiet || o.list != List::No || null && o.max == usize::MAX;
     o.flush |= out.map_or(false, |s| s.mode & sys::S_IFMT == 0o020000) && !null;
     let dot = files.is_empty() && recurse;
     if files.is_empty() { files.push(if recurse { b"." } else { b"-" }); }
     o.names = Some(o.names.unwrap_or(files.len() > 1 || recurse && sys::is_dir(files[0])));
-    let scan = Scan::new(re, o.eol);
     Box::leak(Box::new(walk::Walk::new(o, rules, recurse, follow, skip_dirs, dot, thread::cpus()))).run(Searcher::new(scan), &files)
 }

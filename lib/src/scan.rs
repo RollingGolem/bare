@@ -3,7 +3,7 @@
 // lines it turns up, or on everything if no sequence is rare enough, a DFA over bytes that runs across line ends.
 use crate::prelude::*;
 use crate::locale::{self as loc, decode, Coll};
-use crate::regex::{El, Mat, Mode, Node, Regex, Sub, A, I, INF};
+use crate::regex::{El, Mat, Mode, Node, Regex, Sub, Syn, Whole, A, I, INF};
 use crate::rt::{align, has, memchr, memrchr, pair, Rare};
 use alloc::collections::BTreeMap;
 use core::arch::x86_64::*;
@@ -94,7 +94,7 @@ impl Finder<'_> {
             Node::At(_) | Node::Keep | Node::Sub(Sub::Ahead(_) | Sub::Behind(..), _) => { self.sure = false; (Some(vec![vec![]]), None) }
             Node::Sub(_, a) => { self.sure = false; self.walk(a) }
             Node::Group(_, a) => self.walk(a),
-            Node::Back(_) => (None, None),
+            Node::Back(..) => (None, None),
             Node::Cat(v) => self.cat(&v.iter().collect::<Vec<_>>()),
             Node::Rep(a, lo, hi, _) if lo == hi && *lo <= 16 => self.cat(&vec![&**a; *lo as usize]),
             Node::Rep(a, 0, 1, _) => (self.walk(a).0.filter(|x| x.len() < 8).map(|mut x| { x.push(vec![]); x }), None),
@@ -255,20 +255,33 @@ const NEW: u32 = u32::MAX;
 const HIT: u32 = u32::MAX - 1;
 /// Nothing more can match on this line.
 const LOST: u32 = u32::MAX - 2;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+struct Word { inner: bool, outer: bool }
 /// Instructions that wait for the next character, whether the line starts here or a word character came before, and the start of an unfinished one.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct State { pcs: Vec<u32>, start: bool, word: bool, part: ([u8; 3], u8) }
+struct State { pcs: Vec<u32>, start: bool, word: Word, part: ([u8; 3], u8) }
 #[derive(Clone)]
 pub struct Scan {
-    pub re: Regex, eol: u8, vec: Option<Vectors>, /** Bytes read by the DFA and in all, while vec narrows things down. */ work: (usize, usize),
+    pub re: Regex, exact: Vec<Regex>, eol: u8, vec: Option<Vectors>, /** Bytes read by the DFA and in all, while vec narrows things down. */ work: (usize, usize),
     class: [u8; 256], byte: Vec<u8>, trans: Vec<u32>, states: Vec<State>, index: BTreeMap<State, u32>, held: usize,
     words: bool, anchored: bool, /** Every line matches. */ all: bool, /** Hits need the real engine. */ confirm: bool,
 }
 impl Scan {
+    pub fn grep(pats: &[&[u8]], o: Mode, syn: Syn, whole: Whole, details: bool, eol: u8) -> Result<Scan, Vec<(usize, &'static str)>> {
+        let (r, exact, check) = Regex::grep(pats, o, syn, whole, details, eol == 0)?;
+        let mut scan = Self::new(r, eol);
+        scan.exact = exact;
+        scan.confirm |= check;
+        Ok(scan)
+    }
+    pub fn span(&mut self, s: &[u8], from: usize) -> Option<(usize, usize)> {
+        if self.exact.is_empty() { return self.re.find(s, from); }
+        self.exact.iter_mut().filter_map(|r| r.find(s, from)).min_by_key(|&(a, b)| (a, core::cmp::Reverse(b)))
+    }
     pub fn new(mut re: Regex, eol: u8) -> Scan {
         let vec = re.need.take().filter(|_| has(1)).map(|n| Vectors::new(n, eol));
         let words = re.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
-        let confirm = re.p.iter().any(|i| matches!(i, I::Back(_) | I::Sub(..)));
+        let confirm = re.p.iter().any(|i| matches!(i, I::Back(..) | I::Sub(..)));
         let mut class = [0; 256];
         let mut byte = vec![eol];
         // ASCII bytes that no part of the pattern tells apart share a class.
@@ -279,9 +292,10 @@ impl Scan {
             let k = if kind.0 == u16::MAX { None } else { (1..kinds.len()).find(|&k| kinds[k] == kind) };
             class[b as usize] = k.unwrap_or_else(|| { kinds.push(kind); byte.push(b); byte.len() - 1 }) as u8;
         }
-        let mut s = Scan { re, eol, vec, work: (0, 0), class, byte, trans: vec![], states: vec![], index: BTreeMap::new(), held: 0, words, anchored: false, all: false, confirm };
+        let mut s = Scan { re, exact: vec![], eol, vec, work: (0, 0), class, byte, trans: vec![], states: vec![], index: BTreeMap::new(), held: 0, words, anchored: false, all: false, confirm };
         let mut v = vec![];
-        s.anchored = [false, true].iter().all(|&w| { s.re.bump(); !s.close(0, (false, w), None, &mut v) && v.is_empty() });
+        let words = [Word::default(), Word { inner: true, outer: true }, Word { inner: true, outer: false }];
+        s.anchored = words.into_iter().all(|w| { s.re.bump(); !s.close(0, (false, w), None, &mut v) && v.is_empty() });
         s.reset();
         s
     }
@@ -289,9 +303,9 @@ impl Scan {
         self.trans.clear(); self.states.clear(); self.index.clear(); self.held = 0;
         let mut pcs = vec![];
         self.re.bump();
-        self.all = self.close(0, (true, false), None, &mut pcs);
+        self.all = self.close(0, (true, Word::default()), None, &mut pcs);
         pcs.sort_unstable();
-        self.add(State { pcs, start: true, word: false, part: ([0; 3], 0) });
+        self.add(State { pcs, start: true, word: Word::default(), part: ([0; 3], 0) });
     }
     fn add(&mut self, s: State) -> u32 {
         let k = self.trans.len() as u32;
@@ -303,7 +317,7 @@ impl Scan {
     }
     /// Adds what's reachable from pc without a character. Assertions about the next one wait, unless it's known, as
     /// (line end, word character). True if that is a match.
-    fn close(&mut self, pc: u32, before: (bool, bool), next: Option<(bool, bool)>, out: &mut Vec<u32>) -> bool {
+    fn close(&mut self, pc: u32, before: (bool, Word), next: Option<(bool, Word)>, out: &mut Vec<u32>) -> bool {
         let mut st = vec![pc];
         while let Some(pc) = st.pop() {
             if self.re.mark[pc as usize] == self.re.gen { continue; }
@@ -311,15 +325,15 @@ impl Scan {
             match self.re.p[pc as usize] {
                 I::Mat(_) => out.push(pc),
                 // Could be anything, so it's a repeat of any character.
-                I::Back(_) => { out.push(pc); st.push(pc + 1); }
+                I::Back(..) => { out.push(pc); st.push(pc + 1); }
                 I::Split(a, b) => { st.push(b); st.push(a); }
                 I::Jmp(a) | I::Sub(Sub::Ahead(_) | Sub::Behind(..), a) => st.push(a),
                 I::Match => return true,
                 I::At(A::Bol | A::Start) => if before.0 { st.push(pc + 1) },
-                I::At(A::Wl) => if !before.1 { st.push(pc + 1) },
+                I::At(A::Wl) => if !before.1.outer { st.push(pc + 1) },
                 I::At(a) => match next {
-                    None => if !(a == A::Ws && before.1 || a == A::We && !before.1) { out.push(pc) },
-                    Some((end, w)) => if match a { A::Eol | A::End => end, A::Wb => before.1 != w, A::Nwb => before.1 == w, A::Ws => !before.1 && w, A::We => before.1 && !w, _ => !w } { st.push(pc + 1) },
+                    None => if !(a == A::Ws && before.1.inner || a == A::We && !before.1.inner) { out.push(pc) },
+                    Some((end, w)) => if match a { A::Eol | A::End => end, A::Wb => before.1.inner != w.inner, A::Nwb => before.1.inner == w.inner, A::Ws => !before.1.inner && w.inner, A::We => before.1.inner && !w.inner, _ => !w.outer } { st.push(pc + 1) },
                 },
                 _ => st.push(pc + 1),
             }
@@ -327,14 +341,15 @@ impl Scan {
         false
     }
     /// Settles what waited for the next character. None if that is a match.
-    fn settle(&mut self, s: &State, next: (bool, bool)) -> Option<Vec<u32>> {
+    fn settle(&mut self, s: &State, next: (bool, Word)) -> Option<Vec<u32>> {
         let mut v = vec![];
         self.re.bump();
         for &pc in &s.pcs { if let I::At(_) = self.re.p[pc as usize] { if self.close(pc, (s.start, s.word), Some(next), &mut v) { return None; } } else { v.push(pc); } }
         Some(v)
     }
     fn step(&mut self, s: &State, c: u32) -> Option<State> {
-        let word = self.words && self.re.is_word(c);
+        let outer = self.words && self.re.is_word(c);
+        let word = Word { outer, inner: outer || self.words && (0xDC80..0xDD00).contains(&c) && self.re.boundary_word(c) };
         let v = self.settle(s, (false, word))?;
         let mut pcs = vec![];
         self.re.bump();
@@ -349,12 +364,13 @@ impl Scan {
     }
     /// The state after one more byte.
     fn feed(&mut self, s: &State, b: u8) -> u32 {
+        if s.start && s.part.1 == 0 && self.re.skip_byte(b) { return 0; }
         let mut s = s.clone();
         let mut q = s.part.0[..s.part.1 as usize].to_vec();
         q.push(b);
         s.part = ([0; 3], 0);
         while !q.is_empty() {
-            if q[0] == self.eol { return if self.settle(&s, (true, false)).is_none() { HIT } else { 0 }; }
+            if q[0] == self.eol { return if self.settle(&s, (true, Word::default())).is_none() { HIT } else { 0 }; }
             let want = match q[0] { 0xC2..=0xDF => 2, 0xE0..=0xEF => 3, 0xF0..=0xF4 => 4, _ => 1 };
             if self.re.o.utf8 && q.len() < want && q[1..].iter().all(|b| b & 0xC0 == 0x80) {
                 s.part.1 = q.len() as u8;
@@ -425,7 +441,7 @@ impl Scan {
                 }
             } else { i = self.dfa(s, i)?; }
             let (a, b) = self.line(s, from, i);
-            if !self.confirm || self.re.find(&s[a..b], 0).is_some() { return Some((a, b)); }
+            if !self.confirm && !self.re.skip_byte(s[a]) || self.span(&s[a..b], 0).is_some() { return Some((a, b)); }
             from = b + 1;
             i = from;
         }

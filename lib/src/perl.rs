@@ -9,6 +9,9 @@ use crate::unicode::{invert as others, property};
 #[derive(Clone, Copy, Default)]
 struct Flags { i: bool, m: bool, s: bool, x: bool, lazy: bool, ascii: bool }
 fn one(c: u32) -> El { El::R(c, c) }
+pub(crate) fn fold(c: u32) -> u32 {
+    match c { 0x130 | 0x131 => c, _ => loc::upper(loc::lower(c)) }
+}
 /// The set a letter after a backslash stands for, and whether it's negated.
 fn escape(c: u8) -> Option<(Vec<El>, bool)> {
     let cl = |n| El::Class(loc::class(n).unwrap());
@@ -25,23 +28,90 @@ fn invert(els: &[El]) -> Option<Vec<El>> {
     o.push(El::R(at, 0x10FFFF));
     Some(o)
 }
-/// The fewest and most characters a part matches, if there is a limit.
-fn width(n: &Node) -> Option<(u32, u32)> {
-    Some(match n {
+/// The shortest and longest lookbehind in characters.
+type Width = R<(u32, u32)>;
+const UNBOUNDED: &str = "length of lookbehind assertion is not limited";
+const NO_GROUP: &str = "reference to non-existent subpattern";
+fn width(n: &Node, group: &mut dyn FnMut(u32) -> Width) -> Width {
+    Ok(match n {
         Node::Mat(_) => (1, 1),
-        Node::Cat(v) => { let mut t = (0, 0); for n in v { let w = width(n)?; t = (t.0 + w.0, t.1 + w.1); } t }
-        Node::Alt(v) => { let mut t = width(&v[0])?; for n in v { let w = width(n)?; t = (t.0.min(w.0), t.1.max(w.1)); } t }
-        Node::Group(_, a) | Node::Sub(Sub::Atomic, a) => width(a)?,
-        Node::Rep(a, lo, hi, _) if *hi != INF => { let w = width(a)?; (w.0 * lo, w.1.saturating_mul(*hi)) }
-        Node::Rep(..) | Node::Back(_) => return None,
+        Node::Cat(v) => {
+            let (mut a, mut b) = (0u32, 0u32);
+            for n in v { let (x, y) = width(n, group)?; a = a.saturating_add(x); b = b.saturating_add(y); }
+            (a, b)
+        }
+        Node::Alt(v) => {
+            let (mut a, mut b) = (INF, 0);
+            for n in v { let (x, y) = width(n, group)?; a = a.min(x); b = b.max(y); }
+            (a, b)
+        }
+        Node::Group(k, _) | Node::Back(k, _) => group(*k)?,
+        Node::Sub(Sub::Atomic, a) => width(a, group)?,
+        Node::Sub(Sub::Behind(..), a) => { width(a, group)?; (0, 0) }
+        Node::Rep(a, lo, hi, _) => {
+            let (x, y) = width(a, group)?;
+            if *hi == INF && !matches!(**a, Node::Sub(Sub::Ahead(_), _)) { return Err(UNBOUNDED); }
+            (x.saturating_mul(*lo), y.saturating_mul(*hi))
+        }
         _ => (0, 0),
     })
 }
+/// References can point forward. Resolve each group once, leaving cycles unbounded.
+fn lookbehinds(n: &mut Node, count: usize) -> R<()> {
+    fn collect<'a>(n: &'a Node, bodies: &mut [Option<&'a Node>]) {
+        match n {
+            Node::Cat(v) | Node::Alt(v) => for a in v { collect(a, bodies); },
+            Node::Group(k, a) => { bodies[*k as usize] = Some(a); collect(a, bodies); }
+            Node::Sub(_, a) | Node::Rep(a, ..) => collect(a, bodies),
+            _ => {}
+        }
+    }
+    fn size(k: usize, bodies: &mut [Option<&Node>], sizes: &mut [Width], depth: usize) -> Width {
+        if k >= sizes.len() { return Err(NO_GROUP); }
+        if depth > 200 { return Err(UNBOUNDED); }
+        if let Some(a) = bodies[k].take() { sizes[k] = width(a, &mut |j| size(j as usize, bodies, sizes, depth + 1)); }
+        sizes[k]
+    }
+    fn check(n: &mut Node, sizes: &mut [Width]) -> R<()> {
+        match n {
+            Node::Cat(v) | Node::Alt(v) => for a in v { check(a, sizes)?; },
+            Node::Sub(Sub::Behind(_, lo, hi), a) => {
+                let branches = match &**a { Node::Alt(v) => &v[..], n => core::slice::from_ref(n) };
+                let mut variable = false;
+                *lo = INF;
+                for b in branches {
+                    let (x, y) = width(b, &mut |k| sizes.get(k as usize).copied().unwrap_or(Err(NO_GROUP)))?;
+                    if y > 65535 { return Err("lookbehind assertion is too long"); }
+                    variable |= x != y;
+                    *lo = (*lo).min(x); *hi = (*hi).max(y);
+                }
+                if variable && *hi > 255 { return Err("branch too long in variable-length lookbehind assertion"); }
+                check(a, sizes)?;
+            }
+            Node::Group(k, a) => {
+                let w = core::mem::replace(&mut sizes[*k as usize], Err(UNBOUNDED));
+                check(a, sizes)?;
+                sizes[*k as usize] = w;
+            }
+            Node::Sub(_, a) | Node::Rep(a, ..) => check(a, sizes)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut sizes = vec![Err(UNBOUNDED); count + 1];
+    if count > 0 {
+        let mut bodies = vec![None; sizes.len()];
+        collect(n, &mut bodies);
+        for k in 1..=count { let _ = size(k, &mut bodies, &mut sizes, 0); }
+    }
+    check(n, &mut sizes)
+}
 impl<'a> Parser<'a> {
     pub(crate) fn perl(&mut self) -> R<Node> {
-        let n = self.p_alt(&mut Flags { i: self.icase, ascii: self.syn == Syn::Rust && !self.o.utf8, ..Default::default() })?;
+        let mut n = self.p_alt(&mut Flags { i: self.icase, ascii: self.syn == Syn::Rust && !self.o.utf8, ..Default::default() })?;
         if self.i < self.s.len() { return Err(if self.syn == Syn::Rust { "unopened group" } else { "unmatched closing parenthesis" }); }
-        if self.far > self.ngroup { return Err("reference to non-existent subpattern"); }
+        if self.behind { lookbehinds(&mut n, self.ngroup as usize)?; }
+        if self.far > self.ngroup { return Err(NO_GROUP); }
         Ok(n)
     }
     fn p_alt(&mut self, f: &mut Flags) -> R<Node> {
@@ -59,7 +129,10 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 if self.at(b"\\E") { self.i += 2; continue; }
-                if let Some(a) = self.p_atom(f)? { let a = self.p_reps(a, f.lazy)?; c.push(a); }
+                if let Some(a) = self.p_atom(f)? {
+                    let a = if b == b'(' && matches!(a, Node::At(_) | Node::Keep | Node::Alt(_)) { Node::Cat(vec![a]) } else { a };
+                    c.push(self.p_reps(a, f.lazy)?);
+                }
             }
             v.push(if c.len() == 1 { c.pop().unwrap() } else { Node::Cat(c) });
             if self.peek() != Some(b'|') { break; }
@@ -69,7 +142,7 @@ impl<'a> Parser<'a> {
     }
     fn p_reps(&mut self, mut a: Node, lazy: bool) -> R<Node> {
         let mut again = false;
-        while let Some((lo, hi, e)) = self.repeat()? {
+        while let Some((lo, hi, e)) = self.repeat(true)? {
             let rust = self.syn == Syn::Rust;
             if !rust && (matches!(a, Node::At(_) | Node::Keep) || again) { return Err("quantifier does not follow a repeatable item"); }
             self.i = e;
@@ -84,7 +157,7 @@ impl<'a> Parser<'a> {
     }
     /// A character, in every case it has if case is ignored.
     fn lit(&mut self, c: u32, f: &Flags) -> Node {
-        let v = if f.i && self.o.utf8 { loc::folds(c) } else if f.i && c < 128 { vec![c, loc::upper(c), loc::lower(c)] } else { vec![c] };
+        let v = if f.i && self.o.utf8 { let mut v = loc::folds(c); v.retain(|&x| fold(x) == fold(c)); v } else if f.i && c < 128 { vec![c, loc::upper(c), loc::lower(c)] } else { vec![c] };
         if v.iter().all(|x| *x == c) { return self.mat(Mat::Ch(c)); }
         self.set(false, v.into_iter().map(one).collect())
     }
@@ -166,9 +239,8 @@ impl<'a> Parser<'a> {
     fn look(&mut self, f: &Flags, behind: bool, neg: bool) -> R<Node> {
         let n = self.body(f)?;
         if !behind { return Ok(Node::Sub(Sub::Ahead(neg), Box::new(n))); }
-        let (lo, hi) = width(&n).ok_or("length of lookbehind assertion is not limited")?;
-        if hi > 255 { return Err("branch too long in variable-length lookbehind assertion"); }
-        Ok(Node::Sub(Sub::Behind(neg, lo, hi), Box::new(n)))
+        self.behind = true;
+        Ok(Node::Sub(Sub::Behind(neg, 0, 0), Box::new(n)))
     }
     fn p_atom(&mut self, f: &mut Flags) -> R<Option<Node>> {
         let c = self.s[self.i];
@@ -198,7 +270,7 @@ impl<'a> Parser<'a> {
                     self.names.push((name, n));
                     return self.capture(f).map(Some);
                 }
-                if take(b"P=") { let n = self.name()?; return self.named(n).map(Some); }
+                if take(b"P=") { let n = self.name()?; return self.named(n, f.i).map(Some); }
                 let (mut on, old) = (true, *f);
                 loop {
                     let Some(c) = self.peek() else { return Err("missing closing parenthesis") };
@@ -206,7 +278,11 @@ impl<'a> Parser<'a> {
                     match c { b'^' => *f = Flags::default(), b'-' => on = false, b'i' => f.i = on, b'm' => f.m = on, b'x' => f.x = on, b's' => f.s = on, b'n' => {} b'U' => f.lazy = on, b'u' => f.ascii = !on, b'R' => {} b')' => return Ok(None), b':' => { let n = self.body(f); *f = old; return n.map(Some); } _ => return Err(if self.syn == Syn::Rust { "unrecognized flag" } else { "unrecognized character after (? or (?-" }) }
                 }
             }
-            b'(' if self.at(b"*") => return Err("(*VERB) not recognized or malformed"),
+            b'(' if self.at(b"*") => return Err(match self.s.get(self.i + 1) {
+                None | Some(b')') => "quantifier does not follow a repeatable item",
+                Some(b'a'..=b'z') => "(*alpha_assertion) not recognized",
+                _ => "(*VERB) not recognized or malformed",
+            }),
             b'(' => self.capture(f)?,
             b'\\' => return self.p_escape(f).map(Some),
             // Without Unicode a character is still one thing, though several bytes.
@@ -221,7 +297,7 @@ impl<'a> Parser<'a> {
         while let Some(c) = self.peek() { self.i += 1; if matches!(c, b'>' | b'}' | b'\'' | b')') { return Ok(&self.s[st..self.i - 1]); } }
         Err("syntax error in subpattern name (missing terminator?)")
     }
-    fn named(&mut self, n: &[u8]) -> R<Node> { self.names.iter().find(|x| x.0 == n).map(|x| Node::Back(x.1)).ok_or("reference to non-existent subpattern") }
+    fn named(&mut self, n: &[u8], fold: bool) -> R<Node> { self.names.iter().find(|x| x.0 == n).map(|x| Node::Back(x.1, fold)).ok_or(NO_GROUP) }
     fn p_escape(&mut self, f: &Flags) -> R<Node> {
         let Some(c) = self.peek() else { return Err("\\ at end of pattern") };
         self.i += 1;
@@ -237,10 +313,10 @@ impl<'a> Parser<'a> {
             b'X' => self.mat(Mat::Any),
             b'R' => { let (e, _) = escape(b'v').unwrap(); let (r, n, v) = (self.mat(Mat::Ch(13)), self.mat(Mat::Ch(10)), self.set(false, e)); Node::Alt(vec![Node::Cat(vec![r, n]), v]) }
             b'p' | b'P' => { let (mut v, neg) = self.property(c == b'P')?; if f.i { loc::fold_set(&mut v); } self.ranges(if neg { others(&v) } else { v }) }
-            b'k' => { self.i += 1; let n = self.name()?; self.named(n)? }
+            b'k' => { self.i += 1; let n = self.name()?; self.named(n, f.i)? }
             b'g' => {
                 let n = if self.peek() == Some(b'{') { self.i += 1; self.name()? } else { let st = self.i; while matches!(self.peek(), Some(b'0'..=b'9' | b'-')) { self.i += 1; } &self.s[st..self.i] };
-                match core::str::from_utf8(n).unwrap_or("").parse::<i32>() { Ok(n) => self.back(if n < 0 { self.ngroup as i32 + 1 + n } else { n })?, _ => self.named(n)? }
+                match core::str::from_utf8(n).unwrap_or("").parse::<i32>() { Ok(n) => self.back(if n < 0 { self.ngroup as i32 + 1 + n } else { n }, f.i)?, _ => self.named(n, f.i)? }
             }
             b'1'..=b'9' => {
                 let st = self.i - 1;
@@ -248,12 +324,12 @@ impl<'a> Parser<'a> {
                 let n = core::str::from_utf8(&self.s[st..self.i]).unwrap().parse().unwrap_or(i32::MAX);
                 // From 10 up it's octal, unless there are that many groups.
                 if n > 9 && n as usize > (0..self.s.len()).filter(|&k| self.s[k] == b'(' && self.s.get(k + 1) != Some(&b'?') && (k == 0 || self.s[k - 1] != b'\\')).count() { self.i = st; let c = self.digits(3, 8); return Ok(self.lit(c, f)); }
-                self.back(n)?
+                self.back(n, f.i)?
             }
             _ => { let c = self.p_char(c)?; self.lit(c, f) }
         })
     }
-    fn back(&mut self, n: i32) -> R<Node> { if n < 1 { return Err("reference to non-existent subpattern"); } self.far = self.far.max(n as u32); Ok(Node::Back(n as u32)) }
+    fn back(&mut self, n: i32, fold: bool) -> R<Node> { if n < 1 { return Err(NO_GROUP); } self.far = self.far.max(n as u32); Ok(Node::Back(n as u32, fold)) }
     fn digits(&mut self, max: usize, radix: u32) -> u32 {
         let (st, mut n) = (self.i, 0u32);
         while let Some(d) = self.peek().filter(|_| self.i - st < max).and_then(|c| (c as char).to_digit(radix)) { n = n.saturating_mul(radix).saturating_add(d); self.i += 1; }
@@ -325,7 +401,16 @@ impl<'a> Parser<'a> {
                     if f.i {
                         let (la, lb) = (a.max(65), b.min(90)); if la <= lb { els.push(El::R(la + 32, lb + 32)); }
                         let (ua, ub) = (a.max(97), b.min(122)); if ua <= ub { els.push(El::R(ua - 32, ub - 32)); }
-                        if a > 127 && b - a < 1000 { for c in a..=b { els.push(one(loc::upper(c))); els.push(one(loc::lower(c))); } }
+                        if self.o.utf8 {
+                            for (x, y) in [(75, 0x212A), (83, 0x17F)] {
+                                if (a..=b).contains(&x) || (a..=b).contains(&(x + 32)) { els.push(one(y)); }
+                            }
+                            if b >= 128 {
+                                let mut v = vec![(a.max(128), b)];
+                                loc::fold_set(&mut v);
+                                for &(x, y) in &v[1..] { if !matches!(x, 73 | 105 | 0x130 | 0x131) { els.push(El::R(x, y)); } }
+                            }
+                        }
                     }
                 }
             }
