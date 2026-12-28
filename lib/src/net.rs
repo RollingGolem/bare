@@ -94,6 +94,17 @@ fn sockaddr(ip: Ip, port: u16) -> Vec<u8> {
         Ip::V6(a, s) => [&[10, 0, p[0], p[1], 0, 0, 0, 0], &a[..], &s.to_ne_bytes()].concat(),
     }
 }
+/// A numeric address for connect(2), with no name or interface lookups.
+pub fn socket_address(host: &[u8], port: u16) -> Option<Vec<u8>> {
+    let ip = if host.contains(&b':') {
+        if host.contains(&b'%') { return None; }
+        v6(host)?
+    } else {
+        if host.split(|&b| b == b'.').any(|part| part.len() > 1 && part[0] == b'0') { return None; }
+        Ip::V4(v4(host)?)
+    };
+    Some(sockaddr(ip, port))
+}
 unsafe fn dial(ip: Ip, port: u16, kind: usize) -> Result<i32, i32> {
     let a = sockaddr(ip, port);
     let fd = ret(call(41, a[0] as usize, kind | 0o2000000, 0, 0, 0, 0));

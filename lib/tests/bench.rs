@@ -193,8 +193,8 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
     mkdir(&dir);
-    let dir = sys::cstr(dir.as_bytes());
-    assert_eq!(sys::chdir(dir.as_ptr()), 0);
+    let path = sys::cstr(dir.as_bytes());
+    assert_eq!(sys::chdir(path.as_ptr()), 0);
     sys::set_signal(sys::SIGPIPE, 0);
     assert_eq!(sys::setrlimit(1, &[128 << 20; 2]), 0);
     assert_eq!(sys::setrlimit(4, &[0; 2]), 0);
@@ -203,7 +203,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     cli::write(b"command\tbare_ns\tbare_median_ns\tbare_cpu_us\tbare_median_cpu_us\tbare_KiB\tref_ns\tref_median_ns\tref_cpu_us\tref_median_cpu_us\tref_KiB\n");
     let mut total = 0;
     for case in include_str!("commands.txt").lines() {
-        let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string());
+        let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
         let words: Vec<_> = expanded.split_ascii_whitespace().collect();
         let tool = words[0];
         if argc > 1 && !args[1..].contains(&tool.as_bytes()) { continue; }
@@ -237,6 +237,6 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     }
     cleanup(".");
     assert_eq!(sys::chdir(c"/".as_ptr().cast()), 0);
-    assert_eq!(rt::call(84, dir.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
+    assert_eq!(rt::call(84, path.as_ptr() as usize, 0, 0, 0, 0, 0), 0);
     (failed || total == 0) as i32
 }

@@ -26,6 +26,7 @@ static TOOLS: &[Tool] = &[
     ("comm", "coreutils", files::comm::main),
     ("cp", "coreutils", files::transfer::main),
     ("csplit", "coreutils", files::lines::main),
+    ("curl", "curl", curl::main),
     ("cut", "coreutils", files::cut::main),
     ("date", "coreutils", files::date::main),
     ("dd", "coreutils", files::streams::main),

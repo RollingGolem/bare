@@ -22,6 +22,8 @@ cksum -a sm3 text
 cmp text other
 comm -12 keys keys
 cp text work/copy
+curl -q -sS file://WORKDIR/text
+curl -q -fsS -r 17-47 -o /dev/null -w %{size_download} file://WORKDIR/text
 csplit -s -f work/p text 8192 16384
 cut -d: -f2 text
 cut -c1-12 text
