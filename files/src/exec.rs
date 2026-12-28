@@ -67,7 +67,7 @@ fn locale_errno() -> i32 {
 
 /// execvp, including shell scripts without #!. The argument and environment slices
 /// end just before the NUL left by the kernel or supplied by the caller.
-fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32 {
+pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32 {
     let name = cmd[0];
     if name.is_empty() { return sys::ENOENT; }
     let mut argv = Vec::with_capacity(cmd.len() + 2);
