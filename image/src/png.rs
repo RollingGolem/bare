@@ -87,6 +87,14 @@ impl Png {
     }
 
     pub fn read(path: Arg, ping: bool, crc: crc::Mode) -> Option<Self> {
+        Self::load(path, ping, crc, false)
+    }
+
+    pub fn frame(path: &[u8], crc: crc::Mode) -> Option<Self> {
+        Self::load(path, false, crc, true)
+    }
+
+    fn load(path: &[u8], ping: bool, crc: crc::Mode, video: bool) -> Option<Self> {
         if !filename(path) || !path[path.len().checked_sub(4)?..].eq_ignore_ascii_case(b".png") { return None; }
         let st = sys::do_stat(path,false)?;
         if fs::kind(&st) != sys::S_IFREG { return None; }
@@ -158,6 +166,8 @@ impl Png {
                 }
                 b"gAMA" if seen & 7 == 0 && d == 45455u32.to_be_bytes() => 16,
                 b"sRGB" if seen & 7 == 0 && matches!(d, [0..=3]) => 32,
+                // FFmpeg writes a 0:1 ratio for unknown sample aspect.
+                b"pHYs" if video && d == b"\0\0\0\0\0\0\0\x01\0" => 64,
                 b"pHYs" if size == 9 && d[8] <= 1 && (1..=1_000_000).contains(&be(d)) && (1..=1_000_000).contains(&be(&d[4..])) => {
                     png.phys = Some(d.try_into().ok()?);
                     64

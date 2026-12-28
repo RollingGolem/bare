@@ -5,6 +5,7 @@ extern crate alloc;
 
 use bare::{cli, crc, fs, prelude::*, rt, sys};
 mod png;
+pub use png::Png;
 mod identify;
 mod transform;
 mod encode;
