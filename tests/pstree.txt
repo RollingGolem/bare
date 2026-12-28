@@ -1,0 +1,10 @@
+pstree -A $$; exit $?
+pstree -cU $$; exit $?
+COLUMNS=8 pstree -G $$; exit $?
+pstree --show-parents 2147483647
+pstree -apgnT 2147483647
+pstree -N invalid
+pstree --show
+pstree -C unknown
+pstree 123bad
+pstree.x11 2147483647 </dev/null

@@ -1,0 +1,11 @@
+fuser -l
+fuser -a bin dir/tosub dir/file9 dir/pipe
+fuser -av utf nonl dir/void
+fuser -a missing dir/bad t/x
+exec 9<t; fuser -s t; exit $?
+exec 9<dir/a.c; fuser -vu dir/hard dir/good >/dev/null; exit $?
+exec 9<>empty; fuser --verbose empty >/dev/null; exit $?
+fuser -as t
+fuser -46 t
+fuser --namespace unknown t
+fuser -M t
