@@ -184,14 +184,16 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut failed = false;
     let ours = absolute(env(b"OURS").unwrap_or("bin"));
     let reference = absolute(env(b"ORIG").unwrap_or(&format!("{}/.local/share/bare/gnu/usr/bin", env(b"HOME").unwrap())));
-    let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
-        c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), ptr::null()];
-    let original_path = sys::cstr(format!("PATH={reference}:/usr/bin:/bin").as_bytes());
-    let mut original_env = envp;
-    original_env[0] = original_path.as_ptr();
     let mut nonce = [0u8; 8];
     assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
+    let home = sys::cstr(format!("HOME={dir}").as_bytes());
+    let config = sys::cstr(format!("XDG_CONFIG_HOME={dir}").as_bytes());
+    let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
+        c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), home.as_ptr(), config.as_ptr(), ptr::null()];
+    let original_path = sys::cstr(format!("PATH={reference}:/usr/bin:/bin").as_bytes());
+    let mut original_env = envp;
+    original_env[0] = original_path.as_ptr();
     mkdir(&dir);
     let path = sys::cstr(dir.as_bytes());
     assert_eq!(sys::chdir(path.as_ptr()), 0);
@@ -202,6 +204,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     mkdir("work");
     cli::write(b"command\tbare_ns\tbare_median_ns\tbare_cpu_us\tbare_median_cpu_us\tbare_KiB\tref_ns\tref_median_ns\tref_cpu_us\tref_median_cpu_us\tref_KiB\n");
     let mut total = 0;
+    let mut tar_ready = false;
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
         let words: Vec<_> = expanded.split_ascii_whitespace().collect();
@@ -213,11 +216,17 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             failed = true;
             continue;
         }
-        // Fedora's gunzip and zcat are scripts that exec gzip via PATH.
-        let scripts = matches!(tool, "gunzip" | "zcat");
+        if tool == "tar" && !tar_ready {
+            for (flags, name) in [("-cf", "text.tar"), ("-czf", "text.tgz")] {
+                assert_eq!(run(&paths[1], &["tar", flags, name, "text"], &original_env, 1).0, 0);
+            }
+            tar_ready = true;
+        }
+        // These originals launch gzip via PATH.
+        let scripts = matches!(tool, "gunzip" | "zcat" | "tar");
         let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
-        let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "ps" | "pgrep" | "free" | "df" | "pinky");
+        let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
         if status[0] != status[1] || status[0] > 1 && !(tool == "yes" && status[0] == 141) ||
             !varying && !same("out0", "out1") || !same("err0", "err1") {
             cli::say(&[format!("mismatch {case} {status:?} ").as_bytes(), &sys::read_file(b"err0").unwrap()]);

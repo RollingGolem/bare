@@ -20,6 +20,7 @@ cksum -a crc32b big
 cksum -a sha3 -l 256 text
 cksum -a sm3 text
 cmp text other
+column -t -s: text
 comm -12 keys keys
 cp text work/copy
 csplit -s -f work/p text 8192 16384
@@ -47,6 +48,7 @@ flock -n work/lock /bin/sh -c :
 fmt -w72 text
 fold -w40 text
 free -m
+fuser -s text
 gawk {print(NR,$2)} text
 groups
 gunzip -c text.gz
@@ -77,6 +79,7 @@ mktemp work/t.XXXXXXXX
 mv work/f work/g
 nice -n 1 /bin/sh -c :
 nl -ba text
+nm -D -P /usr/lib64/libz.so.1
 nohup /bin/sh -c :
 nproc
 numfmt --to=iec <numbers
@@ -84,6 +87,7 @@ od -Ax -tx1 small
 paste text other
 pathchk -p src/lib.rs
 pgrep -x bash
+pidof -s bash
 pidwait -p 2147483647
 pinky
 pkill -0 -c -f ^bare-no-such-cmd$
@@ -92,10 +96,13 @@ printenv PATH
 printf %08x\n 65537
 ps -p 1 -o pid,comm
 ps -eo pid,ppid,comm
+pstree -A 1
+pstree.x11 -A 2147483647
 ptx small
 pwd
 readlink link
 realpath link
+rev utf8
 rm work/f
 rmdir work/dir
 sdiff -s text other
@@ -108,11 +115,14 @@ sha256sum big
 sha384sum big
 sha512sum big
 shuf -n 100 text
+size -A /usr/lib64/libc.so.6
 sleep 0
 sort text
 sort -n numbers
 sort -u text
 split -l 8192 text work/part
+ss -lntup
+ss -s
 stat -c %s text
 stdbuf -oL /bin/sh -c :
 strings -n 8 text
@@ -122,11 +132,16 @@ sum -s big
 sync -d work/f
 tac text
 tail -n 5000 text
+tar -cf - text
+tar -tf text.tar
+tar -tzf text.tgz
+tar -xOzf text.tgz
 taskset -pc 1
 tee work/copy <text
 test -f small
 time -f %x /bin/sh -c :
 timeout 5 /bin/sh -c :
+top -b -n1 -H -p 1
 touch -d @1700000000 work/f
 tr a-z A-Z <big
 tr -s a-z <text
@@ -144,6 +159,7 @@ unzip -tqq text.zip
 uptime
 users
 vdir text
+vmstat
 wc -l small
 wc -l big
 wc big

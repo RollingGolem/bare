@@ -120,4 +120,17 @@ def calls(tool, path):
     return report(bad, len(J), tool + ' calls')
 if __name__ == '__main__':
     a = sys.argv[1:]
-    sys.exit(calls(a[1], a[2]) if a[0] == 'calls' else fuzz(*a[1:]) if a[0] == 'random' else sum(cases(t) for t in a) > 0)
+    if a[0] == 'calls': sys.exit(calls(a[1], a[2]))
+    if a[0] == 'random': sys.exit(fuzz(*a[1:]))
+    with tempfile.TemporaryDirectory(prefix='tools-path-') as root:
+        # Keep PATH and the shell's _ equal in length for xargs, and search /usr/bin only once.
+        if os.path.isfile(OURS + '/bare'):
+            commands = subprocess.check_output([OURS + '/bare', '--list'], text=True).splitlines()
+            def overlay(source, leaf):
+                target = os.path.join(root, leaf); os.mkdir(target)
+                for name in commands:
+                    path = os.path.abspath(os.path.join(source, name))
+                    if os.path.isfile(path): os.symlink(path, os.path.join(target, name))
+                return target
+            ORIG, OURS = overlay(ORIG, 'ref'), overlay(OURS, 'run')
+        sys.exit(sum(cases(t) for t in a) > 0)
