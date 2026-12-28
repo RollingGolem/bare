@@ -1,0 +1,8 @@
+[package]
+name = "git"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+bare = { path = "../lib" }
+zip = { path = "../zip" }

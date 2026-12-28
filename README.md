@@ -6,10 +6,12 @@ These are everyday tools written again, as small and fast as the hardware allows
 
 | Program | Size | |
 |---|---|---|
-| `bare` | 842 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), by the names of links to it. The originals take 5,490 KB |
+| `bare` | 1,124 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), whose originals take 5,490 KB, and [git's reading commands](git), by the names of links to it |
 | `agentsh` | 736 KB | [A bash-compatible shell](sh/NOTES.md) that reports failures hidden by an exit status |
 
-They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, and ripgrep 15.2. Each folder's README lists what differs.
+`git` answers what only reads and leaves the rest to the original. The others stand alone.
+
+They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, ripgrep 15.2 and git 2.98. Each folder's README lists what differs.
 
 `./build.sh` puts them in `bin/`. It needs Rust, and nothing else.
 
@@ -60,6 +62,21 @@ Median milliseconds on a busy Ryzen 7 7800X3D. The folder has 8,372 files, 819 M
 | Peak memory, 1 line | **0.5 MB** | 2.7 MB | 6.1 MB | 6.1 MB |
 
 ripgrep and bgrep print a folder's results in a different order each time. Ours, like GNU's, never changes.
+
+## git
+
+Median milliseconds and peak memory, in a repository with 3,400 commits and, for the last two, git's own.
+
+| | bare | git 2.98 | bgit 0.4.0 | | bare | git | bgit |
+|---|---|---|---|---|---|---|---|
+| `rev-parse HEAD` | **0.37** | 0.82 | 1.56 | | **0.9 MB** | 5.1 MB | 10 MB |
+| `status --short` | **0.92** | 2.02 | 2.57 | | **1.5 MB** | 6.6 MB | 13 MB |
+| `log --oneline -5` | **0.49** | 1.16 | 2.69 | | **1.4 MB** | 6.3 MB | 15 MB |
+| `diff --stat` | **0.60** | 1.09 | 2.52 | | **1.1 MB** | 5.3 MB | 14 MB |
+| `show --stat HEAD` | **8.9** | 32 | 29 | | **10 MB** | 12 MB | 22 MB |
+| `diff HEAD~20` | **12** | 36 | 28 | | 18 MB | **12 MB** | 31 MB |
+| `log --oneline`, 80,000 commits | 372 | 412 | **53** | | **49 MB** | 70 MB | 93 MB |
+| `rev-list --count`, the same | 353 | 321 | **46** | | **49 MB** | 69 MB | 81 MB |
 
 ## The same results
 

@@ -49,11 +49,11 @@ pub fn wait(a: &AtomicU32, v: u32) { unsafe { rt::call(202, a as *const _ as usi
 pub fn wake(a: &AtomicU32, n: u32) { unsafe { rt::call(202, a as *const _ as usize, 129, n as usize, 0, 0, 0); } }
 /// Calls f for each item, on several threads if there are at least `min` for each.
 pub fn each<T: Send>(v: &mut [T], min: usize, f: &(dyn Fn(&mut T) + Sync)) {
-    struct Job<'a, T> { next: AtomicUsize, left: AtomicU32, v: *mut T, n: usize, f: &'a (dyn Fn(&mut T) + Sync) }
-    impl<T> Job<'_, T> { fn work(&self) { loop { let i = self.next.fetch_add(32, Relaxed); if i >= self.n { return; } for k in i..(i + 32).min(self.n) { (self.f)(unsafe { &mut *self.v.add(k) }); } } } }
-    let job = Job { next: AtomicUsize::new(0), left: AtomicU32::new(0), v: v.as_mut_ptr(), n: v.len(), f };
-    extern "C" fn go<T>(j: *mut c_void) { let j = unsafe { &*(j as *const Job<T>) }; j.work(); let l: *const AtomicU32 = &j.left; if unsafe { (*l).fetch_sub(1, AcqRel) } == 1 { wake(unsafe { &*l }, 1); } }
+    struct Job<'a, T> { /** How many a thread takes at once. */ step: usize, next: AtomicUsize, left: AtomicU32, v: *mut T, n: usize, f: &'a (dyn Fn(&mut T) + Sync) }
+    impl<T> Job<'_, T> { fn work(&self) { loop { let i = self.next.fetch_add(self.step, Relaxed); if i >= self.n { return; } for k in i..(i + self.step).min(self.n) { (self.f)(unsafe { &mut *self.v.add(k) }); } } } }
     let threads = cpus().min(v.len() / min.max(1));
+    let job = Job { step: (v.len() / (threads.max(1) * 8)).clamp(1, 32), next: AtomicUsize::new(0), left: AtomicU32::new(0), v: v.as_mut_ptr(), n: v.len(), f };
+    extern "C" fn go<T>(j: *mut c_void) { let j = unsafe { &*(j as *const Job<T>) }; j.work(); let l: *const AtomicU32 = &j.left; if unsafe { (*l).fetch_sub(1, AcqRel) } == 1 { wake(unsafe { &*l }, 1); } }
     for _ in 1..threads { job.left.fetch_add(1, AcqRel); if !spawn(go::<T>, &job as *const _ as *mut c_void) { job.left.fetch_sub(1, AcqRel); break; } }
     job.work();
     loop { let l = job.left.load(Acquire); if l == 0 { return; } wait(&job.left, l); }

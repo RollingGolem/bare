@@ -39,8 +39,11 @@ macro_rules! program {
         fn panic(i: &core::panic::PanicInfo) -> ! { $crate::panicked(env!("CARGO_PKG_NAME"), i) }
     };
 }
+/// What to do instead of giving up, once.
+pub static RESCUE: thread::Lock<Option<fn() -> !>> = thread::Lock::new(None);
 #[cold]
 pub fn panicked(name: &str, i: &core::panic::PanicInfo) -> ! {
+    if let Some(f) = RESCUE.with(|r| r.take()) { f() }
     let _ = sys::write_all(2, format!("{}: internal error at {}:{}\n", name, i.location().map_or("?", |l| l.file()), i.location().map_or(0, |l| l.line())).as_bytes());
     unsafe { sys::_exit(134) }
 }

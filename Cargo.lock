@@ -4,50 +4,63 @@ version = 4
 
 [[package]]
 name = "agentsh"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "all"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
  "files",
  "find",
+ "git",
  "grep",
  "sed",
 ]
 
 [[package]]
 name = "bare"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "files"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "find"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
+name = "git"
+version = "0.5.0"
+dependencies = [
+ "bare",
+ "zip",
+]
+
+[[package]]
 name = "grep"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "sed"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bare",
 ]
+
+[[package]]
+name = "zip"
+version = "0.5.0"

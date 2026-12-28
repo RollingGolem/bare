@@ -1,10 +1,10 @@
 # Takes the place of Fedora's grep, sed, findutils and ripgrep, and of some programs of coreutils. Built by package.sh.
 %global whole grep sed findutils ripgrep
-%global part cat du head tail ls
+%global part cat du head tail ls git
 Name: bare
 Version: %{version}
 Release: %{release}
-Summary: grep, sed, find, xargs, rg, cat, du, head, tail and ls in one small, fast program without dependencies
+Summary: grep, sed, find, xargs, rg, cat, du, head, tail, ls and git's reading commands in one small, fast program without dependencies
 License: MIT and GPL-3.0-or-later and GFDL-1.3-or-later
 URL: https://github.com/Skyway1111/bare
 ExclusiveArch: x86_64
@@ -34,13 +34,22 @@ cd %{buildroot}; find . ! -type d ! -path ./etc/\* ! -path ./usr/libexec/\* | se
 
 # coreutils keeps the rest of its programs; these are ours whenever it is installed or updated. In Lua, which needs none of them.
 %global ours for _, n in ipairs({"cat", "du", "head", "tail", "ls"}) do local p = "/usr/bin/" .. n; if posix.readlink(p) ~= "bare" then os.remove(p .. ".bare"); posix.symlink("bare", p .. ".bare"); os.rename(p .. ".bare", p) end end
+# The original git still does what ours doesn't, and moves out of its way. At no moment is there none.
+%global move local g, o = "/usr/bin/git", "/usr/libexec/bare/git"; if posix.stat(g) and posix.readlink(g) ~= "bare" then posix.mkdir("/usr/libexec/bare"); os.remove(o .. ".new"); posix.link(g, o .. ".new"); os.rename(o .. ".new", o); os.remove(g .. ".bare"); posix.symlink("bare", g .. ".bare"); os.rename(g .. ".bare", g) end
 %posttrans -p <lua>
 %{ours}
+%{move}
+%triggerin -p <lua> -- git-core
+%{move}
+%triggerpostun -p <lua> -- git-core
+if tonumber(arg[3]) == 0 then os.remove("/usr/libexec/bare/git") end
 %triggerin -p <lua> -- coreutils
 %{ours}
 %preun -p <lua>
 -- When this package goes, they stay until coreutils is installed again.
 if tonumber(arg[2]) == 0 then
+  local g, o = "/usr/bin/git", "/usr/libexec/bare/git"
+  if posix.readlink(g) == "bare" and posix.stat(o) then os.rename(o, g); posix.rmdir("/usr/libexec/bare") end
   local f = io.open("/usr/bin/bare", "rb"); local t = f:read("*a"); f:close()
   for _, n in ipairs({"cat", "du", "head", "tail", "ls"}) do
     local p = "/usr/bin/" .. n
