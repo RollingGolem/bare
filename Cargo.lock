@@ -15,6 +15,7 @@ version = "0.7.0"
 dependencies = [
  "awk",
  "bare",
+ "diff",
  "files",
  "find",
  "git",
@@ -33,6 +34,13 @@ dependencies = [
 [[package]]
 name = "bare"
 version = "0.7.0"
+
+[[package]]
+name = "diff"
+version = "0.7.0"
+dependencies = [
+ "bare",
+]
 
 [[package]]
 name = "files"
