@@ -11,15 +11,19 @@ mod schema;
 mod sql;
 mod value;
 
+const MAX_BYTES: usize = 16 << 20;
+
 fn absent(path: &[u8]) -> bool {
     sys::do_stat(path, false).is_none() && sys::errno() == sys::ENOENT
 }
 
 // The Unix shell looks up the account's home before trying $HOME.
 fn batch() -> Option<()> {
-    if unsafe { sys::isatty(1) } != 0 || rt::getenv(b"SQLITE_DEBUG_BREAK").is_some() || !ids::local(false) { return None; }
+    let uid = unsafe { sys::getuid() };
+    if unsafe { sys::isatty(1) != 0 || sys::geteuid() != uid || sys::getegid() != sys::getgid() }
+        || rt::getenv(b"SQLITE_DEBUG_BREAK").is_some() || !ids::local(false) { return None; }
     let mut users = ids::Names::default();
-    let home = users.account(format!("+{}", unsafe { sys::getuid() }).as_bytes(), true)?.home;
+    let home = users.account(format!("+{uid}").as_bytes(), true)?.home;
     let config = rt::getenv(b"XDG_CONFIG_HOME");
     for base in [Some(home), rt::getenv(b"HOME")].into_iter().flatten() {
         if !base.starts_with(b"/") || !absent(&[base, b"/.sqliterc"].concat())

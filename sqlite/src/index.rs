@@ -11,7 +11,10 @@ pub struct Range<'a> {
     pub low: Option<(Value<'a>, bool)>, pub high: Option<(Value<'a>, bool)>,
     pub prefix: Option<&'a [u8]>,
 }
-impl Range<'_> {
+impl<'a> Range<'a> {
+    pub fn point(value: Value<'a>) -> Self {
+        Self { low: Some((value, true)), high: Some((value, true)), prefix: None }
+    }
     fn compare(&self, index: &Index, value: Value) -> Option<Ordering> {
         if let Some((min, included)) = self.low {
             let order = index.collate.compare(value, min)?;
@@ -31,7 +34,7 @@ struct Scan<'a> {
 }
 
 impl Index {
-    pub fn rows(&self, db: &Database, range: Range, backwards: bool, visit: &mut Visitor) -> Option<()> {
+    pub fn rows(&self, db: &Database, range: Range, backwards: bool, visit: &mut Visitor) -> Option<bool> {
         // LIKE can match both TEXT and BLOB. Their index ranges are disjoint.
         if let Some(prefix) = range.prefix {
             let low = prefix.to_ascii_uppercase();
@@ -41,10 +44,10 @@ impl Index {
             for blob in [descending, !descending] {
                 let bound = |s| if blob { Value::Blob(s) } else { Value::Text(s) };
                 let sub = Range { low: Some((bound(&low), true)), high: Some((bound(&high), false)), prefix: None };
-                if !self.scan(db, sub, backwards, visit)? { break; }
+                if !self.scan(db, sub, backwards, visit)? { return Some(false); }
             }
-        } else { self.scan(db, range, backwards, visit)?; }
-        Some(())
+        } else { return self.scan(db, range, backwards, visit); }
+        Some(true)
     }
     fn scan(&self, db: &Database, range: Range, backwards: bool, visit: &mut Visitor) -> Option<bool> {
         let mut scan = Scan { db, index: self, range, backwards, remaining: db.pages, scratch: vec![], fields: vec![], stopped: false };
@@ -58,7 +61,7 @@ impl Scan<'_> {
         let mut cell = page.cell(if self.backwards { page.n-1-step } else { step })?;
         if !page.leaf { cell = cell.get(4..)?; }
         let len = varint(&mut cell)? as usize;
-        let data = self.db.payload(cell, len, true, &mut self.scratch)?;
+        let data = self.db.index_payload(cell, len, &mut self.scratch)?;
         let mut row = Row::read(0, data, &mut self.fields)?;
         row.bind_index(self.index.column)?;
         let cmp = if self.range.low.is_none() && self.range.high.is_none() { Ordering::Equal }
@@ -78,7 +81,8 @@ impl Scan<'_> {
         if depth != 0 && p.n == 0 { return None; }
         let mut first = 0;
         let descending = self.index.reverse ^ self.backwards;
-        if if descending { self.range.high.is_some() } else { self.range.low.is_some() } {
+        let start = if descending { self.range.high } else { self.range.low };
+        if start.is_some() {
             let mut end = p.n;
             while first < end {
                 let mid = (first+end)/2;

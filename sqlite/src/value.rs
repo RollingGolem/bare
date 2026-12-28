@@ -1,5 +1,6 @@
 use bare::{num, prelude::*, rt};
 use core::cmp::Ordering;
+use crate::db::Overflow;
 
 #[inline(always)]
 pub fn varint(src: &mut &[u8]) -> Option<u64> {
@@ -35,23 +36,28 @@ impl Literal {
 pub struct Field { code: u32, end: u32 }
 pub struct Row<'a> {
     pub id: i64, body: &'a [u8], fields: &'a [Field], index: usize,
+    overflow: Option<&'a Overflow<'a>>,
 }
 impl<'a> Row<'a> {
     pub fn read(id: i64, data: &'a [u8], fields: &'a mut Vec<Field>) -> Option<Self> {
+        Self::partial(id, data, data.len(), fields, None)
+    }
+    pub fn partial(id: i64, data: &'a [u8], len: usize, fields: &'a mut Vec<Field>, overflow: Option<&'a Overflow<'a>>) -> Option<Self> {
         let mut header = data;
         let h = varint(&mut header)? as usize;
         let body = data.get(h..)?;
         header = header.get(..header.len().checked_sub(body.len())?)?;
+        let size = (len - h) as u64;
         fields.clear();
         let mut end = 0;
         while !header.is_empty() {
             let code = varint(&mut header)?;
             let len = if code >= 12 { (code-12)/2 } else { *[0u64,1,2,3,4,6,8,8,0,0].get(code as usize)? };
             end += len;
-            if end > body.len() as u64 || fields.len() == 2000 { return None; }
+            if end > size || fields.len() == 2000 { return None; }
             fields.push(Field { code: code as u32, end: end as u32 });
         }
-        (end == body.len() as u64).then_some(Self { id, body, fields, index: ROWID })
+        (end == size).then_some(Self { id, body, fields, index: ROWID, overflow })
     }
     pub fn len(&self) -> usize { self.fields.len() }
     pub fn fits(&self, columns: usize, key: Option<usize>) -> bool {
@@ -69,7 +75,8 @@ impl<'a> Row<'a> {
         let i = if self.index != ROWID { if self.index != i { return None; } 0 } else { i };
         let field = self.fields.get(i)?;
         let start = if i == 0 { 0 } else { self.fields[i-1].end };
-        let bytes = &self.body[start as usize..field.end as usize];
+        let data = if field.end as usize > self.body.len() { self.overflow?.body(self.body.len())? } else { self.body };
+        let bytes = data.get(start as usize..field.end as usize)?;
         Some(match field.code {
             0 => Value::Null,
             1..=6 => {
@@ -124,7 +131,7 @@ pub fn print(v: Value, out: &mut Vec<u8>) -> Option<()> {
         Value::Text(s) => text(s),
         Value::Blob(s) => s,
     };
-    if out.len() + s.len() > 16 << 20 { return None; }
+    if out.len() + s.len() > crate::MAX_BYTES { return None; }
     // List mode writes control bytes in caret notation except HT, LF and CRLF.
     let mut start = 0;
     for (i, &b) in s.iter().enumerate() {

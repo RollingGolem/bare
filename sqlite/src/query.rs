@@ -1,6 +1,6 @@
 use bare::prelude::*;
 use crate::{
-    db::{Bounds, Database, Lookup, ALL}, index::Range, like::Pattern, schema::{collation, Affinity, Index, Table}, sql::Sql,
+    db::{Bounds, Database, Lookup, Visitor, ALL}, index::Range, like::Pattern, schema::{collation, Affinity, Index, Table}, sql::Sql,
     value::{self, Collation, Literal, Row, Value, ROWID},
 };
 use core::cmp::Ordering;
@@ -45,9 +45,12 @@ fn get<'a>(t: &Table, row: &Row<'a>, i: usize) -> Option<Value<'a>> {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Op { Eq, Ne, Lt, Le, Gt, Ge, Is, IsNot, Like, Unlike }
-struct Test { column: usize, op: Op, rhs: Literal, collate: Collation, pattern: Pattern }
-enum Filter { Test(Test), Group(bool, Vec<Filter>) }
+enum Op { Eq, Ne, Lt, Le, Gt, Ge, Is, IsNot, Like, NotLike }
+struct Test { column: usize, op: Op, rhs: Literal, collate: Collation, explicit: bool, pattern: Pattern }
+enum Filter {
+    Test(Test), Group(bool, Vec<Filter>),
+    Set { column: usize, collate: Collation, values: Vec<Literal> },
+}
 
 fn convert(v: Literal, aff: Affinity) -> Option<Literal> {
     match (aff, v) {
@@ -67,7 +70,7 @@ impl Test {
         let value = self.rhs.value();
         let mut range = Range::default();
         match self.op {
-            Op::Eq | Op::Is => { range.low = Some((value, true)); range.high = range.low; }
+            Op::Eq | Op::Is => return Some(Range::point(value)),
             Op::Gt | Op::Ge => range.low = Some((value, self.op == Op::Ge)),
             Op::Lt | Op::Le => range.high = Some((value, self.op == Op::Le)),
             Op::IsNot if value == Value::Null => range.low = Some((value, false)),
@@ -82,14 +85,24 @@ impl Test {
     fn usable(&self, idx: &Index) -> bool {
         self.column == idx.column && self.collate == idx.collate && self.range().is_some()
     }
-    fn parse(sql: &mut Sql, src: &Source) -> Option<Self> {
+    fn parse(sql: &mut Sql, src: &Source) -> Option<Filter> {
         let column = src.column(sql)?;
         let (aff, mut collate) = if column == ROWID { (Affinity::Numeric, Collation::Binary) }
             else { let c = &src.table.cols[column]; (c.affinity, c.collate) };
-        let explicit = sql.take(b"collate");
+        let mut explicit = sql.take(b"collate");
         if explicit { collate = collation(sql)?; }
+        if sql.take(b"in") {
+            sql.require(b"(")?;
+            let mut values = vec![];
+            loop {
+                values.push(convert(sql.literal()?, aff)?);
+                if !sql.take(b",") { break; }
+            }
+            sql.require(b")")?;
+            return Some(Filter::set(column, collate, values));
+        }
         let op = if sql.take(b"is") { if sql.take(b"not") { Op::IsNot } else { Op::Is } }
-            else if sql.take(b"not") { sql.require(b"like")?; Op::Unlike }
+            else if sql.take(b"not") { sql.require(b"like")?; Op::NotLike }
             else if sql.take(b"like") { Op::Like }
             else { match sql.pop()? {
                 b"="|b"==" => Op::Eq, b"<>"|b"!=" => Op::Ne, b"<" => Op::Lt,
@@ -99,9 +112,10 @@ impl Test {
         if sql.take(b"collate") {
             let right = collation(sql)?;
             if !explicit { collate = right; }
+            explicit = true;
         }
         let mut pattern = Pattern::Exact;
-        if matches!(op, Op::Like | Op::Unlike) {
+        if matches!(op, Op::Like | Op::NotLike) {
             let Literal::Text(s) = &rhs else { return None };
             if s.len() > 1024 { return None; }
             let mut escape = 0;
@@ -112,14 +126,14 @@ impl Test {
             }
             pattern = Pattern::new(s, escape);
         } else { rhs = convert(rhs, aff)?; }
-        Some(Test { column, op, rhs, collate, pattern })
+        Some(Filter::Test(Test { column, op, rhs, collate, explicit, pattern }))
     }
     fn matches(&self, value: Value) -> Option<bool> {
         let rhs = self.rhs.value();
         if value == Value::Null || rhs == Value::Null {
             return Some(match self.op { Op::Is => value == rhs, Op::IsNot => value != rhs, _ => false });
         }
-        if matches!(self.op, Op::Like | Op::Unlike) {
+        if matches!(self.op, Op::Like | Op::NotLike) {
             let Value::Text(pattern) = rhs else { return None };
             let mut buf = [0; 20];
             let data = match value {
@@ -127,7 +141,7 @@ impl Test {
                 Value::Int(i) => value::decimal(i, &mut buf),
                 _ => return None,
             };
-            return Some(self.pattern.matches(data, pattern)? ^ (self.op == Op::Unlike));
+            return Some(self.pattern.matches(data, pattern)? ^ (self.op == Op::NotLike));
         }
         let cmp = self.collate.compare(value, rhs)?;
         Some(match self.op {
@@ -140,10 +154,29 @@ impl Test {
 }
 
 impl Filter {
+    fn set(column: usize, collate: Collation, mut values: Vec<Literal>) -> Self {
+        // NULL never makes an IN or equality term true in a WHERE clause.
+        values.retain(|v| !matches!(v, Literal::Null));
+        let cmp = |a: &Literal, b: &Literal| collate.compare(a.value(), b.value()).unwrap_or(Ordering::Equal);
+        values.sort_unstable_by(cmp);
+        values.dedup_by(|a, b| cmp(a, b).is_eq());
+        Self::Set { column, collate, values }
+    }
+    fn group(or: bool, list: Vec<Self>) -> Self {
+        // Equalities on one column use SQLite's IN-list ordering.
+        if let Some(Self::Test(Test { column, collate, .. })) = list.first() {
+            if or && list.iter().all(|f| matches!(f, Self::Test(t) if !t.explicit && t.op == Op::Eq && t.column == *column && t.collate == *collate)) {
+                return Self::set(*column, *collate, list.into_iter().filter_map(|f|
+                    if let Self::Test(t) = f { Some(t.rhs) } else { None }).collect());
+            }
+        }
+        Self::Group(or, list)
+    }
     fn covered(&self, col: usize) -> bool {
         match self {
             Self::Test(t) => t.column == col || t.column == ROWID,
             Self::Group(_, list) => list.iter().all(|f| f.covered(col)),
+            Self::Set { column, .. } => *column == col || *column == ROWID,
         }
     }
     fn searchable(&self, t: &Table) -> bool {
@@ -152,6 +185,8 @@ impl Filter {
                 || t.indexes.iter().any(|i| test.usable(i) || test.prefix(i)),
             Self::Group(true, list) => list.iter().all(|f| f.searchable(t)),
             Self::Group(false, list) => list.iter().any(|f| f.searchable(t)),
+            Self::Set { column, collate, .. } => *column == ROWID ||
+                t.indexes.iter().any(|i| i.column == *column && i.collate == *collate),
         }
     }
     // Only conjuncts constrain every returned row. Multi-index OR can emit
@@ -160,12 +195,8 @@ impl Filter {
         match self {
             Self::Test(t) => { terms.push(t); true }
             Self::Group(false, list) => list.iter().all(|f| f.conjuncts(table, terms)),
-            Self::Group(true, _) => !self.searchable(table) || self.rowid_list(),
+            Self::Group(true, _) | Self::Set { .. } => !self.searchable(table),
         }
-    }
-    fn rowid_list(&self) -> bool {
-        matches!(self, Self::Group(true, list) if list.iter().all(|f|
-            matches!(f, Self::Test(Test { column: ROWID, op: Op::Eq, rhs: Literal::Int(_), .. }))))
     }
     fn parse(sql: &mut Sql, src: &Source, or: bool, depth: usize) -> Option<Self> {
         if depth > 24 { return None; }
@@ -176,16 +207,28 @@ impl Filter {
                     let f = Self::parse(sql, src, true, depth+1)?;
                     sql.require(b")")?;
                     f
-                } else { Self::Test(Test::parse(sql, src)?) };
+                } else { Test::parse(sql, src)? };
             let last = !sql.take(if or { b"or" } else { b"and" });
             if last && list.is_empty() { return Some(f); }
             list.push(f);
-            if last { return Some(Self::Group(or, list)); }
+            if last { return Some(Self::group(or, list)); }
         }
     }
     fn matches(&self, t: &Table, row: &Row) -> Option<bool> {
         match self {
             Self::Test(test) => test.matches(get(t, row, test.column)?),
+            Self::Set { column, collate, values } => {
+                let v = get(t, row, *column)?;
+                let (mut lo, mut hi) = (0, values.len());
+                while lo < hi {
+                    let mid = (lo+hi)/2;
+                    match collate.compare(v, values[mid].value())? {
+                        Ordering::Less => hi = mid, Ordering::Greater => lo = mid+1,
+                        Ordering::Equal => return Some(true),
+                    }
+                }
+                Some(false)
+            }
             Self::Group(or, list) => {
                 for f in list {
                     if f.matches(t, row)? == *or { return Some(*or); }
@@ -201,7 +244,6 @@ impl Filter {
                 for f in list { used |= f.bounds(range); }
                 used
             }
-            Self::Group(true, _) => self.rowid_list(),
             Self::Test(Test { column: ROWID, op, rhs: Literal::Int(n), .. }) => {
                 if matches!(op, Op::Eq | Op::Is | Op::Gt | Op::Ge) { range.lo = range.lo.max(n.saturating_add((*op == Op::Gt) as i64)); }
                 if matches!(op, Op::Eq | Op::Is | Op::Lt | Op::Le) { range.hi = range.hi.min(n.saturating_sub((*op == Op::Lt) as i64)); }
@@ -222,31 +264,53 @@ fn width(n: usize) -> usize {
     let shift = n.ilog2().saturating_sub(3);
     n >> shift << shift
 }
-struct Plan<'a> { index: &'a Index, range: Range<'a>, covering: bool }
+impl Table {
+    fn width(&self) -> usize { width(self.cols.iter().map(|c| c.width).sum::<usize>() + self.key.is_none() as usize) }
+    fn index_width(&self, idx: &Index) -> usize { width(self.cols[idx.column].width + 1) }
+}
+
+enum Plan<'a> {
+    Table,
+    Index(&'a Index, Range<'a>),
+    Keys(Option<&'a Index>, &'a [Literal]),
+}
 impl Select {
-    fn plan<'a>(&'a self, t: &'a Table, bounds: &mut Bounds) -> Option<Option<Plan<'a>>> {
+    fn covering(&self, col: usize) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.covered(col))
+            && self.fields.iter().all(|f| !matches!(f, Field::Column(i) if *i != col && *i != ROWID))
+    }
+    fn plan<'a>(&'a self, t: &'a Table, bounds: &mut Bounds) -> Option<Plan<'a>> {
         let rowid = self.filter.as_ref().is_some_and(|f| f.bounds(bounds));
-        if bounds.lo >= bounds.hi { return Some(None); }
+        if bounds.lo >= bounds.hi { return Some(Plan::Table); }
         let mut terms = vec![];
         let implicit_order = !self.count && self.order.is_none();
+        if let Some(Filter::Set { column: ROWID, values, .. }) = &self.filter {
+            return Some(Plan::Keys(None, values));
+        }
         if implicit_order && t.indexes.iter().any(|idx| idx.multiple) { return None; }
+        if let Some(Filter::Set { column, collate, values }) = &self.filter {
+            if self.order.is_none() && !t.analyzed {
+                let mut indexes = t.indexes.iter().filter(|i| !i.multiple && i.column == *column && i.collate == *collate);
+                if let Some(idx) = indexes.next() {
+                    if implicit_order && indexes.next().is_some() { return None; }
+                    return Some(Plan::Keys(Some(idx), values));
+                }
+            }
+        }
         if let Some(f) = &self.filter {
             if !f.conjuncts(t, &mut terms) && implicit_order { return None; }
         }
-        let covering = |col| self.filter.as_ref().is_none_or(|f| f.covered(col))
-            && self.fields.iter().all(|f| !matches!(f, Field::Column(i) if *i != col && *i != ROWID));
         let mut scan = None;
-        let mut search: Option<Plan> = None;
+        let mut search: Option<(&Index, Range)> = None;
         let mut uncertain = false;
-        let total = width(t.cols.iter().map(|c| c.width).sum::<usize>() + t.key.is_none() as usize);
+        let total = t.width();
         for index in &t.indexes {
             if index.multiple { continue; }
-            let covers = covering(index.column);
-            let candidate = |range| Plan { index, range, covering: covers };
+            let covers = self.covering(index.column);
             for test in &terms {
                 let range = if test.usable(index) {
                     if test.op == Op::IsNot && (!covers || t.cols[test.column].not_null) { continue; }
-                    if matches!(test.op, Op::Eq | Op::Is) { return Some(Some(candidate(test.range()?))); }
+                    if matches!(test.op, Op::Eq | Op::Is) { return Some(Plan::Index(index, test.range()?)); }
                     test.range()?
                 } else if test.prefix(index) {
                     let Literal::Text(s) = &test.rhs else { return None };
@@ -255,23 +319,48 @@ impl Select {
                         || matches!(test.pattern, Pattern::Wild(1..)) { uncertain = true; continue; }
                     Range { prefix: Some(prefix), ..Range::default() }
                 } else { continue; };
-                if let Some(prev) = &mut search {
-                    if prev.index.root != index.root { uncertain = true; continue; }
-                    if prev.range.prefix.is_none() && range.prefix.is_none() {
-                        prev.range.low = prev.range.low.or(range.low);
-                        prev.range.high = prev.range.high.or(range.high);
+                if let Some((other, prev)) = &mut search {
+                    if other.root != index.root { uncertain = true; continue; }
+                    if prev.prefix.is_none() && range.prefix.is_none() {
+                        prev.low = prev.low.or(range.low);
+                        prev.high = prev.high.or(range.high);
                     }
-                } else { search = Some(candidate(range)); }
+                } else { search = Some((index, range)); }
             }
-            if covers && width(t.cols[index.column].width + 1) < total {
+            if covers && t.index_width(index) < total {
                 if scan.is_some() { uncertain = true; }
-                scan = Some(candidate(Range::default()));
+                scan = Some((index, Range::default()));
             }
         }
-        if self.order.is_some() { return Some(None); }
+        if self.order.is_some() { return Some(Plan::Table); }
         if implicit_order && (uncertain || rowid && search.is_some() || t.analyzed && (search.is_some() || scan.is_some())) { return None; }
-        if rowid { return Some(None); }
-        Some(search.or(scan))
+        if rowid { return Some(Plan::Table); }
+        Some(search.or(scan).map_or(Plan::Table, |(i, r)| Plan::Index(i, r)))
+    }
+    fn scan(&self, db: &Database, table: &Table, visit: &mut Visitor) -> Option<()> {
+        let mut bounds = Bounds { reverse: self.order == Some(true), ..ALL };
+        let plan = self.plan(table, &mut bounds)?;
+        let mut lookup = Lookup::default();
+        let mut indexed = |idx: &Index, range: Range, visit: &mut Visitor| {
+            if self.covering(idx.column) { idx.rows(db, range, bounds.reverse, visit) }
+            else { idx.rows(db, range, bounds.reverse, &mut |row| lookup.seek(db, table.root, row.id, visit)) }
+        };
+        match plan {
+            Plan::Table => { db.rows(table.root, bounds, visit)?; }
+            Plan::Index(idx, range) => { indexed(idx, range, visit)?; }
+            Plan::Keys(index, keys) => {
+                let reverse = index.map_or(bounds.reverse, |i| i.reverse);
+                for step in 0..keys.len() {
+                    let key = keys[if reverse { keys.len()-1-step } else { step }].value();
+                    if let Some(idx) = index {
+                        if !indexed(idx, Range::point(key), visit)? { break; }
+                    } else if let Value::Int(id) = key {
+                        if !db.rows(table.root, Bounds { lo: id, hi: id, ..ALL }, visit)? { break; }
+                    }
+                }
+            }
+        }
+        Some(())
     }
     fn parse(mut sql: Sql, src: &Source, mut tail: Sql) -> Option<Self> {
         sql.take(b"all");
@@ -321,8 +410,6 @@ impl Select {
         let mut out = vec![];
         let (mut offset, mut limit, mut n) = (self.offset, self.limit, 0);
         if limit == 0 || self.count && offset > 0 { return Some(out); }
-        let mut bounds = ALL;
-        bounds.reverse = self.order == Some(true);
         let mut visit = |row: &Row| {
             if !row.fits(table.cols.len(), table.key) { return None; }
             if let Some(f) = &self.filter {
@@ -338,24 +425,16 @@ impl Select {
                 value::print(field.value(table, row)?, &mut out)?;
             }
             out.push(b'\n');
-            if out.len() > 16 << 20 { return None; }
+            if out.len() > crate::MAX_BYTES { return None; }
             limit -= 1;
             Some(limit != 0)
         };
         if table.root == 0 { visit(&Row::read(0, &[1], &mut vec![])?)?; }
         else if self.count && self.fields.is_empty() && self.filter.is_none() {
-            let width = table.cols.iter().map(|c| c.width).sum::<usize>() + table.key.is_none() as usize;
-            let small = table.indexes.iter().filter(|idx| !idx.multiple).min_by_key(|idx| table.cols[idx.column].width)
-                .filter(|idx| table.cols[idx.column].width + 1 < width);
+            let small = table.indexes.iter().filter(|idx| !idx.multiple).min_by_key(|idx| table.index_width(idx))
+                .filter(|idx| table.index_width(idx) < table.width());
             n = db?.count(small.map_or(table.root, |idx| idx.root), small.is_some())?;
-        } else if let Some(plan) = self.plan(table, &mut bounds)? {
-            let db = db?;
-            if plan.covering { plan.index.rows(db, plan.range, bounds.reverse, &mut visit)?; }
-            else {
-                let mut lookup = Lookup::default();
-                plan.index.rows(db, plan.range, bounds.reverse, &mut |idx| visit(&lookup.seek(db, table.root, idx.id)?))?;
-            }
-        } else { db?.rows(table.root, bounds, &mut visit)?; }
+        } else { self.scan(db?, table, &mut visit)?; }
         if self.count { value::print(Value::Int(n), &mut out)?; out.push(b'\n'); }
         Some(out)
     }

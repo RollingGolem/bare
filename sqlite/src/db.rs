@@ -1,8 +1,8 @@
 use bare::{fs::{self, Fd}, prelude::*, rt, sys};
 use crate::{absent, value::{varint, Field, Row}};
+use core::cell::OnceCell;
 
 const PENDING: usize = 0x40000000;
-const MAX_RECORD: usize = 16 << 20;
 
 // SQLite's unix VFS takes a temporary read lock on PENDING_BYTE while
 // acquiring the shared range. Closing our only descriptor drops the locks.
@@ -18,6 +18,9 @@ fn shared(fd: i32) -> Option<()> {
 
 pub struct Database<'a> {
     fd: Fd, path: &'a [u8], stat: sys::Stat, header: [u8; 100], size: usize, pub pages: u32,
+}
+pub struct Overflow<'a> {
+    db: &'a Database<'a>, local: &'a [u8], next: u32, len: usize, data: OnceCell<Option<Vec<u8>>>,
 }
 fn short(b: &[u8], at: usize) -> usize { u16::from_be_bytes([b[at], b[at+1]]) as usize }
 fn long(b: &[u8]) -> u32 { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) }
@@ -82,38 +85,44 @@ impl<'d> Database<'d> {
     }
 
     #[inline(always)]
-    pub fn payload<'a>(&self, cell: &'a [u8], len: usize, index: bool, scratch: &'a mut Vec<u8>) -> Option<&'a [u8]> {
-        let max = if index { (self.size - 12)*64/255 - 23 } else { self.size - 35 };
+    pub fn index_payload<'a>(&self, cell: &'a [u8], len: usize, scratch: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+        let max = (self.size - 12)*64/255 - 23;
         if len <= max { return cell.get(..len); }
-        self.overflow(cell, len, max, scratch)
+        self.overflow(cell, len, max)?.load(scratch)?;
+        Some(scratch)
     }
     #[cold]
-    fn overflow<'a>(&self, cell: &[u8], len: usize, max: usize, scratch: &'a mut Vec<u8>) -> Option<&'a [u8]> {
-        if len > MAX_RECORD || len > self.stat.size as usize { return None; }
+    fn overflow<'a>(&'a self, cell: &'a [u8], len: usize, max: usize) -> Option<Overflow<'a>> {
+        if len > crate::MAX_BYTES || len > self.stat.size as usize { return None; }
         let min = (self.size - 12)*32/255 - 23;
         let local = min + (len-min) % (self.size-4);
         let local = if local <= max { local } else { min };
-        let mut next = long(cell.get(local..local+4)?);
-        scratch.resize(len, 0);
-        scratch[..local].copy_from_slice(&cell[..local]);
-        // Reuse the preceding four bytes for each overflow page's link.
-        let mut pos = local;
-        while pos < len {
-            if next < 2 { return None; }
-            let end = len.min(pos+self.size-4);
-            let prev = long(&scratch[pos-4..]);
-            self.read(next, &mut scratch[pos-4..end])?;
-            next = long(&scratch[pos-4..]);
-            scratch[pos-4..pos].copy_from_slice(&prev.to_be_bytes());
-            pos = end;
-        }
-        (next == 0).then_some(scratch)
+        let next = long(cell.get(local..local+4)?);
+        if next < 2 || next > self.pages { return None; }
+        Some(Overflow { db: self, local: &cell[..local], next, len, data: OnceCell::new() })
+    }
+    #[inline(always)]
+    fn table_row(&self, id: i64, cell: &[u8], len: usize, fields: &mut Vec<Field>, visit: &mut Visitor) -> Option<bool> {
+        let overflow;
+        let row = if len <= self.size-35 {
+            Row::read(id, cell.get(..len)?, fields)?
+        } else {
+            // Predicates and short projections may need only the first page.
+            overflow = self.overflow(cell, len, self.size-35)?;
+            let mut header = overflow.local;
+            if varint(&mut header)? as usize > overflow.local.len() {
+                Row::read(id, overflow.full()?, fields)?
+            } else {
+                Row::partial(id, overflow.local, len, fields, Some(&overflow))?
+            }
+        };
+        visit(&row)
     }
 
-    pub fn rows(&self, root: u32, bounds: Bounds, visit: &mut Visitor) -> Option<()> {
-        let mut scan = Scan { bounds, visit, remaining: self.pages, last: None, scratch: vec![], fields: vec![] };
-        if bounds.lo <= bounds.hi { scan.walk(self, root, 0)?; }
-        Some(())
+    pub fn rows(&self, root: u32, bounds: Bounds, visit: &mut Visitor) -> Option<bool> {
+        let mut scan = Scan { bounds, visit, remaining: self.pages, last: None, fields: vec![] };
+        if bounds.lo > bounds.hi { return Some(true); }
+        scan.walk(self, root, 0)
     }
 
     // COUNT(*) needs cell counts only. Index interior keys are records too.
@@ -133,6 +142,38 @@ impl<'d> Database<'d> {
         let mut n = if index { p.n as i64 } else { 0 };
         for i in 0..=p.n { n += self.count_page(p.child(i)?, index, seen, depth+1)?; }
         Some(n)
+    }
+}
+
+impl Overflow<'_> {
+    fn load(&self, scratch: &mut Vec<u8>) -> Option<()> {
+        let mut next = self.next;
+        let mut pos = self.local.len();
+        scratch.resize(self.len, 0);
+        scratch[..pos].copy_from_slice(self.local);
+        // Reuse the preceding four bytes for each overflow page's link.
+        while pos < self.len {
+            if next < 2 { return None; }
+            let end = self.len.min(pos+self.db.size-4);
+            let prev = long(&scratch[pos-4..]);
+            self.db.read(next, &mut scratch[pos-4..end])?;
+            next = long(&scratch[pos-4..]);
+            scratch[pos-4..pos].copy_from_slice(&prev.to_be_bytes());
+            pos = end;
+        }
+        (next == 0).then_some(())
+    }
+    #[cold]
+    pub fn full(&self) -> Option<&[u8]> {
+        self.data.get_or_init(|| {
+            let mut buf = vec![];
+            self.load(&mut buf)?;
+            Some(buf)
+        }).as_deref()
+    }
+    #[cold]
+    pub fn body(&self, local_len: usize) -> Option<&[u8]> {
+        self.full()?.get(self.local.len().checked_sub(local_len)?..)
     }
 }
 
@@ -170,7 +211,7 @@ pub struct Bounds { pub lo: i64, pub hi: i64, pub reverse: bool }
 pub const ALL: Bounds = Bounds { lo: i64::MIN, hi: i64::MAX, reverse: false };
 pub type Visitor<'a> = dyn FnMut(&Row) -> Option<bool> + 'a;
 struct Scan<'a> {
-    bounds: Bounds, visit: &'a mut Visitor<'a>, remaining: u32, last: Option<i64>, scratch: Vec<u8>, fields: Vec<Field>,
+    bounds: Bounds, visit: &'a mut Visitor<'a>, remaining: u32, last: Option<i64>, fields: Vec<Field>,
 }
 impl Scan<'_> {
     fn walk(&mut self, db: &Database, number: u32, depth: usize) -> Option<bool> {
@@ -195,8 +236,7 @@ impl Scan<'_> {
             if id < lo || id > hi { if lo == hi { continue; } return None; }
             if self.last.is_some_and(|prev| if reverse { prev <= id } else { prev >= id }) { return None; }
             self.last = Some(id);
-            let data = db.payload(cell, len, false, &mut self.scratch)?;
-            if !(self.visit)(&Row::read(id, data, &mut self.fields)?)? { return Some(false); }
+            if !db.table_row(id, cell, len, &mut self.fields, self.visit)? { return Some(false); }
         }
         Some(true)
     }
@@ -204,9 +244,9 @@ impl Scan<'_> {
 
 /// Retain the search path across successive rowids from a secondary index.
 #[derive(Default)]
-pub struct Lookup { path: Vec<(u32, Page)>, scratch: Vec<u8>, fields: Vec<Field> }
+pub struct Lookup { path: Vec<(u32, Page)>, fields: Vec<Field> }
 impl Lookup {
-    pub fn seek(&mut self, db: &Database, mut number: u32, id: i64) -> Option<Row<'_>> {
+    pub fn seek(&mut self, db: &Database, mut number: u32, id: i64, visit: &mut Visitor) -> Option<bool> {
         let mut depth = 0;
         let i = loop {
             if depth >= 20 { return None; }
@@ -223,7 +263,6 @@ impl Lookup {
         let mut cell = self.path[depth].1.cell(i)?;
         let len = varint(&mut cell)? as usize;
         if varint(&mut cell)? as i64 != id { return None; }
-        let data = db.payload(cell, len, false, &mut self.scratch)?;
-        Row::read(id, data, &mut self.fields)
+        db.table_row(id, cell, len, &mut self.fields, visit)
     }
 }
