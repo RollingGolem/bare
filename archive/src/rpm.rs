@@ -198,7 +198,7 @@ impl<'a> File<'a> {
 #[derive(Default)]
 struct Archive {
     checks: Vec<(usize, Vec<u8>)>,
-    len: usize, pad: usize,
+    len: usize,
     // Source packages store bare names. Only those headers need replacing.
     replacements: Vec<(usize, usize, Vec<u8>)>,
     // Which libarchive operation would flush each full block on a write error.
@@ -252,7 +252,6 @@ impl Archive {
         if at + buf.len() != size { return None; }
         archive.checks.push((at, buf));
         archive.len = (size + extra).next_multiple_of(BLOCK);
-        archive.pad = archive.len - size - extra;
         Some(archive)
     }
     fn read<'a>(&self, input: &'a mut Reader, size: usize, gzip: bool) -> Option<Payload<'a>> {
@@ -301,7 +300,7 @@ impl Archive {
     }
     fn write(&self, data: Payload, size: usize) -> i32 {
         let mut written = 0;
-        let mut put = |mut b: &[u8]| {
+        let mut write = |mut b: &[u8]| {
             while !b.is_empty() {
                 let n = unsafe { sys::write(1, b.as_ptr(), b.len()) };
                 if n <= 0 {
@@ -313,6 +312,19 @@ impl Archive {
                 written += n as usize;
                 b = &b[n as usize..];
             }
+            true
+        };
+        // cpio can close the pipe as soon as it reads TRAILER!!!. Flush the
+        // final record with its padding in the same write as libarchive.
+        let mut tail = [0; BLOCK];
+        let mut left = self.len - BLOCK;
+        let mut used = 0;
+        let mut put = |b: &[u8]| {
+            let (prefix, end) = b.split_at(left.min(b.len()));
+            if !write(prefix) { return false; }
+            left -= prefix.len();
+            tail[used..used + end.len()].copy_from_slice(end);
+            used += end.len();
             true
         };
         let mut at = 0;
@@ -335,8 +347,7 @@ impl Archive {
             Payload::Plain(bytes) => emit(&bytes),
             Payload::Deflate(mut bytes) => zip::raw(&mut bytes, size, &mut emit),
         };
-        let zeros = [0; BLOCK];
-        (ok.is_none() || !put(&zeros[..self.pad])) as i32
+        (ok.is_none() || !write(&tail)) as i32
     }
 }
 

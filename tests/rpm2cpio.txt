@@ -1,0 +1,2 @@
+# The reader stops at TRAILER!!!, before the final record's padding.
+!set -o pipefail; for rpm in "$ORIG"/../../grep-[0-9]*.x86_64.rpm; do [[ -f $rpm ]] || break; rpm2cpio "$rpm" | "$ORIG/cpio" -idmu --quiet './usr/bin/*' || exit; done

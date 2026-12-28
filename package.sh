@@ -47,11 +47,11 @@ verify "core/$core.rpm"
 stage=$(mktemp -d "$gnu/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cd "$stage"
-mkdir docs
 for source_rpm in "${originals[@]}"; do
-  rpm2cpio "$source_rpm" | cpio -idmu --quiet './usr/bin/*'
-  rpm2cpio "$source_rpm" | (cd docs; cpio -idmu --quiet './usr/share/man/man1/*' './usr/share/info/*' '*completions/*' '*site-functions/*')
+  rpm2cpio "$source_rpm" | cpio -idmu --quiet './usr/bin/*' './usr/share/man/man1/*' './usr/share/info/*' '*completions/*' '*site-functions/*'
 done
+mkdir -p docs/usr
+mv usr/share docs/usr/
 rpm2cpio "$gnu/core/$core.rpm" | cpio -idmu --quiet './usr/bin/*'
 for t in $system; do
   [[ -f usr/bin/$t || $t == git || $t == python3 ]] && continue
