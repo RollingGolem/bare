@@ -94,6 +94,7 @@ static TOOLS: &[Tool] = &[
     ("nohup", "coreutils", files::exec::main),
     ("nproc", "coreutils", files::procs::main),
     ("numfmt", "coreutils", files::values::main),
+    ("nvidia-smi", "!xorg-x11-drv-nvidia-cuda", separate),
     ("od", "coreutils", files::streams::main),
     ("paste", "coreutils", files::paste::main),
     ("pathchk", "coreutils", files::names::main),

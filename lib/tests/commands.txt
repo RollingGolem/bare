@@ -98,6 +98,8 @@ nm -D -P /usr/lib64/libz.so.1
 nohup /bin/sh -c :
 nproc
 numfmt --to=iec <numbers
+nvidia-smi -L
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits
 od -Ax -tx1 small
 paste text other
 pathchk -p src/lib.rs

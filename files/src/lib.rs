@@ -27,6 +27,7 @@ pub mod lsof;
 pub mod mode;
 pub mod mounts;
 pub mod names;
+pub mod nvidia;
 pub mod objects;
 pub mod paste;
 pub mod paths;
