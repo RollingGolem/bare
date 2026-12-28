@@ -1,0 +1,7 @@
+[package]
+name = "awk"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+bare = { path = "../lib" }
