@@ -24,6 +24,7 @@ pub mod names;
 pub mod paste;
 pub mod paths;
 pub mod procs;
+pub mod psmisc;
 pub mod sessions;
 pub mod sleep;
 pub mod sort;

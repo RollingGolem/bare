@@ -58,7 +58,11 @@ for t in $system; do
   if [[ $f -ef /usr/bin/bare ]]; then f=/usr/libexec/bare/$t; fi
   if [[ -f $f ]]; then cp "$f" "usr/bin/$t"; fi
 done
-if [[ -x usr/bin/gawk ]]; then ln -s gawk usr/bin/awk; fi
+for t in $("$top/bin/bare" --list alias); do
+  [[ -L /usr/bin/$t ]] || continue
+  dest=$(readlink "/usr/bin/$t")
+  if [[ -x usr/bin/${dest##*/} ]]; then ln -sf "${dest##*/}" "usr/bin/$t"; fi
+done
 mv -f usr/bin/* "$gnu/usr/bin/"
 cd "$gnu"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml")

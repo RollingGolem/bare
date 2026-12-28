@@ -9,14 +9,9 @@ type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    let mut header = [0x20080522u32, 0];
-    let mut caps = [0u32; 6];
-    // capget v3 returns effective, permitted and inheritable masks in two halves.
-    if unsafe {
-        sys::geteuid() == 0 || sys::getegid() == 0 || sys::geteuid() != sys::getuid() || sys::getegid() != sys::getgid()
-            || rt::call(125, header.as_mut_ptr() as usize, caps.as_mut_ptr() as usize, 0, 0, 0, 0) != 0
-            || caps[0] | caps[1] | caps[3] | caps[4] != 0 || (0..3).any(|fd| sys::fcntl(fd, sys::F_GETFD, 0) < 0)
-    } { cli::original(args); }
+    if bare::fs::privileged() || unsafe { sys::getegid() == 0 || (0..3).any(|fd| sys::fcntl(fd, sys::F_GETFD, 0) < 0) } {
+        cli::original(args);
+    }
     match cli::base(args[0]) {
         b"fuser" => fuser::run(args),
         b"pstree" | b"pstree.x11" => pstree::run(args),
