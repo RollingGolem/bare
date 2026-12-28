@@ -36,9 +36,20 @@ pub fn original(args: &[&[u8]]) -> ! {
     die(127, &[b"cannot run the original ", tool, b": ", &sys::strerr(sys::errno())])
 }
 /// The user's locale from the environment, for character types, sorting and dates.
-pub fn locale() {
+pub fn locale() -> bool {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
-    for (k, n) in [(0, &b"LC_CTYPE"[..]), (1, b"LC_COLLATE"), (2, b"LC_TIME")] { crate::locale::set(k, env(b"LC_ALL").or_else(|| env(n)).or_else(|| env(b"LANG")).unwrap_or(b"C")); }
+    let all = env(b"LC_ALL");
+    let lang = all.or_else(|| env(b"LANG")).unwrap_or(b"C");
+    let category = |n: &[u8]| all.or_else(|| env(n)).unwrap_or(lang);
+    let known = |v: &[u8]| matches!(v, b"C" | b"POSIX" | b"C.UTF-8" | b"C.utf8" | b"en_US.UTF-8" | b"en_US.utf8");
+    let mut supported = true;
+    for (k, n) in [(0, &b"LC_CTYPE"[..]), (1, b"LC_COLLATE"), (2, b"LC_TIME")] {
+        let value = category(n);
+        crate::locale::set(k, value);
+        supported &= known(value);
+    }
+    supported && known(category(b"LC_NUMERIC")) && known(category(b"LC_MESSAGES")) &&
+        env(b"LANGUAGE").is_none_or(|v| matches!(v, b"en" | b"en_US" | b"C"))
 }
 /// Quotation marks for messages.
 pub fn quote(s: &[u8]) -> Vec<u8> {

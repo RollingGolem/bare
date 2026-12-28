@@ -50,6 +50,7 @@ pub fn getenv(name: &[u8]) -> Option<&'static [u8]> {
     unsafe {
         let mut e = ENVP;
         while !e.is_null() && !(*e).is_null() {
+            if !name.is_empty() && **e != name[0] { e = e.add(1); continue; }
             let s = core::slice::from_raw_parts(*e, strlen(*e));
             if s.len() > name.len() && s[name.len()] == b'=' && s.starts_with(name) { return Some(&s[name.len() + 1..]); }
             e = e.add(1);

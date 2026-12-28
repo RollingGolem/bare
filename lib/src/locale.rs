@@ -14,6 +14,7 @@ pub fn cur(k: usize) -> Loc { unsafe { CUR[k] } }
 
 fn parse(n: &[u8]) -> Option<Loc> {
     if n == b"C" || n == b"POSIX" { return Some(Loc { utf8: false, iso: false }); }
+    if matches!(n, b"C.UTF-8" | b"C.utf8" | b"en_US.UTF-8" | b"en_US.utf8") { return Some(Loc { utf8: true, iso: n[0] != b'C' }); }
     let base = &n[..n.iter().position(|&c| c == b'@').unwrap_or(n.len())];
     let (lang, set) = match base.iter().position(|&c| c == b'.') { Some(k) => (&base[..k], &base[k + 1..]), None => (base, &b""[..]) };
     let low: Vec<u8> = set.iter().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();

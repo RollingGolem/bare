@@ -6,49 +6,77 @@ use bare::cli;
 bare::program!(main, true);
 
 type Main = fn(&[&'static [u8]]) -> i32;
-static TOOLS: &[(&str, Main)] = &[
-    ("basename", files::names::main),
-    ("cat", files::cat::main),
-    ("dir", files::ls::main),
-    ("dircolors", files::dircolors::main),
-    ("dirname", files::names::main),
-    ("du", files::du::main),
-    ("egrep", grep::main),
-    ("fgrep", grep::main),
-    ("find", find::main),
-    ("git", git::main),
-    ("grep", grep::main),
-    ("head", files::head::main),
-    ("ls", files::ls::main),
-    ("pathchk", files::names::main),
-    ("pwd", files::names::main),
-    ("python", py::main),
-    ("python3", py::main),
-    ("readlink", files::names::main),
-    ("realpath", files::names::main),
-    ("rg", grep::rg::main),
-    ("sed", sed::main),
-    ("tail", files::tail::main),
-    ("vdir", files::ls::main),
-    ("wc", files::wc::main),
-    ("xargs", find::xargs::main),
+// The package uses these same groups to install links and restore the previous programs.
+type Tool = (&'static str, &'static str, Main);
+static TOOLS: &[Tool] = &[
+    ("basename", "coreutils", files::names::main),
+    ("cat", "coreutils", files::cat::main),
+    ("dir", "coreutils", files::ls::main),
+    ("dircolors", "coreutils", files::dircolors::main),
+    ("dirname", "coreutils", files::names::main),
+    ("du", "coreutils", files::du::main),
+    ("egrep", "bundled", grep::main),
+    ("fgrep", "bundled", grep::main),
+    ("find", "bundled", find::main),
+    ("git", "git-core", git::main),
+    ("grep", "bundled", grep::main),
+    ("head", "coreutils", files::head::main),
+    ("ls", "coreutils", files::ls::main),
+    ("pathchk", "coreutils", files::names::main),
+    ("pwd", "coreutils", files::names::main),
+    ("python", "alias", py::main),
+    ("python3", "python3", py::main),
+    ("readlink", "coreutils", files::names::main),
+    ("realpath", "coreutils", files::names::main),
+    ("rg", "bundled", grep::rg::main),
+    ("sed", "bundled", sed::main),
+    ("tail", "coreutils", files::tail::main),
+    ("vdir", "coreutils", files::ls::main),
+    ("wc", "coreutils", files::wc::main),
+    ("xargs", "bundled", find::xargs::main),
 ];
-/// Git's own parts are links to git, too: git-upload-pack and so on.
-fn tool(n: &[u8]) -> Option<Main> { let n = if cli::base(n).starts_with(b"git-") { b"git" } else { n }; TOOLS.iter().find(|t| t.0.as_bytes() == cli::base(n)).map(|t| t.1) }
+
+fn tool(name: &[u8]) -> Option<&'static Tool> {
+    let base = cli::base(name);
+    let key = if base.starts_with(b"git-") { b"git" } else { base };
+    TOOLS.binary_search_by(|t| t.0.as_bytes().cmp(key)).ok().map(|i| &TOOLS[i])
+}
+
+fn list(args: &[&[u8]]) -> i32 {
+    let raw = args.get(1) == Some(&&b"--list"[..]);
+    let bad = args.len() > 1 && !raw || args.len() > 3;
+    let mut out = alloc::vec::Vec::new();
+    if !raw { out.extend(b"bare is these tools, by the names of links to it or as `bare NAME ...`:\n"); }
+    let mut prev = "";
+    for &(name, group, _) in TOOLS {
+        if prev >= name { cli::die(1, &[b"unordered tool list at ", name.as_bytes()]); }
+        prev = name;
+        if !raw || args.get(2).is_none_or(|g| *g == group.as_bytes()) { out.extend(name.as_bytes()); out.push(b'\n'); }
+    }
+    if bare::sys::write_all(if bad { 2 } else { 1 }, &out).is_err() { return 1; }
+    if bad { 127 } else { 0 }
+}
+
 unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
     let mut args = cli::args(argc, argv);
-    let mut run = args.first().and_then(|n| tool(n));
-    // Called by another name, as with `exec -a`: the file's name tells.
-    if run.is_none() { run = cli::file(envp).and_then(tool); }
-    // `bare TOOL ...`
-    if run.is_none() && args.len() > 1 { run = tool(args[1]); if run.is_some() { args.remove(0); } }
-    let Some(run) = run else {
-        let bad = args.len() > 1;
-        let list: alloc::vec::Vec<u8> = TOOLS.iter().flat_map(|t| [t.0.as_bytes(), b"\n"].concat()).collect();
-        let _ = bare::sys::write_all(1 + bad as i32, &[b"bare is these tools, by the names of links to it or as `bare NAME ...`:\n", &list[..]].concat());
-        return if bad { 127 } else { 0 };
-    };
-    cli::set_name(args[0]);
-    cli::locale();
+    // exec -a can name a different tool. The executable takes precedence.
+    let file = cli::file(envp).unwrap_or_default();
+    let mut selected = tool(file);
+    if selected.is_none() && cli::base(file) != b"bare" {
+        selected = bare::path::readlink(b"/proc/self/exe").ok().as_deref().and_then(tool);
+    }
+    if selected.is_none() { selected = args.first().and_then(|s| tool(s)); }
+    if selected.is_none() && args.len() > 1 {
+        selected = tool(args[1]);
+        if selected.is_some() { args.remove(0); }
+    }
+    let Some(&(name, group, run)) = selected else { return list(&args) };
+    let arg = args.first().copied().unwrap_or_default();
+    cli::set_name(arg);
+    let supported = cli::locale();
+    if !matches!(group, "bundled" | "git-core" | "python3" | "alias") && (!supported || cli::base(arg) != name.as_bytes()) {
+        cli::set_name(name.as_bytes());
+        cli::original(&args)
+    }
     run(&args)
 }

@@ -10,4 +10,7 @@ for t in agentsh bare; do
   cmp -s target/release/$t bin/$t || { cp target/release/$t bin/.$t && mv -f bin/.$t bin/$t; }
 done
 # The tools are links to one program.
-for t in $(bin/bare | tail -n +2); do ln -sf bare bin/$t; done
+if [ -e bin/bare ]; then
+  tools=$(bin/bare --list) || exit 1
+  for t in $tools; do [ "bin/$t" -ef bin/bare ] || ln -sf bare "bin/$t" || exit 1; done
+fi
