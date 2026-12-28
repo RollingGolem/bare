@@ -104,6 +104,7 @@ static TOOLS: &[Tool] = &[
     ("pwd", "coreutils", files::names::main),
     ("python", "alias", py::main),
     ("python3", "python3", py::main),
+    ("readelf", "binutils", files::readelf::main),
     ("readlink", "coreutils", files::names::main),
     ("realpath", "coreutils", files::names::main),
     ("rev", "util-linux", files::column::main),

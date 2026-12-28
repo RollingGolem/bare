@@ -256,11 +256,7 @@ fn run(o: Options) -> Option<i32> {
             out.message(true, &[b"Error: '", path, b"' is not an ordinary file"])?;
             continue;
         }
-        let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC | 0o4000, 0) };
-        if fd < 0 { return None; }
-        let result = report(&o, path, File { fd, start: 0, len: st.size as usize }, &mut out);
-        unsafe { sys::close(fd) };
-        result?;
+        File::inspect(path, &st, |file| report(&o, path, file, &mut out))?;
     }
     out.room()?;
     Some(out.finish())

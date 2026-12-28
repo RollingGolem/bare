@@ -104,6 +104,8 @@ pstree -A 1
 pstree.x11 -A 2147483647
 ptx small
 pwd
+readelf -h /usr/lib64/libc.so.6
+readelf -dW /usr/lib64/libz.so.1
 readlink link
 realpath link
 rev utf8

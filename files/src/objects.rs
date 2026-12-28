@@ -20,6 +20,10 @@ struct Config {
 #[derive(Clone, Copy)]
 pub(crate) struct File { pub fd: i32, pub start: usize, pub len: usize }
 impl File {
+    pub fn inspect(path: &[u8], st: &sys::Stat, f: impl FnOnce(Self) -> Option<()>) -> Option<()> {
+        let (fd, file) = bare::fs::checked_regular(path, st).ok()?;
+        f(Self { fd: fd.0, start: 0, len: file.size as usize })
+    }
     pub fn part(self, at: usize, len: usize) -> Option<Self> {
         if len > self.len.checked_sub(at)? { return None; }
         Some(Self { fd: self.fd, start: self.start.checked_add(at)?, len })
@@ -83,15 +87,7 @@ impl Run {
             self.failed(1);
             return Some(());
         }
-        let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_RDONLY | sys::O_CLOEXEC | 0o4000, 0) }; // O_NONBLOCK
-        if fd < 0 {
-            if name.archive.is_some() { return None; }
-            self.failed(1);
-            return self.message(&[path, b": ", &sys::strerr(sys::errno())]);
-        }
-        let result = self.object(File { fd, start: 0, len: st.size as usize }, name);
-        unsafe { sys::close(fd) };
-        result
+        File::inspect(path, &st, |file| self.object(file, name))
     }
     fn object(&mut self, file: File, name: Name) -> Option<()> {
         if self.out.len() > LIMIT { return None; }
