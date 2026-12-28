@@ -46,7 +46,7 @@ fn options<'a>(args: Args<'a>, needs: Arg, long: &'static [Long]) -> Options<'a>
 // Check deferred close failures without closing either standard descriptor.
 fn finish(status: i32) -> i32 {
     for fd in [1, 2] {
-        let copy = unsafe { sys::fcntl(fd, sys::F_DUPFD, 0) };
+        let copy = sys::fcntl(fd, sys::F_DUPFD, 0);
         if copy < 0 || unsafe { sys::close(copy) } < 0 {
             let e = sys::errno();
             if e == 9 { continue; }
@@ -58,7 +58,7 @@ fn finish(status: i32) -> i32 {
 }
 fn buffer_size() -> usize {
     let Some(st) = sys::do_fstat(1) else { return 8192 };
-    if st.mode & sys::S_IFMT == 0o020000 && unsafe { sys::isatty(1) != 0 } { return 0; }
+    if st.mode & sys::S_IFMT == 0o020000 && sys::isatty(1) != 0 { return 0; }
     (st.blksize as usize).clamp(1, 8192)
 }
 fn buffered(n: usize, size: usize) -> usize { if n == 0 || size == 0 { 0 } else { (n - 1) % size + 1 } }
@@ -156,7 +156,7 @@ fn setsid(args: Args) -> i32 {
         if pid > 0 {
             if !wait { return 0; }
             let mut status = 0;
-            if unsafe { sys::waitpid(-1, &mut status, 0) } != pid { die(1, &[b"wait: ", &sys::strerr(sys::errno())]); }
+            if sys::waitpid(-1, &mut status, 0) != pid { die(1, &[b"wait: ", &sys::strerr(sys::errno())]); }
             if status & 127 == 0 { return status >> 8; }
             // setsid reports the raw wait status and glibc's last locale lookup error.
             die(status, &[format!("child {pid} did not exit normally: ").as_bytes(), &sys::strerr(crate::exec::locale_errno())]);

@@ -422,7 +422,7 @@ impl Shell {
                 self.last_rand = r;
                 int(r as i64)
             }
-            s::SRANDOM => { let mut b = [0u8; 4]; unsafe { sys::getrandom(b.as_mut_ptr(), 4, 0) }; int(u32::from_ne_bytes(b) as i64) }
+            s::SRANDOM => { let mut b = [0u8; 4]; sys::getrandom(&mut b); int(u32::from_ne_bytes(b) as i64) }
             s::SECONDS => { let n = sys::now(1); int(self.sec_base + n.sec - self.t0.sec - (n.nsec < self.t0.nsec) as i64) }
             s::LINENO => int(self.line as i64),
             s::EPOCHSECONDS => int(sys::now(0).sec),
@@ -449,7 +449,7 @@ impl Shell {
             }
             s::PIPESTATUS => list(self.pst.iter().map(|&n| itoa(n as i64)).collect()),
             s::DIRSTACK => { let mut l = vec![self.tilde_dir()]; l.extend(self.dirs.iter().cloned()); list(l) }
-            s::GROUPS => { let mut g = [0u32; 256]; let n = unsafe { sys::getgroups(256, g.as_mut_ptr()) }.max(0) as usize; let mut l = vec![itoa(unsafe { sys::getgid() } as i64)];
+            s::GROUPS => { let mut g = [0u32; 256]; let n = sys::getgroups(&mut g).max(0) as usize; let mut l = vec![itoa(sys::getgid() as i64)];
                 for x in &g[..n] { let b = itoa(*x as i64); if b != l[0] { l.push(b); } } list(l) }
             s::BASH_ALIASES | s::BASH_CMDS => {
                 // bash sizes these two tables differently, which shows in the iteration order.

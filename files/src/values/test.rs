@@ -113,7 +113,7 @@ impl Test<'_> {
             b't' => {
                 let n = integer(x);
                 let fd = n.digits.iter().fold(0i32, |v, b| v.saturating_mul(10).saturating_add((b - b'0') as i32));
-                return !n.neg && unsafe { sys::isatty(fd) == 1 };
+                return !n.neg && sys::isatty(fd) == 1;
             }
             b'r' | b'w' | b'x' => {
                 let mode = match c { b'r' => 4, b'w' => 2, _ => 1 };
@@ -127,7 +127,7 @@ impl Test<'_> {
             b'b' => kind == 0o060000, b'c' => kind == 0o020000, b'd' => kind == sys::S_IFDIR,
             b'f' => kind == sys::S_IFREG, b'h' | b'L' => kind == 0o120000, b'p' => kind == sys::S_IFIFO, b'S' => kind == 0o140000,
             b'g' => s.mode & 0o2000 != 0, b'u' => s.mode & 0o4000 != 0, b'k' => s.mode & 0o1000 != 0,
-            b'O' => s.uid == unsafe { sys::geteuid() }, b'G' => s.gid == unsafe { sys::getegid() },
+            b'O' => s.uid == sys::geteuid(), b'G' => s.gid == sys::getegid(),
             b'N' => (s.mtime, s.mtimensec) > (s.atime, s.atimensec),
             b's' => s.size > 0, _ => true,
         }

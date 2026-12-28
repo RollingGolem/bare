@@ -87,7 +87,7 @@ pub(super) fn main(args: Args) -> i32 {
     if relative { l.relative = Some(Relative::new(dir.0, leaf.unwrap_or_default()).unwrap_or_else(|| cli::original(args))); }
     if l.force && l.symbolic && l.backup == Backup::Off {
         // Reading back a symlink changes its atime. Skip it only where no other uid can write.
-        let who = unsafe { sys::geteuid() };
+        let who = sys::geteuid();
         let st = if dir.0 == CWD { sys::stat_at(CWD, b".\0", true) } else { dir.stat() };
         if st.is_ok_and(|s| s.uid == who && s.mode & 0o022 == 0) { l.private = Some(who); }
     }

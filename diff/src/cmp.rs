@@ -62,7 +62,7 @@ pub fn main(args: &[Arg]) -> i32 {
     let mut offset = [0; 2];
     for i in 0..2 {
         if skip[i] != 0 || files[i].0 == 0 {
-            offset[i] = unsafe { sys::lseek(files[i].0, skip[i] as i64, 1) };
+            offset[i] = sys::lseek(files[i].0, skip[i] as i64, 1);
             if offset[i] >= 0 { skip[i] = 0; }
         }
         if stats[i].mode & sys::S_IFMT == sys::S_IFREG {

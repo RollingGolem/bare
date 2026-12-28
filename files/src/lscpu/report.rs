@@ -158,7 +158,7 @@ impl Machine<'_> {
             t.push(if o.tree { depth } else { 0 }, vec![label, value.to_vec()]);
         };
         let mut uts = [[0; 65]; 6];
-        unsafe { sys::uname(&mut uts); }
+        sys::uname(&mut uts);
         add(0, b"Architecture", &uts[4][..rt::memchr(&uts[4], 0).unwrap_or(65)]);
         let first = self.models.first();
         let flag = |s: &[u8]| first.is_some_and(|m| m.flags.split(|c| c.is_ascii_whitespace()).any(|f| f == s));

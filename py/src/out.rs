@@ -35,7 +35,7 @@ impl Out {
 pub fn pieces(v: &[&[u8]]) {
     let state = g();
     let b = &mut state.out.stdout;
-    if b.is_empty() && unsafe { sys::isatty(1) } == 1 {
+    if b.is_empty() && sys::isatty(1) == 1 {
         // A terminal sees each line immediately. Only the module's final call can wait.
         let end = state.codes.last().unwrap().ops.as_ptr_range().end;
         if state.at != end.wrapping_sub(2).addr() { over("live terminal output") }

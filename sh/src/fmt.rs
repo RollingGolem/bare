@@ -211,7 +211,7 @@ impl Shell {
             b's' => st(true).map_or(false, |s| s.size > 0),
             b'r' | b'w' | b'x' => unsafe { sys::faccessat(-100, sys::cstr(x).as_ptr(), match op { b'r' => 4, b'w' => 2, _ => 1 }, 0x200) == 0 },
             b'u' => st(true).map_or(false, |s| s.mode & 0o4000 != 0), b'g' => st(true).map_or(false, |s| s.mode & 0o2000 != 0), b'k' => st(true).map_or(false, |s| s.mode & 0o1000 != 0),
-            b'O' => st(true).map_or(false, |s| s.uid == unsafe { sys::geteuid() }), b'G' => st(true).map_or(false, |s| s.gid == unsafe { sys::getegid() }),
+            b'O' => st(true).map_or(false, |s| s.uid == sys::geteuid()), b'G' => st(true).map_or(false, |s| s.gid == sys::getegid()),
             b'N' => st(true).map_or(false, |s| (s.mtime, s.mtimensec) > (s.atime, s.atimensec)),
             _ => false,
         }
@@ -220,7 +220,7 @@ impl Shell {
         Ok(match op {
             b'n' => !x.is_empty(),
             b'z' => x.is_empty(),
-            b't' => match atoi(x) { Some(n) => unsafe { sys::isatty(n as i32) == 1 }, None => { self.errf(&[x, b": integer expression expected"]); return Err(2); } },
+            b't' => match atoi(x) { Some(n) => sys::isatty(n as i32) == 1, None => { self.errf(&[x, b": integer expression expected"]); return Err(2); } },
             b'v' => {
                 if let (Some(k), true) = (sys::find_byte(x, b'['), x.ends_with(b"]")) {
                     let v = self.deref(intern(&x[..k]));

@@ -28,7 +28,7 @@ impl Groups {
             self.messages.extend(b"Failed to get cgroup2 ID: No such file or directory\n");
             return;
         }
-        if unsafe { sys::geteuid() } == 0 { self.missing = b""; }
+        if sys::geteuid() == 0 { self.missing = b""; }
         if let Some(st) = sys::do_stat(root, true) { self.paths.push((st.ino, b"/".to_vec())); }
         let mut i = 0;
         while i < self.paths.len() {

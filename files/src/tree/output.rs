@@ -153,9 +153,7 @@ impl<'a> Output<'a> {
                     Some(b".") => {}
                     Some(host) => url(&mut s.link, host),
                     None => {
-                        let mut host = [0u8;256];
-                        unsafe { sys::gethostname(host.as_mut_ptr(), host.len()); }
-                        url(&mut s.link, &host[..rt::memchr(&host, 0).unwrap_or(host.len())]);
+                        url(&mut s.link, sys::hostname(&mut [0; 65]));
                     }
                 }
                 s.link.push(b':');

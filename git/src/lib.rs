@@ -54,7 +54,7 @@ pub fn other() -> ! {
         unsafe { rt::call(33, to as usize, 1, 0, 0, 0, 0) }; // dup2
     }
     // BARE_GIT names another one, for tests.
-    for g in rt::getenv(b"BARE_GIT").into_iter().chain(ORIGINALS.iter().map(|g| g.as_bytes())) { let g = sys::cstr(g); unsafe { rt::call(59, g.as_ptr() as usize, p.as_ptr() as usize, rt::ENVP as usize, 0, 0, 0) }; } // execve
+    for g in rt::getenv(b"BARE_GIT").into_iter().chain(ORIGINALS.iter().map(|g| g.as_bytes())) { let g = sys::cstr(g); unsafe { rt::call(59, g.as_ptr() as usize, p.as_ptr() as usize, rt::envp() as usize, 0, 0, 0) }; } // execve
     cli::die(127, &[b"the original git isn't there"])
 }
 /// Output, written once there is much of it.
@@ -282,15 +282,10 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     ARGS.with(|a| *a = args.to_vec());
     bare::RESCUE.with(|r| *r = Some(other));
     // On a terminal there are colours and a pager.
-    if cli::base(args[0]) != b"git" || unsafe { sys::isatty(1) } == 1 { other() }
+    if cli::base(args[0]) != b"git" || sys::isatty(1) == 1 { other() }
     // Variables that change what Git does, but for those that don't matter here.
-    unsafe {
-        let mut e = rt::ENVP;
-        while !e.is_null() && !(*e).is_null() {
-            let v = sys::from_c(*e);
-            e = e.add(1);
-            if v.starts_with(b"GIT_") && !["PAGER", "EDITOR", "SEQUENCE_EDITOR", "TERMINAL_PROMPT", "OPTIONAL_LOCKS", "ASKPASS", "SSH", "SSH_COMMAND", "AUTHOR_NAME", "AUTHOR_EMAIL", "AUTHOR_DATE", "COMMITTER_NAME", "COMMITTER_EMAIL", "COMMITTER_DATE", "MERGE_AUTOEDIT", "LFS_SKIP_SMUDGE", "CONFIG_NOSYSTEM", "ATTR_NOSYSTEM", "DEFAULT_HASH", "DEFAULT_REF_FORMAT", "MERGE_VERBOSITY", "EXEC_PATH", "TEMPLATE_DIR", "CEILING_DIRECTORIES", "TRACE_BARE", "TRACE2_EVENT_NESTING"].iter().any(|k| v[4..].starts_with(k.as_bytes()) && v[4 + k.len()..].starts_with(b"=")) && (!v.starts_with(b"GIT_TEST_") || v.starts_with(b"GIT_TEST_DATE")) { other() }
-        }
+    for v in rt::env() {
+        if v.starts_with(b"GIT_") && !["PAGER", "EDITOR", "SEQUENCE_EDITOR", "TERMINAL_PROMPT", "OPTIONAL_LOCKS", "ASKPASS", "SSH", "SSH_COMMAND", "AUTHOR_NAME", "AUTHOR_EMAIL", "AUTHOR_DATE", "COMMITTER_NAME", "COMMITTER_EMAIL", "COMMITTER_DATE", "MERGE_AUTOEDIT", "LFS_SKIP_SMUDGE", "CONFIG_NOSYSTEM", "ATTR_NOSYSTEM", "DEFAULT_HASH", "DEFAULT_REF_FORMAT", "MERGE_VERBOSITY", "EXEC_PATH", "TEMPLATE_DIR", "CEILING_DIRECTORIES", "TRACE_BARE", "TRACE2_EVENT_NESTING"].iter().any(|k| v[4..].starts_with(k.as_bytes()) && v[4 + k.len()..].starts_with(b"=")) && (!v.starts_with(b"GIT_TEST_") || v.starts_with(b"GIT_TEST_DATE")) { other() }
     }
     // Git speaks other languages.
     let lang = [&b"LANGUAGE"[..], b"LC_ALL", b"LC_MESSAGES", b"LANG"].iter().filter_map(|n| rt::getenv(n)).find(|v| !v.is_empty()).unwrap_or(b"C");

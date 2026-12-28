@@ -94,7 +94,7 @@ pub(super) fn run(args: Args) -> i32 {
     let mut expired = false;
     let mut status = 0;
     loop {
-        let r = unsafe { sys::waitpid(pid, &mut status, 1) }; // WNOHANG
+        let r = sys::waitpid(pid, &mut status, 1); // WNOHANG
         if r == pid { break; }
         if r < 0 {
             if sys::errno() == sys::EINTR { continue; }
@@ -111,7 +111,7 @@ pub(super) fn run(args: Args) -> i32 {
             -11 => { expired = true; deadline = None; sig }
             ALRM => { expired = true; sig }
             n if n < 0 => {
-                unsafe { sys::kill(pid, KILL); }
+                sys::kill(pid, KILL);
                 bare::proc::wait(pid);
                 die(125, &[b"error waiting for signal: ", &sys::strerr(-n)]);
             }
@@ -129,19 +129,17 @@ pub(super) fn run(args: Args) -> i32 {
             let name = if matches!(send, 32 | 33) { send.to_string() } else { signal::name(send) };
             say(&[b"sending signal ", name.as_bytes(), b" to command ", &quoted(cmd[0])]);
         }
-        unsafe {
-            sys::kill(pid, send);
-            if !foreground {
-                // The direct child can have left our group. Signal both, and
-                // stop listening to our own broadcast.
-                if send != 0 { watch &= !bit(send); }
-                if send == ALRM { deadline = None; } // GNU now ignores even its timer's ALRM.
-                sys::kill(0, send);
-                if send != KILL && send != CONT {
-                    watch &= !bit(CONT);
-                    sys::kill(pid, CONT);
-                    sys::kill(0, CONT);
-                }
+        sys::kill(pid, send);
+        if !foreground {
+            // The direct child can have left our group. Signal both, and
+            // stop listening to our own broadcast.
+            if send != 0 { watch &= !bit(send); }
+            if send == ALRM { deadline = None; } // GNU now ignores even its timer's ALRM.
+            sys::kill(0, send);
+            if send != KILL && send != CONT {
+                watch &= !bit(CONT);
+                sys::kill(pid, CONT);
+                sys::kill(0, CONT);
             }
         }
     }

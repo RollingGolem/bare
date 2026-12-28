@@ -49,7 +49,7 @@ pub fn over(why: &str) -> ! {
     unsafe {
         if rt::getenv(b"BARE_PY_ONLY").is_some() { let _ = sys::write_all(2, format!("not done here{}: {why}\n", if ALL.is_some() && !g().syms.is_empty() { ", on the way" } else { "" }).as_bytes()); sys::_exit(125); }
         let v: Vec<Vec<u8>> = ARGS.iter().map(|a| sys::cstr(a)).collect(); let mut p: Vec<*const u8> = v.iter().map(|a| a.as_ptr()).collect(); p.push(core::ptr::null());
-        for f in ORIGINALS { sys::execve(f.as_ptr(), p.as_ptr(), rt::ENVP); }
+        for f in ORIGINALS { sys::execve(f.as_ptr(), p.as_ptr(), rt::envp()); }
         cli::die(127, &[b"no Python to leave this to"])
     }
 }

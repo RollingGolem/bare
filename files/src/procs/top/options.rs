@@ -96,7 +96,7 @@ impl Top {
                         for id in val.split(|&b| b == b',') {
                             if t.pids.len() == 20 { return None; }
                             let pid = i32::try_from(number(id.trim_ascii())?).ok()?;
-                            let pid = if pid == 0 { unsafe { sys::getpid() } } else { pid } as u32;
+                            let pid = if pid == 0 { sys::getpid() } else { pid } as u32;
                             if !t.pids.contains(&pid) { t.pids.push(pid); }
                         }
                     }

@@ -27,11 +27,10 @@ fn attributes(fd: i32) -> Option<(u64, [u32; 7])> {
 
 pub(super) fn stage<'a>(dir: &'a Fd, name: &'a [u8], files: &'a [Patched<'a>], output: bool) -> Option<Staged<'a>> {
     let st = dir.stat().ok()?;
-    if st.uid != unsafe { sys::geteuid() } || st.mode & 0o7022 != 0 { return None; }
+    if st.uid != sys::geteuid() || st.mode & 0o7022 != 0 { return None; }
     dir.plain()?;
     let size = files.iter().map(|f| f.result.len).sum::<usize>();
-    let mut limit = [0; 2];
-    if unsafe { sys::getrlimit(1, &mut limit) } != 0 || limit[0] < size as u64 { return None; }
+    if sys::limit(1)? < size as u64 { return None; }
     let file = if output { None } else { files.first() };
     let src = file.and_then(|f| f.old.as_ref());
     let old = src.map(|s| s.stat);
@@ -42,7 +41,7 @@ pub(super) fn stage<'a>(dir: &'a Fd, name: &'a [u8], files: &'a [Patched<'a>], o
     if let Some(s) = old {
         if s.nlink != 1 || s.mode & 0o7000 != 0 || s.uid != st.uid { return None; }
         let mut random = [0; 8];
-        if unsafe { sys::getrandom(random.as_mut_ptr(), random.len(), 0) } != 8 { return None; }
+        if sys::getrandom(&mut random) != 8 { return None; }
         key.extend(b".patch-");
         key.extend(bare::num::digits(u64::from_ne_bytes(random), &mut [0; 20]));
     } else if output && exists(dir, name)? { return None; }
@@ -101,7 +100,7 @@ impl Staged<'_> {
                 return Err(e);
             }
             let mut event = sys::Pollfd { fd: watch.0, events: 1, revents: 0 };
-            if !matches(&backup, old) || !matches(&path, new) || unsafe { sys::poll(&mut event, 1, 0) } != 0 {
+            if !matches(&backup, old) || !matches(&path, new) || event.poll(0) != 0 {
                 if matches(&path, new) {
                     swap()?;
                     if matches(&backup, new) { unlink()?; }

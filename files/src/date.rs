@@ -112,7 +112,7 @@ fn batch(path: &[u8], f: &[u8], loc: &time::Formats) -> i32 {
     let mut buf = Buf::new(64 << 10);
     let mut partial = vec![];
     let mut out = Out::new();
-    let tty = unsafe { sys::isatty(1) != 0 };
+    let tty = sys::isatty(1) != 0;
     let mut status = 0;
     loop {
         let mut bytes = buf.fill(fd, 64 << 10).unwrap_or_else(|e| { out.flush(); die(1, &[&prefix(path), b": read error: ", &sys::strerr(e)]) });

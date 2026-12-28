@@ -136,7 +136,7 @@ impl Shell {
                     self.flush();
                     self.write_reports(None);
                     sys::set_signal(i as i32, 0);
-                    unsafe { sys::kill(sys::getpid(), i as i32); sys::_exit(128 + i as i32); }
+                    { sys::kill(sys::getpid(), i as i32); sys::_exit(128 + i as i32); }
                 }
             }
         }
@@ -158,7 +158,7 @@ impl Shell {
         self.flush();
         let st = self.status & 255;
         self.write_reports(Some(st));
-        unsafe { sys::_exit(st) }
+        sys::_exit(st)
     }
 
     // ---- running source text ----
@@ -458,7 +458,7 @@ impl Shell {
         self.status
     }
     fn time(&mut self, posix: bool, x: &Cmd) -> i32 {
-        let ru = || unsafe {
+        let ru = || {
             let (mut a, mut b) = (sys::Rusage::default(), sys::Rusage::default());
             sys::getrusage(0, &mut a);
             sys::getrusage(-1, &mut b);
@@ -964,7 +964,7 @@ impl Shell {
         let argv: Vec<*const u8> = a.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
         let envp: Vec<*const u8> = self.env.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
         let st = self.do_exec(path, &argv, &envp);
-        unsafe { sys::_exit(st) }
+        sys::_exit(st)
     }
     fn do_exec(&mut self, path: &[u8], argv: &[*const u8], envp: &[*const u8]) -> i32 {
         unsafe {
@@ -1007,7 +1007,7 @@ impl Shell {
             }
             let st = if sh.apply(x.plan, None).is_err() { 1 } else { sh.do_exec(x.path, &x.argv, &x.envp) };
             sh.defer = seq.0;
-            unsafe { sys::_exit(st) }
+            sys::_exit(st)
         }
         const STACK: usize = 256 << 10;
         static mut STK: *mut u8 = core::ptr::null_mut();
@@ -1049,7 +1049,7 @@ impl Shell {
         if pid < 0 { let e = sys::strerr(sys::errno()); self.errf(&[b"fork: ", &e]); return pid; }
         if pid == 0 {
             self.is_child = true;
-            self.mypid = unsafe { sys::getpid() };
+            self.mypid = sys::getpid();
             self.level += 1;
             if !self.jobs.is_empty() { self.old_jobs = core::mem::take(&mut self.jobs); }
             self.rep.list.clear();
@@ -1080,7 +1080,7 @@ impl Shell {
     pub fn wait_pid(&mut self, pid: i32) -> i32 {
         let mut st = 0;
         loop {
-            let r = unsafe { sys::waitpid(pid, &mut st, 0) };
+            let r = sys::waitpid(pid, &mut st, 0);
             if r == pid { return st; }
             if sys::errno() == sys::EINTR { if PENDING.load(Relaxed) & !(1 << sys::SIGCHLD) != 0 && self.traps[0].is_some() && self.traps.iter().skip(1).take(64).all(|t| t.is_none()) { self.run_pending(); } continue; }
             return self.take_job_status(pid).unwrap_or(127) << 8;
@@ -1155,7 +1155,7 @@ impl Shell {
         if slow && pid == 0 {
             for &(a, b) in pre { unsafe { sys::dup2(a, b) }; }
             if bg { self.background_io(false); }
-            if self.apply(&plan, None).is_err() { unsafe { sys::_exit(1) } }
+            if self.apply(&plan, None).is_err() { sys::_exit(1) }
             self.exec_now(&p, &sk.out, false);
         }
         self.close_plan(&plan);
@@ -1173,12 +1173,12 @@ impl Shell {
             let (rd, wr) = if last { (-1, out.unwrap_or(-1)) } else { match sys::pipe() { Some(p) => p, None => { self.err("pipe error"); break; } } };
             if i == 0 && !last && !bg && self.fast_ok(c, true) {
                 let (st, o) = self.capture_builtin(c);
-                if o.len() <= 4096 || o.len() <= unsafe { sys::fcntl(wr, 1032, 0) }.max(0) as usize {
+                if o.len() <= 4096 || o.len() <= sys::fcntl(wr, 1032, 0).max(0) as usize {
                     let _ = sys::write_all(wr, &o);
                     r.push(Proc::Done(st));
                 } else {
                     let pid = self.fork_child(false);
-                    if pid == 0 { unsafe { sys::close(rd) }; self.rep.on = false; let _ = sys::write_all(wr, &o); unsafe { sys::_exit(st) } }
+                    if pid == 0 { unsafe { sys::close(rd) }; self.rep.on = false; let _ = sys::write_all(wr, &o); sys::_exit(st) }
                     r.push(Proc::Pid(pid));
                 }
             } else {
@@ -1308,7 +1308,7 @@ impl Shell {
         if self.jobs.iter().all(|j| j.done()) { return; }
         loop {
             let mut st = 0;
-            let p = unsafe { sys::waitpid(-1, &mut st, 1) };
+            let p = sys::waitpid(-1, &mut st, 1);
             if p <= 0 { return; }
             self.note_exit(p, Self::decode_status(st));
         }
@@ -1327,7 +1327,7 @@ impl Shell {
         // User-visible descriptors sit at 63 and below, like process substitution.
         unsafe { sys::close(r1); sys::close(w2); }
         // bash holds all four ends when it picks these, so the numbers come out as the 1st and 4th free ones.
-        let free: Vec<i32> = (10..64).rev().filter(|&n| unsafe { sys::fcntl(n, sys::F_GETFD, 0) } < 0).take(4).collect();
+        let free: Vec<i32> = (10..64).rev().filter(|&n| sys::fcntl(n, sys::F_GETFD, 0) < 0).take(4).collect();
         let put = |fd: i32, k: usize| match free.get(k) { Some(&n) => unsafe { sys::dup2(fd, n); sys::fcntl(n, sys::F_SETFD, 1); sys::close(fd); n }, None => Self::to_free_fd(fd, true) };
         let (r, w) = (put(r2, 0), put(w1, 3));
         self.shared = true;
@@ -1474,7 +1474,7 @@ impl Shell {
         } else {
             self.flush();
             unsafe {
-                let m = sys::high(sys::memfd_create(b"sub\0".as_ptr(), 1));
+                let m = sys::high(sys::memfd_create(c"sub", 1));
                 let save = sys::dup_high(1);
                 sys::dup2(m, 1);
                 self.defer = 0;
@@ -1514,7 +1514,7 @@ impl Shell {
                 unsafe { sys::close(wr) };
                 rd
             } else {
-                unsafe { let m = sys::high(sys::memfd_create(b"heredoc\0".as_ptr(), 1)); let _ = sys::write_all(m, &body); sys::lseek(m, 0, 0); m }
+                { let m = sys::high(sys::memfd_create(c"heredoc", 1)); let _ = sys::write_all(m, &body); sys::lseek(m, 0, 0); m }
             };
             return Ok(wrap(RA::Here(h, fd)));
         }
@@ -1576,7 +1576,7 @@ impl Shell {
     }
     fn save_fd(&mut self, fd: i32, save: &mut Option<&mut Saved>) {
         if fd == 1 { self.defer = 0; }
-        if self.rep.on && fd == self.rep.fd { self.rep.fd = unsafe { sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, fd + 1) }; unsafe { sys::close(fd) }; }
+        if self.rep.on && fd == self.rep.fd { self.rep.fd = sys::fcntl(fd, sys::F_DUPFD_CLOEXEC, fd + 1); unsafe { sys::close(fd) }; }
         if let Some(s) = save {
             if s.iter().any(|e| e.0 == fd) { return; }
             s.push((fd, sys::dup_high(fd)));

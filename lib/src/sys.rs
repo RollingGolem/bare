@@ -3,11 +3,11 @@ use crate::prelude::*;
 use crate::{locale, net, rt, time};
 pub use crate::net::connect_to;
 pub use crate::rt::strlen;
-use core::ffi::c_void;
+use core::ffi::{c_void, CStr};
 pub type CStr0 = *const u8;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Stat {
     pub dev: u64, pub ino: u64, pub nlink: u64, pub mode: u32, pub uid: u32, pub gid: u32, _p: i32,
     pub rdev: u64, pub size: i64, pub blksize: i64, pub blocks: i64,
@@ -42,68 +42,76 @@ macro_rules! sc {
     ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr) => { rt::ret(rt::call($n, $a as usize, $b as usize, $c as usize, $d as usize, $e as usize, $f as usize)) };
 }
 syscalls! {
-    read(fd: i32, b: *mut u8, n: usize) -> isize = 0;
-    write(fd: i32, b: *const u8, n: usize) -> isize = 1;
     close(fd: i32) -> i32 = 3;
     stat(p: CStr0, st: *mut Stat) -> i32 = 4;
-    fstat(fd: i32, st: *mut Stat) -> i32 = 5;
     lstat(p: CStr0, st: *mut Stat) -> i32 = 6;
-    poll(p: *mut Pollfd, n: u64, t: i32) -> i32 = 7;
-    lseek(fd: i32, off: i64, wh: i32) -> i64 = 8;
     access(p: CStr0, m: i32) -> i32 = 21;
     dup2(a: i32, b: i32) -> i32 = 33;
-    getpid() -> i32 = 39;
     fork() -> i32 = 57;
     execve(p: CStr0, argv: *const CStr0, envp: *const CStr0) -> i32 = 59;
-    kill(p: i32, s: i32) -> i32 = 62;
-    uname(buf: *mut [[u8; 65]; 6]) -> i32 = 63;
     chdir(p: CStr0) -> i32 = 80;
-    umask(m: u32) -> u32 = 95;
-    getrlimit(r: i32, l: *mut [u64; 2]) -> i32 = 97;
-    getrusage(w: i32, r: *mut Rusage) -> i32 = 98;
-    getuid() -> u32 = 102;
-    getgid() -> u32 = 104;
-    geteuid() -> u32 = 107;
-    getegid() -> u32 = 108;
-    getppid() -> i32 = 110;
-    getgroups(n: i32, l: *mut u32) -> i32 = 115;
-    setrlimit(r: i32, l: *const [u64; 2]) -> i32 = 160;
-    clock_gettime(c: i32, t: *mut Timespec) -> i32 = 228;
-    tee(a: i32, b: i32, n: usize, fl: u32) -> isize = 276;
-    pipe2(p: *mut i32, fl: i32) -> i32 = 293;
-    getrandom(b: *mut u8, n: usize, f: u32) -> isize = 318;
-    memfd_create(n: CStr0, fl: u32) -> i32 = 319;
     faccessat(d: i32, p: CStr0, m: i32, fl: i32) -> i32 = 439;
 }
-pub unsafe fn _exit(c: i32) -> ! { loop { rt::call(231, c as usize, 0, 0, 0, 0, 0); } }
-pub unsafe fn waitpid(pid: i32, st: *mut i32, opt: i32) -> i32 { sc!(61, pid, st, opt, 0) as i32 }
-pub unsafe fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 { sc!(72, fd, cmd, arg) as i32 }
+
+// The ABI takes scalars or borrows a complete buffer for the duration of the call.
+#[inline] pub fn fstat(fd: i32, st: &mut Stat) -> i32 { unsafe { sc!(5, fd, st as *mut _) as i32 } }
+#[inline] pub fn lseek(fd: i32, off: i64, wh: i32) -> i64 { unsafe { sc!(8, fd, off, wh) as i64 } }
+#[inline] pub fn getpid() -> i32 { unsafe { sc!(39) as i32 } }
+#[inline] pub fn kill(p: i32, s: i32) -> i32 { unsafe { sc!(62, p, s) as i32 } }
+#[inline] pub fn uname(buf: &mut [[u8; 65]; 6]) -> i32 { unsafe { sc!(63, buf as *mut _) as i32 } }
+#[inline] pub fn umask(m: u32) -> u32 { unsafe { sc!(95, m) as u32 } }
+#[inline] pub fn getrlimit(r: i32, l: &mut [u64; 2]) -> i32 { unsafe { sc!(97, r, l as *mut _) as i32 } }
+#[inline] pub fn getrusage(w: i32, r: &mut Rusage) -> i32 { unsafe { sc!(98, w, r as *mut _) as i32 } }
+#[inline] pub fn getuid() -> u32 { unsafe { sc!(102) as u32 } }
+#[inline] pub fn getgid() -> u32 { unsafe { sc!(104) as u32 } }
+#[inline] pub fn geteuid() -> u32 { unsafe { sc!(107) as u32 } }
+#[inline] pub fn getegid() -> u32 { unsafe { sc!(108) as u32 } }
+#[inline] pub fn getppid() -> i32 { unsafe { sc!(110) as i32 } }
+#[inline] pub fn setrlimit(r: i32, l: &[u64; 2]) -> i32 { unsafe { sc!(160, r, l as *const _) as i32 } }
+#[inline] pub fn clock_gettime(c: i32, t: &mut Timespec) -> i32 { unsafe { sc!(228, c, t as *mut _) as i32 } }
+#[inline] pub fn tee(a: i32, b: i32, n: usize, fl: u32) -> isize { unsafe { sc!(276, a, b, n, fl) as isize } }
+#[inline] pub fn pipe2(p: &mut [i32; 2], fl: i32) -> i32 { unsafe { sc!(293, p as *mut _, fl) as i32 } }
+#[inline] pub fn read(fd: i32, b: &mut [u8]) -> isize { unsafe { sc!(0, fd, b.as_mut_ptr(), b.len()) } }
+#[inline] pub fn write(fd: i32, b: &[u8]) -> isize { unsafe { sc!(1, fd, b.as_ptr(), b.len()) } }
+#[inline] pub fn poll(p: &mut [Pollfd], t: i32) -> i32 { unsafe { sc!(7, p.as_mut_ptr(), p.len(), t) as i32 } }
+impl Pollfd {
+    pub fn poll(&mut self, timeout: i32) -> i32 { poll(core::slice::from_mut(self), timeout) }
+}
+pub fn getgroups(g: &mut [u32]) -> i32 { unsafe { sc!(115, g.len(), g.as_mut_ptr()) as i32 } }
+pub fn getrandom(b: &mut [u8]) -> isize { unsafe { sc!(318, b.as_mut_ptr(), b.len(), 0) } }
+pub fn memfd_create(name: &CStr, flags: u32) -> i32 { unsafe { sc!(319, name.as_ptr(), flags) as i32 } }
+pub fn _exit(c: i32) -> ! { loop { unsafe { rt::call(231, c as usize, 0, 0, 0, 0, 0); } } }
+pub fn waitpid(pid: i32, st: &mut i32, opt: i32) -> i32 { unsafe { sc!(61, pid, st as *mut _, opt, 0) as i32 } }
+/// Only integer operations. Other fcntl commands interpret arg as a pointer.
+#[inline]
+pub fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 {
+    if !matches!(cmd, 0..=4 | 1030..=1032) { set_errno(22); return -1; }
+    unsafe { sc!(72, fd, cmd, arg) as i32 }
+}
+pub fn stdio_open() -> bool { (0..3).all(|fd| fcntl(fd, F_GETFD, 0) >= 0) }
 pub unsafe fn open(p: CStr0, fl: i32, mode: u32) -> i32 { sc!(2, p, fl, mode) as i32 }
 pub unsafe fn clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> i32 { rt::ret(rt::rt_clone(f, stack, flags, arg)) as i32 }
 pub unsafe fn getcwd(b: *mut u8, n: usize) -> *mut u8 { if sc!(79, b, n) < 0 { core::ptr::null_mut() } else { b } }
-/// Resolves a path to an existing file by asking the kernel; b holds at least 4097 bytes.
-pub unsafe fn realpath(p: CStr0, b: *mut u8) -> *mut u8 {
-    let fd = open(p, 0o10000000 | O_CLOEXEC, 0); // O_PATH
-    if fd < 0 { return core::ptr::null_mut(); }
-    let n = sc!(89, format!("/proc/self/fd/{}\0", fd).as_ptr(), b, 4096);
-    close(fd);
-    if n < 0 { return core::ptr::null_mut(); }
-    *b.add(n as usize) = 0;
-    b
+/// Let the kernel resolve a path to an existing file.
+pub fn realpath(p: &[u8]) -> Result<Vec<u8>, i32> {
+    let fd = crate::fs::open(crate::fs::CWD, p, crate::fs::PATH, 0)?;
+    crate::path::readlink(format!("/proc/self/fd/{}", fd.0).as_bytes())
 }
 pub unsafe fn sigaction(s: i32, a: *const Sigaction, o: *mut Sigaction) -> i32 { sc!(13, s, a, o, 8) as i32 }
-pub unsafe fn isatty(fd: i32) -> i32 { let mut t = [0u32; 16]; (tcgetattr(fd, &mut t) == 0) as i32 }
-pub unsafe fn tcgetattr(fd: i32, t: *mut [u32; 16]) -> i32 { sc!(16, fd, 0x5401, t) as i32 }
-pub unsafe fn tcsetattr(fd: i32, a: i32, t: *const [u32; 16]) -> i32 { sc!(16, fd, 0x5402 + a, t) as i32 }
-pub unsafe fn gethostname(b: *mut u8, n: usize) -> i32 {
-    let mut u = [[0u8; 65]; 6];
-    let r = uname(&mut u);
-    let h = &u[1];
-    if n == 0 { return r; }
-    let k = strlen(h.as_ptr()).min(n - 1);
-    core::ptr::copy_nonoverlapping(h.as_ptr(), b, k);
-    *b.add(k) = 0;
-    r
+pub fn isatty(fd: i32) -> i32 { (tcgetattr(fd, &mut [0; 16]) == 0) as i32 }
+pub fn tcgetattr(fd: i32, t: &mut [u32; 16]) -> i32 { unsafe { sc!(16, fd, 0x5401, t as *mut _) as i32 } }
+pub fn tcsetattr(fd: i32, t: &[u32; 16]) -> i32 { unsafe { sc!(16, fd, 0x5402, t as *const _) as i32 } }
+pub fn hostname(b: &mut [u8; 65]) -> &[u8] {
+    let mut u = [[0; 65]; 6];
+    uname(&mut u);
+    let n = find_byte(&u[1], 0).unwrap_or(65);
+    b[..n].copy_from_slice(&u[1][..n]);
+    &b[..n]
+}
+pub fn current_umask() -> u32 {
+    let old = umask(0o777);
+    umask(old);
+    old
 }
 /// Only TZ matters to this library: programs get their environment from the shell's own variables.
 pub unsafe fn setenv(_tz: CStr0, v: CStr0, _o: i32) -> i32 { time::set_tz(Some(from_c(v))); 0 }
@@ -188,7 +196,7 @@ pub fn find(h: &[u8], n: &[u8]) -> Option<usize> { rt::memmem(h, n) }
 /// Writes everything, retrying short writes. Returns errno on failure.
 pub fn write_all(fd: i32, mut b: &[u8]) -> Result<(), i32> {
     while !b.is_empty() {
-        let n = unsafe { write(fd, b.as_ptr(), b.len()) };
+        let n = write(fd, b);
         if n < 0 {
             let e = errno();
             if e == EINTR { continue; }
@@ -198,22 +206,28 @@ pub fn write_all(fd: i32, mut b: &[u8]) -> Result<(), i32> {
     }
     Ok(())
 }
-/// Append at most `limit` bytes. The kernel initializes only the prefix it returns.
+/// Append a single read, preserving EINTR for callers with signal handlers.
 #[inline]
-pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
+pub fn read_once(fd: i32, out: &mut Vec<u8>, limit: usize) -> isize {
     out.reserve(limit);
+    let n = read_spare(fd, &mut out.spare_capacity_mut()[..limit]);
+    // read initializes precisely this prefix, without zeroing a large buffer first.
+    if n > 0 { unsafe { out.set_len(out.len() + n as usize); } }
+    n
+}
+pub fn read_spare(fd: i32, b: &mut [core::mem::MaybeUninit<u8>]) -> isize {
+    unsafe { sc!(0, fd, b.as_mut_ptr(), b.len()) }
+}
+pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
     loop {
-        let n = unsafe { read(fd, out.spare_capacity_mut().as_mut_ptr().cast(), limit) };
-        if n >= 0 {
-            unsafe { out.set_len(out.len() + n as usize); }
-            return Ok(n as usize);
-        }
+        let n = read_once(fd, out, limit);
+        if n >= 0 { return Ok(n as usize); }
         if errno() != EINTR { return Err(errno()); }
     }
 }
 pub fn limit(resource: i32) -> Option<u64> {
     let mut pair = [0; 2];
-    (unsafe { getrlimit(resource, &mut pair) } == 0).then_some(pair[0])
+    (getrlimit(resource, &mut pair) == 0).then_some(pair[0])
 }
 pub fn check_access(path: &[u8], mode: i32) -> Result<(), i32> {
     if unsafe { access(cstr(path).as_ptr(), mode) } == 0 { Ok(()) } else { Err(errno()) }
@@ -234,17 +248,14 @@ pub fn read_file(path: &[u8]) -> Result<Vec<u8>, i32> {
     r.map(|_| v)
 }
 pub fn do_stat(p: &[u8], follow: bool) -> Option<Stat> {
-    unsafe {
-        let mut st = core::mem::zeroed::<Stat>();
-        let c = cstr(p);
-        if (if follow { stat(c.as_ptr(), &mut st) } else { lstat(c.as_ptr(), &mut st) }) == 0 { Some(st) } else { None }
-    }
+    let mut st = Stat::default();
+    let c = cstr(p);
+    let rc = unsafe { if follow { stat(c.as_ptr(), &mut st) } else { lstat(c.as_ptr(), &mut st) } };
+    (rc == 0).then_some(st)
 }
 pub fn do_fstat(fd: i32) -> Option<Stat> {
-    unsafe {
-        let mut st = core::mem::zeroed::<Stat>();
-        if fstat(fd, &mut st) == 0 { Some(st) } else { None }
-    }
+    let mut st = Stat::default();
+    (fstat(fd, &mut st) == 0).then_some(st)
 }
 #[repr(C)]
 #[derive(Default)]
@@ -271,16 +282,14 @@ pub fn selinux() -> bool {
 pub fn is_dir(p: &[u8]) -> bool { do_stat(p, true).map_or(false, |s| s.mode & S_IFMT == S_IFDIR) }
 pub fn pipe() -> Option<(i32, i32)> {
     let mut p = [0i32; 2];
-    if unsafe { pipe2(p.as_mut_ptr(), O_CLOEXEC) } < 0 { return None; }
+    if pipe2(&mut p, O_CLOEXEC) < 0 { return None; }
     // Keep shell-internal descriptors out of the low range scripts use.
     Some((high(p[0]), high(p[1])))
 }
 /// Duplicates out of the script's way, at 300 or above unless the descriptor limit is too low.
 pub fn dup_high(fd: i32) -> i32 {
-    unsafe {
-        let n = fcntl(fd, F_DUPFD_CLOEXEC, 300);
-        if n >= 0 || errno() != 22 { n } else { fcntl(fd, F_DUPFD_CLOEXEC, 10) }
-    }
+    let n = fcntl(fd, F_DUPFD_CLOEXEC, 300);
+    if n >= 0 || errno() != 22 { n } else { fcntl(fd, F_DUPFD_CLOEXEC, 10) }
 }
 /// Moves a descriptor to 300 or above, close-on-exec.
 pub fn high(fd: i32) -> i32 {
@@ -307,7 +316,7 @@ pub fn get_signal(sig: i32) -> usize {
 }
 pub fn now(clock: i32) -> Timespec {
     let mut t = Timespec::default();
-    unsafe { clock_gettime(clock, &mut t) };
+    clock_gettime(clock, &mut t);
     t
 }
 pub fn cwd() -> Option<Vec<u8>> {
@@ -329,9 +338,7 @@ pub fn list(fd: i32) -> Result<Vec<u8>, (Vec<u8>, i32)> {
 }
 /// More than 10,000 files are taken by inode where that saves a disk work, as GNU's tools do.
 pub fn by_inode(fd: i32, list: &mut Vec<u8>) {
-    let mut b = [0u64; 15];
-    unsafe { rt::call(138, fd as usize, b.as_mut_ptr() as usize, 0, 0, 0, 0) }; // fstatfs
-    if matches!(b[0], 0x01021994 | 0x6969) { return; } // tmpfs, nfs
+    if fstatfs(fd).is_ok_and(|s| matches!(s.kind, 0x01021994 | 0x6969)) { return; } // tmpfs, nfs
     let mut v: Vec<(u64, usize, usize)> = vec![];
     let mut at = 0;
     while at < list.len() { let n = u16::from_le_bytes([list[at + 16], list[at + 17]]) as usize; v.push((u64::from_le_bytes(list[at..at + 8].try_into().unwrap()), at, n)); at += n; }
@@ -364,7 +371,9 @@ pub fn perms(m: u32, known: bool, o: &mut Vec<u8>) {
 }
 /// What is at a path from an open folder, or the error.
 pub fn stat_at(dir: i32, p0: &[u8], follow: bool) -> Result<Stat, i32> {
-    let mut s = unsafe { core::mem::zeroed::<Stat>() };
+    let mut s = Stat::default();
+    let nul;
+    let p0 = if p0.last() == Some(&0) { p0 } else { nul = cstr(p0); &nul };
     let r = unsafe { rt::call(262, dir as usize, p0.as_ptr() as usize, &mut s as *mut _ as usize, if follow { 0 } else { 0x100 }, 0, 0) }; // newfstatat, AT_SYMLINK_NOFOLLOW
     if r < 0 { Err(-r as i32) } else { Ok(s) }
 }

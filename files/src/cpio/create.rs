@@ -194,7 +194,7 @@ pub(super) fn run(f: &Flags, root: &Fd) -> Option<i32> {
         (Some(Destination { dir, leaf }), Some(id))
     } else {
         let s = sys::do_fstat(1)?;
-        if unsafe { sys::fcntl(1, 3, 0) } & 3 == 0 { return None; }
+        if sys::fcntl(1, 3, 0) & 3 == 0 { return None; }
         if !matches!(fs::kind(&s), REG | FIFO) && !(fs::kind(&s) == 0o020000 && format::device(s.rdev) == (1, 3)) { return None; }
         (None, Some(fs::id(&s)))
     };

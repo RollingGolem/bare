@@ -105,8 +105,8 @@ impl Walk {
         let input = if name == b"-\0" { sys::dup_high(0) } else if read { let fd = unsafe { rt::call(257, dir as usize, name.as_ptr() as usize, sys::O_CLOEXEC as usize, 0, 0, 0) as i32 }; if fd < 0 { self.fail(w, path, &self.why(-fd)); return Err(()); } fd } else { -1 };
         let argv: Vec<*const u8> = args.iter().map(|a| a.as_ptr()).chain([core::ptr::null()]).collect();
         let mut p = [0i32; 2];
-        unsafe { sys::pipe2(p.as_mut_ptr(), sys::O_CLOEXEC) };
-        let r = proc::start(&argv, unsafe { rt::ENVP }, -1, [input, p[1]]);
+        sys::pipe2(&mut p, sys::O_CLOEXEC);
+        let r = proc::start(&argv, rt::envp(), -1, [input, p[1]]);
         unsafe { sys::close(p[1]); if input >= 0 { sys::close(input); } }
         match r {
             Ok(pid) => Ok(Some((p[0], pid))),
@@ -142,7 +142,7 @@ impl Walk {
                 src.regular = t == sys::S_IFREG;
                 src.lazy = src.regular && !stdin && o.rg.is_some();
                 if t == sys::S_IFDIR && self.skip_dirs || t != sys::S_IFDIR && !stdin && self.rules.skips(path, true) || self.rules.devices == Some(false) && !matches!(t, sys::S_IFREG | sys::S_IFDIR) { return close(); }
-                let own = stdin && unsafe { sys::fcntl(0, 3, 0) } & 3 != 0;
+                let own = stdin && sys::fcntl(0, 3, 0) & 3 != 0;
                 if o.stdout == Some((s.dev, s.ino)) && t == sys::S_IFREG && !o.stop && o.max > 1 && !own { close(); if o.rg.is_none() { self.fail(w, path, b"input file is also the output"); } return; }
             }
         }
@@ -175,7 +175,7 @@ impl Walk {
         let lines = if f.nul.is_some() && o.bin == Bin::Skip { 0 } else { f.lines };
         if lines > 0 {
             self.found.store(true, Relaxed);
-            if o.quiet { unsafe { sys::_exit(0) } }
+            if o.quiet { sys::_exit(0) }
         }
         if o.list != List::No {
             if (lines > 0) == (o.list == List::With) { put_name(out, o, path); out.push(if o.null { 0 } else { b'\n' }); }
@@ -214,7 +214,7 @@ impl Walk {
     fn tree(&'static self, w: &mut Searcher, root: &[u8]) {
         // Folders stay open while files in them wait.
         let mut l = [0u64; 2];
-        unsafe { if sys::getrlimit(7, &mut l) == 0 && l[0] < l[1] { l[0] = l[1]; sys::setrlimit(7, &l); } }
+        if sys::getrlimit(7, &mut l) == 0 && l[0] < l[1] { l[0] = l[1]; sys::setrlimit(7, &l); }
         let mut top = Dir::here();
         top.fd = -1;
         if self.dot { top.path = b"./".to_vec(); }
@@ -263,7 +263,7 @@ impl Walk {
         let entries = || sys::entries(&list);
         let filter = self.rules.filter.as_ref();
         if let Some(f) = filter {
-            d.abs = if top { let mut b = [0u8; 4097]; unsafe { if sys::realpath(name.as_ptr(), b.as_mut_ptr()).is_null() { path.clone() } else { sys::from_c(b.as_ptr()) } } } else { [&up.abs[..], &name[..name.len() - 1]].concat() };
+            d.abs = if top { sys::realpath(name).unwrap_or_else(|_| path.clone()) } else { [&up.abs[..], &name[..name.len() - 1]].concat() };
             if d.abs.last() != Some(&b'/') { d.abs.push(b'/'); }
             if top { d.level = f.above(&d.abs); }
             let dots: Vec<&[u8]> = entries().map(|e| e.2).filter(|n| n[0] == b'.').collect();

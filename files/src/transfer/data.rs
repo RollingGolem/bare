@@ -118,7 +118,7 @@ fn sparse_write(fd: &Fd, bytes: &[u8], pos: i64) -> Io<()> {
 
 pub fn equal(a: &Path, b: &Path, s: &Stat, d: &Stat, f: &Flags) -> Option<Fd> {
     if kind(s) != REG || kind(d) != REG || (s.mode | d.mode) & 0o7000 != 0 || s.size != d.size
-        || d.mode & 0o777 != f.mode || d.uid != unsafe { sys::getuid() } || d.gid != unsafe { sys::getgid() } { return None; }
+        || d.mode & 0o777 != f.mode || d.uid != sys::getuid() || d.gid != sys::getgid() { return None; }
     let (x, y) = (a.open(NONBLOCK, 0).ok()?, b.open(NONBLOCK | NOFOLLOW, 0).ok()?);
     if id(&x.stat().ok()?) != id(s) || id(&y.stat().ok()?) != id(d) { return None; }
     let (mut bx, mut by) = (Buf::new(BLOCK), Buf::new(BLOCK));

@@ -53,7 +53,7 @@ impl Options {
         if names == [b"-"] { o.stdout = true; }
         if names.len() > 256 || names.len() > 1 && names.contains(&b"-".as_slice()) { return None; }
         if !o.stdout && (!o.keep || o.decompress && o.name == Some(true)) { return None; }
-        if !o.force && unsafe { sys::isatty(if o.decompress { 0 } else { 1 }) } != 0 &&
+        if !o.force && sys::isatty(if o.decompress { 0 } else { 1 }) != 0 &&
             (if o.decompress { names[0] == b"-" } else { o.stdout }) { return None; }
         Some((o, names))
     }
@@ -66,11 +66,11 @@ fn peek(fd: i32, st: &sys::Stat) -> Option<bool> {
     let n = if pipe {
         let (r, w) = sys::pipe()?;
         let (r, w) = (Fd(r), Fd(w));
-        let n = unsafe { sys::tee(0, w.0, 4, 0) };
-        if n < 0 || n > 0 && unsafe { sys::read(r.0, header.as_mut_ptr(), n as usize) } != n { return None; }
+        let n = sys::tee(0, w.0, 4, 0);
+        if n < 0 || n > 0 && sys::read(r.0, &mut header[..n as usize]) != n { return None; }
         n
     } else if st.mode & sys::S_IFMT == sys::S_IFREG {
-        let pos = if fd == 0 { unsafe { sys::lseek(0, 0, 1) } } else { 0 };
+        let pos = if fd == 0 { sys::lseek(0, 0, 1) } else { 0 };
         if pos < 0 { return None; }
         unsafe { rt::call(17, fd as usize, header.as_mut_ptr() as usize, 4, pos as usize, 0, 0) }
     } else { return None; };
@@ -115,7 +115,7 @@ impl Source {
                 [path, o.suffix].concat()
             };
             if !o.stdout {
-                if stat.nlink != 1 || stat.uid != unsafe { sys::geteuid() } || stat.gid != unsafe { sys::getegid() }
+                if stat.nlink != 1 || stat.uid != sys::geteuid() || stat.gid != sys::getegid()
                     || stat.mode & 0o7000 != 0 || sys::do_stat(path, false)?.mode & sys::S_IFMT != sys::S_IFREG { return None; }
                 let d = directory(CWD, path::dir(&dest)).ok()?;
                 let base = cli::base(&dest);

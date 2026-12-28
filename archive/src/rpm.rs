@@ -302,7 +302,7 @@ impl Archive {
         let mut written = 0;
         let mut write = |mut b: &[u8]| {
             while !b.is_empty() {
-                let n = unsafe { sys::write(1, b.as_ptr(), b.len()) };
+                let n = sys::write(1, b);
                 if n <= 0 {
                     let e = if n == 0 { 5 } else { sys::errno() };
                     if e == sys::EINTR { continue; }
@@ -354,7 +354,7 @@ impl Archive {
 pub(super) fn run(args: Args) -> Option<i32> {
     let name = input(args)?;
     let out = sys::do_fstat(1)?;
-    let flags = unsafe { sys::fcntl(1, 3, 0) }; // F_GETFL
+    let flags = sys::fcntl(1, 3, 0); // F_GETFL
     if flags & 0o44000 != 0 || flags & 3 == 0 { return None; } // nonblocking, direct or read-only
     if !matches!(fs::kind(&out), sys::S_IFREG | sys::S_IFIFO) &&
         !(fs::kind(&out) == 0o020000 && out.rdev == 0x103) { return None; }
@@ -362,9 +362,9 @@ pub(super) fn run(args: Args) -> Option<i32> {
     let (file, start) = if stdin {
         // A broken pipe can leave the original partway through a shared input.
         if fs::kind(&out) == sys::S_IFIFO || fs::kind(&sys::do_fstat(0)?) != sys::S_IFREG { return None; }
-        let pos = unsafe { sys::lseek(0, 0, 1) };
+        let pos = sys::lseek(0, 0, 1);
         if pos < 0 { return None; }
-        (Fd(unsafe { sys::fcntl(0, sys::F_DUPFD_CLOEXEC, 3) }), pos as usize)
+        (Fd(sys::fcntl(0, sys::F_DUPFD_CLOEXEC, 3)), pos as usize)
     } else { (fs::regular(fs::CWD, name, false).ok()?, 0) };
     let fd = file.0;
     let st = file.stat().ok()?;
@@ -389,11 +389,10 @@ pub(super) fn run(args: Args) -> Option<i32> {
     let data = archive.read(&mut input, size, gzip)?;
     if stdin {
         if fs::kind(&out) == sys::S_IFREG {
-            let mut limit = [0; 2];
-            let at = if flags & sys::O_APPEND != 0 { out.size } else { unsafe { sys::lseek(1, 0, 1) } };
-            if at < 0 || unsafe { sys::getrlimit(1, &mut limit) } < 0 || at as u64 + archive.len as u64 > limit[0] { return None; }
+            let at = if flags & sys::O_APPEND != 0 { out.size } else { sys::lseek(1, 0, 1) };
+            if at < 0 || at as u64 + archive.len as u64 > sys::limit(1)? { return None; }
         }
-        if unsafe { sys::lseek(0, st.size, 0) } < 0 { return None; }
+        if sys::lseek(0, st.size, 0) < 0 { return None; }
     }
     Some(archive.write(data, size))
 }

@@ -122,7 +122,7 @@ impl Reader {
     fn rewind(&mut self) {
         if self.fd.0 == 0 { return; }
         if !self.first {
-            if unsafe { sys::lseek(self.fd.0, 0, 0) } < 0 { return; }
+            if sys::lseek(self.fd.0, 0, 0) < 0 { return; }
             self.buf.clear();
             self.eof = false;
             self.first = true;
@@ -238,7 +238,7 @@ impl Run {
             }
         }
         // The next program goes on where this one stopped.
-        if quit.is_some() && self.i.fd == 0 { let rest = self.i.buf.len() - self.i.pos; if rest > 0 { unsafe { sys::lseek(0, -(rest as i64), 1) }; } }
+        if quit.is_some() && self.i.fd == 0 { let rest = self.i.buf.len() - self.i.pos; if rest > 0 { sys::lseek(0, -(rest as i64), 1); } }
         self.close();
         for d in &mut self.outs { d.flush(); }
         for (d, name) in self.outs[1..].iter().zip(&self.s.files) {
@@ -326,7 +326,7 @@ impl Run {
         if i.pos > 0 { let n = i.buf.len(); i.buf.copy_within(i.pos.., 0); i.buf.truncate(n - i.pos); i.pos = 0; }
         // Little at a time only where what's too much can't be given back.
         let want = if self.o.unbuffered && !i.regular { 1 } else { CHUNK - i.buf.len().min(CHUNK / 2) };
-        if !i.regular && !self.outs[0].buf.is_empty() { let mut p = sys::Pollfd { fd: i.fd, events: 1, revents: 0 }; if unsafe { sys::poll(&mut p, 1, 0) } == 0 { self.outs[0].flush(); } }
+        if !i.regular && !self.outs[0].buf.is_empty() { let mut p = sys::Pollfd { fd: i.fd, events: 1, revents: 0 }; if p.poll(0) == 0 { self.outs[0].flush(); } }
         i.eof = !read_more(i.fd, &mut i.buf, want).unwrap_or_else(|e| read_error(&mut self.outs, &i.name, e));
         !i.eof
     }
@@ -391,7 +391,7 @@ impl Run {
             if stop == usize::MAX && leap.scan.is_none() && !leap.last && self.o.quiet && !(leap.count && !self.o.separate && self.i.at < self.i.files.len()) {
                 self.i.buf.clear();
                 self.i.pos = 0;
-                if self.i.regular { unsafe { sys::lseek(self.i.fd, 0, 2) }; self.i.eof = true; } else { while self.fill() { self.i.buf.clear(); } }
+                if self.i.regular { sys::lseek(self.i.fd, 0, 2); self.i.eof = true; } else { while self.fill() { self.i.buf.clear(); } }
                 return;
             }
             let Some(mut end) = rt::memrchr(&self.i.buf[self.i.pos..], self.o.eol).map(|k| self.i.pos + k + 1) else {
@@ -502,13 +502,13 @@ impl Run {
         let mut o = vec![];
         let mut p = [0i32; 2];
         unsafe {
-            if sys::pipe2(p.as_mut_ptr(), 0) < 0 { return o; }
+            if sys::pipe2(&mut p, 0) < 0 { return o; }
             let pid = sys::fork();
-            if pid == 0 { sys::dup2(p[1], 1); sys::close(p[0]); sys::close(p[1]); let c = sys::cstr(c); sys::execve(b"/bin/sh\0".as_ptr(), [b"sh\0".as_ptr(), b"-c\0".as_ptr(), c.as_ptr(), core::ptr::null()].as_ptr(), rt::ENVP); sys::_exit(127); }
+            if pid == 0 { sys::dup2(p[1], 1); sys::close(p[0]); sys::close(p[1]); let c = sys::cstr(c); sys::execve(b"/bin/sh\0".as_ptr(), [b"sh\0".as_ptr(), b"-c\0".as_ptr(), c.as_ptr(), core::ptr::null()].as_ptr(), rt::envp()); sys::_exit(127); }
             sys::close(p[1]);
             let _ = sys::read_all(p[0], &mut o);
             sys::close(p[0]);
-            sys::waitpid(pid, core::ptr::null_mut(), 0);
+            sys::waitpid(pid, &mut 0, 0);
         }
         o
     }

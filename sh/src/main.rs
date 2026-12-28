@@ -28,7 +28,7 @@ use vars::*;
 fn new_shell(name: B) -> Shell {
     let mut so = [false; NSHOPT];
     for (i, s) in SHOPTS.iter().enumerate() { so[i] = s.1; }
-    let pid = unsafe { sys::getpid() };
+    let pid = sys::getpid();
     let mut sh = Shell {
         vars: Vec::new(), cmds: Vec::new(), frames: Vec::new(), params: Vec::new(), arg0: name.clone(), name,
         o: Opts { brace: true, hashall: true, icomments: true, ..Default::default() }, so,
@@ -88,17 +88,12 @@ fn import_env(sh: &mut Shell, mut envp: *const *const u8) {
     put(b"OSTYPE", b"linux-gnu".to_vec(), 0);
     put(b"BASH_VERSION", b"5.3.0(5)-release".to_vec(), 0);
     put(b"TERM", b"dumb".to_vec(), 0);
-    unsafe {
-        put(b"UID", arith::itoa(sys::getuid() as i64), RO | INT);
-        put(b"EUID", arith::itoa(sys::geteuid() as i64), RO | INT);
-        put(b"PPID", arith::itoa(sys::getppid() as i64), RO | INT);
-        let mut b = [0u8; 256];
-        sys::gethostname(b.as_mut_ptr(), 255);
-        put(b"HOSTNAME", sys::from_c(b.as_ptr()), 0);
-        let mut b = [0u8; 4097];
-        let me = if sys::realpath(b"/proc/self/exe\0".as_ptr(), b.as_mut_ptr()).is_null() { sh.arg0.clone() } else { sys::from_c(b.as_ptr()) };
-        *sh.var(intern(b"BASH")) = Var { val: Val::Str(me), at: 0 };
-    }
+    put(b"UID", arith::itoa(sys::getuid() as i64), RO | INT);
+    put(b"EUID", arith::itoa(sys::geteuid() as i64), RO | INT);
+    put(b"PPID", arith::itoa(sys::getppid() as i64), RO | INT);
+    put(b"HOSTNAME", sys::hostname(&mut [0; 65]).to_vec(), 0);
+    let me = sys::realpath(b"/proc/self/exe").unwrap_or_else(|_| sh.arg0.clone());
+    *sh.var(intern(b"BASH")) = Var { val: Val::Str(me), at: 0 };
     let v = ["5", "3", "0", "5", "release", "x86_64-pc-linux-gnu"].iter().map(|x| x.as_bytes().to_vec()).collect();
     *sh.var(intern(b"BASH_VERSINFO")) = Var { val: Val::Arr(Arr::from_list(v)), at: RO };
     *sh.var(s::IFS) = Var { val: Val::Str(b" \t\n".to_vec()), at: 0 };
@@ -116,12 +111,10 @@ fn setup_reports(sh: &mut Shell) {
     (sh.rep.on, sh.rep.fd) = (true, -1);
     sh.rep.set = v;
     if matches!(sh.rep.set[0], b'/' | b'+') { return; }
-    unsafe {
-        let mut fd = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 200);
-        if fd < 0 { fd = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 100); }
-        sh.rep.fd = fd;
-        if fd < 0 { sh.rep.on = false; }
-    }
+    let mut fd = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 200);
+    if fd < 0 { fd = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 100); }
+    sh.rep.fd = fd;
+    if fd < 0 { sh.rep.on = false; }
 }
 /// Reads commands from stdin a line at a time so that commands can consume the rest of it.
 fn run_stdin(sh: &mut Shell) {
@@ -162,14 +155,14 @@ fn run_stdin(sh: &mut Shell) {
 fn read_line(t: &mut B) -> bool {
     // Seekable input can be read in blocks and rewound to the end of the line.
     let mut b = [0u8; 4096];
-    let seek = unsafe { sys::lseek(0, 0, 1) } >= 0;
+    let seek = sys::lseek(0, 0, 1) >= 0;
     loop {
-        let n = unsafe { sys::read(0, b.as_mut_ptr(), if seek { 4096 } else { 1 }) };
+        let n = sys::read(0, &mut b[..if seek { 4096 } else { 1 }]);
         if n < 0 && sys::errno() == sys::EINTR { continue; }
         if n <= 0 { return false; }
         let n = n as usize;
         match sys::find_byte(&b[..n], b'\n') {
-            Some(k) => { t.extend_from_slice(&b[..=k]); if seek { unsafe { sys::lseek(0, k as i64 + 1 - n as i64, 1) }; } return true; }
+            Some(k) => { t.extend_from_slice(&b[..=k]); if seek { sys::lseek(0, k as i64 + 1 - n as i64, 1); } return true; }
             None => t.extend_from_slice(&b[..n]),
         }
     }

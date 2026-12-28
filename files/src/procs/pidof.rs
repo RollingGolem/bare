@@ -48,7 +48,7 @@ pub(super) fn run(args: Args) -> i32 {
             b'w' => workers = true,
             b't' => threads = true,
             b'x' => scripts = true,
-            b'c' => if unsafe { sys::geteuid() } == 0 { root = Some(bare::path::readlink(b"/proc/self/root").unwrap_or_default()); },
+            b'c' => if sys::geteuid() == 0 { root = Some(bare::path::readlink(b"/proc/self/root").unwrap_or_default()); },
             b'S' => sep = arg.unwrap(),
             b'o' => omit(arg.unwrap(), &mut ignored),
             b'm' | b'n' => (),

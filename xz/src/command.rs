@@ -115,7 +115,7 @@ enum Stdin { File(i64), Pipe(Vec<u8>) }
 impl Stdin {
     fn commit(self) -> bool {
         match self {
-            Self::File(end) => unsafe { sys::lseek(0, end, 0) == end },
+            Self::File(end) => sys::lseek(0, end, 0) == end,
             Self::Pipe(data) => fs::consume_stdin(&data).is_ok(),
         }
     }
@@ -123,7 +123,7 @@ impl Stdin {
 
 fn run(mut o: Options) -> Option<i32> {
     let stdout = sys::do_fstat(1)?;
-    let flags = unsafe { sys::fcntl(1, 3, 0) };
+    let flags = sys::fcntl(1, 3, 0);
     if !o.test && (flags < 0 || flags & 3 == 0 || flags & 0o44000 != 0) { return None; }
     if !o.test && matches!(fs::kind(&stdout), sys::S_IFIFO | 0o140000) {
         // xz unblocks SIGPIPE. Leave inherited signal masks to the original.
@@ -133,7 +133,7 @@ fn run(mut o: Options) -> Option<i32> {
     }
     o.sparse &= if !o.test && fs::kind(&stdout) == sys::S_IFREG {
         if o.sparse && flags & sys::O_APPEND != 0 { return None; }
-        let offset = unsafe { sys::lseek(1, 0, 1) };
+        let offset = sys::lseek(1, 0, 1);
         if offset < stdout.size { return None; }
         offset == stdout.size
     } else { false };
@@ -155,7 +155,7 @@ fn run(mut o: Options) -> Option<i32> {
             }
             if fs::kind(&s) != sys::S_IFREG { return None; }
             stdin = Some(Stdin::File(s.size));
-            (0, usize::try_from(unsafe { sys::lseek(0, 0, 1) }).ok()?, s)
+            (0, usize::try_from(sys::lseek(0, 0, 1)).ok()?, s)
         } else {
             let expected = sys::do_stat(name, false)?;
             if fs::kind(&expected) != sys::S_IFREG { return None; }
@@ -167,11 +167,11 @@ fn run(mut o: Options) -> Option<i32> {
         let len = usize::try_from(st.size).ok()?.checked_sub(start)?;
         packed = packed.checked_sub(len)?;
         left -= o.read(Input::File(fd), start, len, left, &mut blocks_left, &mut output)?;
-        if fd == 0 && unsafe { sys::lseek(0, 0, 1) } != start as i64 { return None; }
+        if fd == 0 && sys::lseek(0, 0, 1) != start as i64 { return None; }
         let after = sys::do_fstat(fd)?;
         if (after.size, after.ctime, after.ctimensec) != (st.size, st.ctime, st.ctimensec) { return None; }
     }
-    if o.sparse && (sys::do_fstat(1)?.size != stdout.size || unsafe { sys::lseek(1, 0, 1) } != stdout.size) { return None; }
+    if o.sparse && (sys::do_fstat(1)?.size != stdout.size || sys::lseek(1, 0, 1) != stdout.size) { return None; }
     // No handoffs after this point.
     if stdin.is_some_and(|s| !s.commit()) { return Some(1); }
     for Piece { bytes, last } in output {
@@ -195,7 +195,7 @@ fn write(bytes: &[u8], sparse: bool, last: bool) -> fs::Io<()> {
         start = at + PAGE;
         while pages.next_if(|(_, p)| zero(&p[..])).is_some() { start += PAGE; }
         if last && start == bytes.len() { start -= 1; }
-        if unsafe { sys::lseek(1, (start - at) as i64, 1) } < 0 { return Err(sys::errno()); }
+        if sys::lseek(1, (start - at) as i64, 1) < 0 { return Err(sys::errno()); }
     }
     sys::write_all(1, &bytes[start..])
 }

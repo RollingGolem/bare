@@ -79,7 +79,7 @@ impl Repo {
         let dev = exists(b".")?.dev;
         let dot = loop {
             let g = [&root[..], b"/.git"].concat();
-            if let Some(s) = exists(&g) { if s.uid != unsafe { sys::geteuid() } || s.mode & 0o170000 != sys::S_IFREG && exists(&[&g[..], b"/HEAD"].concat()).is_none() { return None; } break g; }
+            if let Some(s) = exists(&g) { if s.uid != sys::geteuid() || s.mode & 0o170000 != sys::S_IFREG && exists(&[&g[..], b"/HEAD"].concat()).is_none() { return None; } break g; }
             // A bare one, perhaps.
             if exists(&[&root[..], b"/HEAD"].concat()).is_some() { return None; }
             root.truncate(rt::memrchr(&root, b'/')?);
@@ -251,7 +251,7 @@ fn convert(from: &[u8], d: &[u8]) -> Option<Vec<u8>> {
     let ((r, w), (r2, w2)) = (sys::pipe()?, sys::pipe()?);
     sys::write_all(w, d).ok()?;
     let a = [b"iconv\0".to_vec(), b"-f\0".to_vec(), sys::cstr(from), b"-t\0UTF-8\0".to_vec()];
-    let pid = proc::start(&[a[0].as_ptr(), a[1].as_ptr(), a[2].as_ptr(), a[3].as_ptr(), unsafe { a[3].as_ptr().add(3) }, core::ptr::null()], unsafe { rt::ENVP }, -1, [r, w2]).ok()?;
+    let pid = proc::start(&[a[0].as_ptr(), a[1].as_ptr(), a[2].as_ptr(), a[3].as_ptr(), unsafe { a[3].as_ptr().add(3) }, core::ptr::null()], rt::envp(), -1, [r, w2]).ok()?;
     let mut o = vec![];
     unsafe { for f in [r, w, w2] { sys::close(f); } }
     let ok = sys::read_all(r2, &mut o).is_ok();

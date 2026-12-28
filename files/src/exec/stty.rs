@@ -37,7 +37,7 @@ impl Device {
     fn label(&self) -> Vec<u8> { prefix(self.path.unwrap_or(b"standard input")) }
     // GNU flushes queries on a tty, or after applying the settings when redirected.
     fn query(&mut self, value: String) {
-        if self.output.is_empty() && unsafe { sys::isatty(1) != 0 } { write(value.as_bytes()); }
+        if self.output.is_empty() && sys::isatty(1) != 0 { write(value.as_bytes()); }
         else {
             self.output.push_str(&value);
             if self.output.len() >= 4096 { self.flush(); }

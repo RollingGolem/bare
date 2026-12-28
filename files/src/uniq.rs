@@ -112,7 +112,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     };
     let mut lines = Lines::new(fd, 64 << 10);
     let mut out = Out::new();
-    let tty = unsafe { sys::isatty(1) } == 1;
+    let tty = sys::isatty(1) == 1;
     let immediate = single && repeat && !all && !counts;
     let (mut n, mut keep, mut first, mut prev) = (0, false, true, 0..0);
     loop {

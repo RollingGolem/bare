@@ -77,7 +77,7 @@ struct Ls { o: Opts, out: Out, status: i32, names: Names, now: i64, /** Colour h
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
-    let tty = unsafe { sys::isatty(1) } == 1;
+    let tty = sys::isatty(1) == 1;
     let (format, style) = match cli::base(args[0]) {
         b"dir" => (Format::Down, Style::Escape),
         b"vdir" => (Format::Long, Style::Escape),
@@ -411,13 +411,9 @@ impl Ls {
     fn link(&mut self, path: &[u8], name: &[u8], on: bool) {
         if !self.o.hyper { return; }
         if !on { return self.put(b"\x1b]8;;\x1b\\"); }
-        let mut b = [0u8; 4097];
         let full = join(path, name);
-        let p = unsafe { sys::realpath(sys::cstr(&full).as_ptr(), b.as_mut_ptr()) };
-        let p = if p.is_null() { full } else { unsafe { sys::from_c(p) } };
-        let mut h = [0u8; 65];
-        unsafe { sys::gethostname(h.as_mut_ptr(), 65) };
-        let mut t = [&b"\x1b]8;;file://"[..], &h[..sys::find_byte(&h, 0).unwrap_or(64)], if p.first() == Some(&b'/') { b"" } else { b"/" }].concat();
+        let p = sys::realpath(&full).unwrap_or(full);
+        let mut t = [&b"\x1b]8;;file://"[..], sys::hostname(&mut [0; 65]), if p.first() == Some(&b'/') { b"" } else { b"/" }].concat();
         for c in p { if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { t.push(c); } else { t.extend(format!("%{:02x}", c).bytes()); } }
         t.extend(b"\x1b\\");
         self.put(&t);

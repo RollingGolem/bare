@@ -145,7 +145,7 @@ impl Plan {
     pub fn new(root: Fd) -> Option<Self> {
         root.plain()?;
         let s = root.stat().ok()?;
-        if s.uid != unsafe { sys::geteuid() } || s.mode & 0o6002 != 0 { return None; }
+        if s.uid != sys::geteuid() || s.mode & 0o6002 != 0 { return None; }
         let base = Folder { fd: Some(root), ..Folder::default() };
         let tree = Tree { dirs: vec![base], entries: Vec::new(), pins: Vec::new(), messages: Vec::new(), base: 0, regular: false, first: None };
         Some(Self { root: fs::id(&s), tree, groups: BTreeMap::new(), pending: Vec::new() })
@@ -223,16 +223,15 @@ impl Plan {
         for dir in &mut t.dirs {
             for (leaf, i) in core::mem::take(&mut dir.children) { t.entries[i].leaf = leaf; }
         }
-        let mut limit = [0; 2];
-        if unsafe { sys::getrlimit(7, &mut limit) } != 0 || t.dirs.len() + t.pins.len() + sources + 16 > limit[0] as usize { return None; }
+        if t.dirs.len() + t.pins.len() + sources + 16 > sys::limit(7)? as usize { return None; }
         if t.regular { t.first = Some(fs::open(t.fd(0).0, b".", TMPFILE, 0o600).ok()?); }
         Some(())
     }
 
     pub fn run(mut self, f: &Flags, used: usize, copy: &mut dyn FnMut(i32, usize, usize) -> Io<()>) -> Io<()> {
-        let mask = unsafe { sys::umask(0) };
+        let mask = sys::umask(0);
         let result = self.tree.write(f, copy, mask);
-        unsafe { sys::umask(mask); }
+        sys::umask(mask);
         let copied = result?;
         f.blocks(&mut self.tree.messages, if f.pass.is_some() { copied } else { used });
         Ok(())

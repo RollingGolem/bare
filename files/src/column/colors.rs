@@ -7,7 +7,7 @@ fn supports_color(term: &[u8]) -> bool {
 pub(super) fn init(cfg: &mut Config, mode: Option<bool>, explicit: bool, scheme: Option<&[u8]>) {
     if cfg.json || cfg.props.is_empty() || mode == Some(false) { return; }
     let term = rt::getenv(b"TERM").unwrap_or_default();
-    if mode.is_none() && (unsafe { sys::isatty(1) == 0 } || !explicit && rt::getenv(b"NO_COLOR").is_some() || !supports_color(term)) { return; }
+    if mode.is_none() && (sys::isatty(1) == 0 || !explicit && rt::getenv(b"NO_COLOR").is_some() || !supports_color(term)) { return; }
     cfg.color = true;
     if explicit && scheme.is_none() { return; }
     let name = scheme.unwrap_or(b"column");

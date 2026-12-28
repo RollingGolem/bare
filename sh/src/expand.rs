@@ -632,12 +632,12 @@ impl Shell {
             i += 2;
             match s[i - 1] {
                 b'u' => unsafe { let p = sys::getpwuid(sys::geteuid()); if !p.is_null() { o.extend(sys::from_c((*p).name)); } },
-                b'h' | b'H' => { let mut b = [0u8; 256]; unsafe { sys::gethostname(b.as_mut_ptr(), 255); let h = sys::from_c(b.as_ptr()); let e = if s[i - 1] == b'h' { sys::find_byte(&h, b'.').unwrap_or(h.len()) } else { h.len() }; o.extend(&h[..e]); } }
+                b'h' | b'H' => { let mut buf = [0; 65]; let h = sys::hostname(&mut buf); let e = if s[i - 1] == b'h' { sys::find_byte(h, b'.').unwrap_or(h.len()) } else { h.len() }; o.extend(&h[..e]); }
                 b'w' | b'W' => { let p = self.get_str(s::PWD); let h = self.get_str(s::HOME);
                     let t = if !h.is_empty() && p.starts_with(&h) && matches!(p.get(h.len()), None | Some(b'/')) { [b"~", &p[h.len()..]].concat() } else { p };
                     if s[i - 1] == b'W' && t.len() > 1 { o.extend(t.rsplit(|&c| c == b'/').next().unwrap()); } else { o.extend(t); } }
                 b'n' => o.push(b'\n'), b'r' => o.push(b'\r'), b'a' => o.push(7), b'e' => o.push(27), b's' => o.extend(b"agentsh"), b'v' => o.extend(b"5.3"), b'V' => o.extend(b"5.3.0"),
-                b'$' => o.push(if unsafe { sys::geteuid() } == 0 { b'#' } else { b'$' }),
+                b'$' => o.push(if sys::geteuid() == 0 { b'#' } else { b'$' }),
                 b'\\' => o.push(b'\\'), b'[' | b']' => {}, b'j' => o.extend(itoa(self.jobs.len() as i64)), b'!' | b'#' => o.push(b'1'),
                 c @ (b't' | b'T' | b'@' | b'A' | b'd') => { let f: &[u8] = match c { b't' => b"%H:%M:%S", b'T' => b"%I:%M:%S", b'@' => b"%I:%M %p", b'A' => b"%H:%M", _ => b"%a %b %d" }; let t = self.strftime(f, sys::now(0).sec); o.extend(t); }
                 b'D' if s.get(i) == Some(&b'{') => { let e = sys::find_byte(&s[i..], b'}').map_or(s.len(), |n| i + n); let f = s[i + 1..e].to_vec(); let t = self.strftime(if f.is_empty() { b"%X" } else { &f }, sys::now(0).sec); o.extend(t); i = (e + 1).min(s.len()); }

@@ -45,7 +45,7 @@ impl Output<'_> {
         if fd < 0 { bad(); }
         if let Some(mut st) = existing {
             let id = (st.dev, st.ino);
-            if unsafe { sys::fstat(fd, &mut st) } != 0 || (st.dev, st.ino) != id || st.nlink != 1 ||
+            if sys::fstat(fd, &mut st) != 0 || (st.dev, st.ino) != id || st.nlink != 1 ||
                 unsafe { rt::call(77, fd as usize, 0, 0, 0, 0, 0) } != 0 { bad(); }
         }
         fd

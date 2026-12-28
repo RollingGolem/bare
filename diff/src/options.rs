@@ -258,7 +258,7 @@ pub fn diff(args: &[Arg]) -> i32 {
             d.exclude.push(Pat::name(&p[..rt::memchr(p, 0).unwrap_or(p.len())], nocase));
         }
     }
-    if color.unwrap_or_else(|| (tty || unsafe { sys::isatty(1) != 0 }) && rt::getenv(b"TERM") != Some(b"dumb")) { d.color = colors(palette); }
+    if color.unwrap_or_else(|| (tty || sys::isatty(1) != 0) && rt::getenv(b"TERM") != Some(b"dumb")) { d.color = colors(palette); }
     if from.is_none() && to.is_none() { operands(args, &names, 2, 2); }
     // Recursive headers repeat the switches in command-line order.
     let mut free = names.iter().peekable();

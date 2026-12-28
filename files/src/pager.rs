@@ -152,9 +152,9 @@ fn less(args: &[&[u8]], tty: bool) -> i32 {
 }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if unsafe { sys::isatty(1) != 0 } || (0..=2).any(|n| unsafe { sys::fcntl(n, sys::F_GETFD, 0) < 0 }) {
+    if sys::isatty(1) != 0 || !sys::stdio_open() {
         cli::original(args);
     }
-    let tty = unsafe { sys::isatty(0) != 0 };
+    let tty = sys::isatty(0) != 0;
     if cli::base(args[0]) == b"less" { less(args, tty) } else { more(args, tty) }
 }

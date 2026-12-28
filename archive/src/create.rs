@@ -159,8 +159,7 @@ impl Plan {
         if self.cost > MAX_PLAN { return None; }
         // A virtual file can look regular and report length zero even when it has data.
         if self.entries.last().is_none_or(|e| e.stat.dev != entry.stat.dev) {
-            let mut fs = sys::Fs::default();
-            fs::check(unsafe { rt::call(138, entry.fd.0 as usize, &mut fs as *mut _ as usize, 0, 0, 0, 0) }).ok()?;
+            let fs = sys::fstatfs(entry.fd.0).ok()?;
             if !matches!(fs.kind, 0xef53 | 0x9123683e | 0x58465342 | 0x01021994 | 0x794c7630 | 0x858458f6 | 0xf2f52010) { return None; }
         }
         let i = self.entries.len();
@@ -211,12 +210,12 @@ impl Plan {
 }
 
 fn stdout() -> Option<bool> {
-    let flags = unsafe { sys::fcntl(1, 3, 0) };
+    let flags = sys::fcntl(1, 3, 0);
     if flags & (sys::O_APPEND | 0o44000) != 0 || flags & 3 == 0 { return None; }
     let st = sys::do_fstat(1)?;
     match kind(&st) {
         sys::S_IFIFO => Some(true),
-        sys::S_IFREG if st.size == 0 && unsafe { sys::lseek(1, 0, 1) } == 0 => Some(false),
+        sys::S_IFREG if st.size == 0 && sys::lseek(1, 0, 1) == 0 => Some(false),
         _ => None,
     }
 }
@@ -238,7 +237,7 @@ fn deliver(file: &Fd) -> Io<()> {
 
 pub(super) fn run(args: Args) -> Option<i32> {
     let (mut o, arg, paths) = Options::parse(args)?;
-    if (0..=2).any(|n| unsafe { sys::fcntl(n, sys::F_GETFD, 0) } < 0) { return None; }
+    if !sys::stdio_open() { return None; }
     let dest = if arg == b"-" {
         if o.latest { return None; }
         o.descriptor |= stdout()?;
@@ -252,7 +251,7 @@ pub(super) fn run(args: Args) -> Option<i32> {
     let file = if let Some(d) = &dest {
         temporary(d.parent.0, 0o666).ok()?
     } else {
-        let fd = unsafe { sys::memfd_create(c"zip".as_ptr().cast(), 1) };
+        let fd = sys::memfd_create(c"zip", 1);
         if fd < 0 { return None; }
         Fd(fd)
     };

@@ -66,12 +66,8 @@ impl Input {
         self.buf.clear();
         self.at = 0;
         if self.buf.capacity() == 0 { self.buf.reserve(64 << 10); }
-        loop {
-            let n = unsafe { sys::read(self.fd, self.buf.as_mut_ptr(), self.buf.capacity()) };
-            if n < 0 && sys::errno() == sys::EINTR { continue; }
-            if n > 0 { unsafe { self.buf.set_len(n as usize) }; }
-            return n > 0;
-        }
+        let cap = self.buf.capacity();
+        sys::read_more(self.fd, &mut self.buf, cap).is_ok_and(|n| n != 0)
     }
     /// The next argument.
     fn next(&mut self, o: &mut Vec<u8>) -> Got {
@@ -157,7 +153,7 @@ impl Runner {
                 if fd < 0 { t.truncate(t.len() - 4); let _ = sys::write_all(2, &t); let e = sys::strerr(sys::errno()); self.quit(1, &[b"failed to open /dev/tty for reading: ", &e]); }
                 let _ = sys::write_all(2, &t);
                 let (mut c, mut yes, mut n) = ([0u8], false, 0);
-                while unsafe { sys::read(fd, c.as_mut_ptr(), 1) } == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
+                while sys::read(fd, &mut c) == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
                 unsafe { sys::close(fd) };
                 if !yes { self.batch.clear(); return; }
             } else { let _ = sys::write_all(2, &t); }
@@ -172,7 +168,7 @@ impl Runner {
             env.push(var.as_ptr());
             env.push(core::ptr::null());
             env.as_ptr()
-        } else { unsafe { rt::ENVP } };
+        } else { rt::envp() };
         let input = if self.tty {
             let fd = unsafe { sys::open(b"/dev/tty\0".as_ptr(), sys::O_CLOEXEC, 0) };
             // GNU's child aborts before exec. Preserve the exit status without crashing.
@@ -191,11 +187,8 @@ impl Runner {
 }
 pub fn main(args: &[&'static [u8]]) -> i32 {
     // What the kernel takes for arguments and environment, less some room.
-    let mut lim = [0u64; 2];
-    unsafe { sys::getrlimit(3, &mut lim) };
-    let total = (lim[0] / 4).clamp(4096, 6 << 20) as usize;
-    let mut env = 0;
-    unsafe { let mut e = rt::ENVP; while !(*e).is_null() { env += sys::strlen(*e) + 1; e = e.add(1); } }
+    let total = (sys::limit(3).unwrap_or(0) / 4).clamp(4096, 6 << 20) as usize;
+    let env = rt::env().map(|s| s.len() + 1).sum::<usize>();
     let most = total.saturating_sub(env + 2048).max(4096); // for -s; GNU's tells --show-limits less
     let (mut by, mut end, mut stop, mut file, mut limit) = (By::Room, None, None, None, Batch::LIMIT.min(most));
     let (mut text, mut exit, mut empty, mut limits) = (&b"{}"[..], false, true, false);
@@ -243,11 +236,14 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if input.fd < 0 { input.fd = 0; }
         r.input = unsafe { sys::open(b"/dev/null\0".as_ptr(), sys::O_CLOEXEC, 0) };
     }
-    if r.slot.is_some() { unsafe { let mut e = rt::ENVP; let k = [r.slot.as_ref().unwrap(), &b"="[..]].concat(); while !(*e).is_null() { let s = sys::from_c(*e); if !s.starts_with(&k) { r.env.push(sys::cstr(&s)); } e = e.add(1); } } }
+    if let Some(slot) = &r.slot {
+        let k = [slot, &b"="[..]].concat();
+        r.env.extend(rt::env().filter(|s| !s.starts_with(&k)).map(sys::cstr));
+    }
     if limits {
         let t = format!("Your environment variables take up {} bytes\nPOSIX upper limit on argument length (this system): {}\nPOSIX smallest allowable upper limit on argument length (all systems): 4096\nMaximum length of command we could actually use: {}\nSize of command buffer we are actually using: {}\nMaximum parallelism (--max-procs must be no greater): 2147483647\n", env, most, most.saturating_sub(env), limit);
         let _ = sys::write_all(2, t.as_bytes());
-        if unsafe { sys::isatty(0) } == 1 { let _ = sys::write_all(2, b"\nExecution of xargs will continue now, and it will try to read its input and run commands; if this is not what you wanted to happen, please type the end-of-file keystroke.\n"); }
+        if sys::isatty(0) == 1 { let _ = sys::write_all(2, b"\nExecution of xargs will continue now, and it will try to read its input and run commands; if this is not what you wanted to happen, please type the end-of-file keystroke.\n"); }
     }
     if by == By::Text && text.is_empty() { cli::die(1, &[b"command too long"]); }
     let fixed: Vec<Vec<u8>> = cmd.iter().map(|a| sys::cstr(a)).collect();

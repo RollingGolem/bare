@@ -114,7 +114,7 @@ fn parse(args: &[Arg]) -> Option<Options> {
 }
 
 fn supported() -> bool {
-    !fs::privileged() && unsafe { sys::isatty(1) == 0 && (0..3).all(|i| sys::fcntl(i, sys::F_GETFD, 0) >= 0) }
+    !fs::privileged() && sys::isatty(1) == 0 && sys::stdio_open()
         && [b"NOTIFY_SOCKET".as_slice(), b"LISTEN_PID", b"LISTEN_FDS", b"SYSTEMD_VARLINK_LISTEN",
             b"SYSTEMD_LOG_LEVEL", b"SYSTEMD_LOG_TARGET", b"SYSTEMD_LOG_COLOR", b"SYSTEMD_LOG_LOCATION",
             b"SYSTEMD_LOG_TIME", b"SYSTEMD_LOG_TID", b"SYSTEMD_IN_CHROOT", b"SYSTEMD_OFFLINE",

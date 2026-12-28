@@ -70,9 +70,7 @@ fn usage2() -> ! { usage(2) }
 fn incompatible(s: &[u8]) -> ! { die(2, &[b"options '-", s, b"' are incompatible"]) }
 fn error(what: &[u8], f: &[u8], e: i32) -> ! { die(2, &[what, b": ", &prefix(f), b": ", &sys::strerr(e)]) }
 fn rlimit(k: i32) -> usize {
-    let mut limits = [u64::MAX; 2];
-    unsafe { sys::getrlimit(k, &mut limits) };
-    limits[0] as usize
+    sys::limit(k).unwrap_or(u64::MAX) as usize
 }
 fn ram() -> usize {
     let mut info = [0usize; 14];
@@ -145,7 +143,7 @@ fn seed(file: Option<Arg>) -> [u8; 16] {
             at += n as usize;
         }
         close(fd);
-    } else if unsafe { sys::getrandom(bytes.as_mut_ptr(), bytes.len(), 0) } != bytes.len() as isize {
+    } else if sys::getrandom(&mut bytes) != bytes.len() as isize {
         die(2, &[b"cannot read random data"]);
     }
     bytes

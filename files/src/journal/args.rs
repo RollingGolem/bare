@@ -57,13 +57,13 @@ impl Query {
     }
     pub fn tail(&self) -> bool { self.lines.is_some() && !self.oldest }
     pub fn parse(args: &[&'static [u8]]) -> Option<Self> {
-        if fs::privileged() || args.is_empty() || args.len() > 128 || unsafe { sys::isatty(1) != 0 || (0..3).any(|i| sys::fcntl(i, sys::F_GETFD, 0) < 0) }
+        if fs::privileged() || args.is_empty() || args.len() > 128 || sys::isatty(1) != 0 || !sys::stdio_open()
             || b"NOTIFY_SOCKET LISTEN_PID LISTEN_FDS SYSTEMD_VARLINK_LISTEN SYSTEMD_LOG_LEVEL SYSTEMD_LOG_TARGET \
                 SYSTEMD_LOG_COLOR SYSTEMD_LOG_LOCATION SYSTEMD_LOG_TIME SYSTEMD_LOG_TID TZDIR POSIXLY_CORRECT"
                 .split(|&b| b == b' ').any(|k| rt::getenv(k).is_some())
             || [b"SYSTEMD_COLORS".as_slice(), b"SYSTEMD_URLIFY"].iter().any(|k| rt::getenv(k).is_some_and(|v| !matches!(v, b"0"|b"no"|b"false"))) { return None; }
         timezone()?;
-        let uid = unsafe { sys::getuid() };
+        let uid = sys::getuid();
         let own = [b"user-", digits(uid as u64, &mut [0; 20])].concat();
         let mut q = Query { uid, own, until: u64::MAX, ..Self::default() };
         let mut args = &args[1..];

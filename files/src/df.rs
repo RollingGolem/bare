@@ -177,10 +177,8 @@ impl Filter {
             let p = sys::cstr(path);
             if self.direct {
                 let s = match fs::statfs(path) { Ok(s) => s, Err(e) => { status = error(path, e); continue; } };
-                let mut buf = [0; 4097];
-                let target = if table.wants_target() && !unsafe { sys::realpath(p.as_ptr(), buf.as_mut_ptr()) }.is_null() {
-                    &buf[..sys::find_byte(&buf, 0).unwrap()]
-                } else { path };
+                let real = table.wants_target().then(|| sys::realpath(path).ok()).flatten();
+                let target = real.as_deref().unwrap_or(path);
                 table.add(path, b"-", b"-", target, Usage::of(&s));
                 continue;
             }

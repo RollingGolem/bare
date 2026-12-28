@@ -54,7 +54,7 @@ fn connect(user: bool, uid: u32) -> Option<Fd> {
 
 fn now() -> Option<i64> {
     let mut ts = sys::Timespec::default();
-    if unsafe { sys::clock_gettime(1, &mut ts) } != 0 { return None; }
+    if sys::clock_gettime(1, &mut ts) != 0 { return None; }
     Some(ts.sec * 1000 + ts.nsec / 1_000_000)
 }
 
@@ -69,7 +69,7 @@ impl Socket {
                 n if n > 0 => pos += n as usize,
                 -11 => {
                     let mut p = sys::Pollfd { fd: self.fd.0, events, revents: 0 };
-                    if unsafe { sys::poll(&mut p, 1, left as i32) } <= 0 { return None; }
+                    if p.poll(left as i32) <= 0 { return None; }
                 }
                 -4 => (),
                 _ => return None,
@@ -248,7 +248,7 @@ impl Socket {
 pub enum Query<'a> { Units(&'a [&'a [u8]], &'a [Vec<u8>]), Property(&'static [u8]) }
 
 pub fn request(user: bool, query: Query) -> Option<Vec<u8>> {
-    let uid = unsafe { sys::getuid() };
+    let uid = sys::getuid();
     let socket = Socket { fd: connect(user, uid)?, until: now()? + 1500 };
     socket.auth(uid)?;
     // Batch the greeting, owner lookup and one read. The bus supplies authenticated sender names.

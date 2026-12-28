@@ -11,7 +11,7 @@ pub unsafe fn args(argc: i32, argv: *const *const u8) -> Vec<&'static [u8]> { (0
 /// "NAME: ..." with a line end.
 pub fn message(m: &[&[u8]]) -> Vec<u8> { [&[name(), b": "], m, &[b"\n"]].concat().concat() }
 pub fn say(m: &[&[u8]]) { let _ = sys::write_all(2, &message(m)); }
-pub fn exit(st: i32) -> ! { unsafe { sys::_exit(st) } }
+pub fn exit(st: i32) -> ! { sys::_exit(st) }
 pub fn die(st: i32, m: &[&[u8]]) -> ! { say(m); exit(st) }
 
 /// Hand off before consuming input, changing state or writing output. BARE_ONLY makes tests catch handoffs.
@@ -29,14 +29,14 @@ pub fn original(args: &[&[u8]]) -> ! {
     let mut argv: Vec<_> = words.iter().map(|a| a.as_ptr()).collect();
     argv.push(core::ptr::null());
     let saved = [b"/usr/libexec/bare/", tool, b"\0"].concat();
-    unsafe { sys::execve(saved.as_ptr(), argv.as_ptr(), rt::ENVP); }
+    unsafe { sys::execve(saved.as_ptr(), argv.as_ptr(), rt::envp()); }
     // Before installation the system copy still has its usual name.
     if sys::errno() == sys::ENOENT {
         let p = [b"/usr/bin/", tool].concat();
         if let (Some(a), Some(b)) = (sys::do_stat(&p, true), sys::do_stat(b"/proc/self/exe", true)) {
             let same = |s: sys::Stat| (a.dev, a.ino) == (s.dev, s.ino);
             if !same(b) && !sys::do_stat(b"/usr/bin/bare", true).is_some_and(same) {
-                unsafe { sys::execve(sys::cstr(&p).as_ptr(), argv.as_ptr(), rt::ENVP); }
+                unsafe { sys::execve(sys::cstr(&p).as_ptr(), argv.as_ptr(), rt::envp()); }
             }
         }
     }

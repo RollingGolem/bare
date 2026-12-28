@@ -43,7 +43,7 @@ enum T { Open, Close, Not(&'static [u8]), And(&'static [u8]), Or(&'static [u8]),
 struct Parser { args: Vec<&'static [u8]>, i: usize, o: Opts, regs: Vec<Regex>, files: Vec<(Vec<u8>, i32, Vec<u8>)>, batches: Vec<(Batch, Option<Arc<Dir>>, bool)>, syntax: u8, warn: bool, action: bool, now: i128, /** The first test, for a warning. */ first: Option<&'static [u8]>, list: Option<&'static [u8]>, prune: bool, delete: bool, given: bool }
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    let mut o = Opts { follow: 0, depth: false, min: 0, max: usize::MAX, xdev: false, mount: false, autofs: false, race: false, tty: unsafe { sys::isatty(1) } == 1, serial: false, plain: false };
+    let mut o = Opts { follow: 0, depth: false, min: 0, max: usize::MAX, xdev: false, mount: false, autofs: false, race: false, tty: sys::isatty(1) == 1, serial: false, plain: false };
     let mut i = 1;
     while let Some(a) = args.get(i) {
         match *a {
@@ -57,7 +57,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let mut roots: Vec<&'static [u8]> = vec![];
     while let Some(a) = args.get(i) { if matches!(*a, b"(" | b"!") || a.len() > 1 && a[0] == b'-' { break; } roots.push(a); i += 1; }
     let now = sys::now(0);
-    let mut p = Parser { args: args.to_vec(), i, o, regs: vec![], files: vec![(b"standard output".to_vec(), 1, vec![])], batches: vec![], syntax: 0, warn: rt::getenv(b"POSIXLY_CORRECT").is_none() && unsafe { sys::isatty(0) } == 1, action: false, now: since((now.sec, now.nsec)), first: None, list: None, prune: false, delete: false, given: false };
+    let mut p = Parser { args: args.to_vec(), i, o, regs: vec![], files: vec![(b"standard output".to_vec(), 1, vec![])], batches: vec![], syntax: 0, warn: rt::getenv(b"POSIXLY_CORRECT").is_none() && sys::isatty(0) == 1, action: false, now: since((now.sec, now.nsec)), first: None, list: None, prune: false, delete: false, given: false };
     let mut t = vec![];
     while let Some(a) = p.next() { t.push(p.token(a)); }
     let mut e = if t.is_empty() { E::True } else { let mut t = t.into_iter().peekable(); p.whole(&mut t) };

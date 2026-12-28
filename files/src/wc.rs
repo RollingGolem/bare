@@ -132,10 +132,10 @@ impl Wc {
         if !text && !lines {
             // procfs can report zero and sysfs a whole page. Read the last page in that case.
             if let Some(s) = sys::do_fstat(fd).filter(|s| s.mode & sys::S_IFMT == sys::S_IFREG && s.size > 0) {
-                let here = unsafe { sys::lseek(fd, 0, 1) };
+                let here = sys::lseek(fd, 0, 1);
                 let page = s.size % 4096 == 0;
                 let skip = s.size - if page { 4096 } else { 0 } - here;
-                if here >= 0 && skip > 0 && unsafe { sys::lseek(fd, skip, 1) } >= 0 {
+                if here >= 0 && skip > 0 && sys::lseek(fd, skip, 1) >= 0 {
                     c.bytes = skip as u64;
                     if !page { return Ok(()); }
                 }

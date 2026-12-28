@@ -20,7 +20,7 @@ impl Random {
         for dest in out {
             loop {
                 if self.left == 0 {
-                    let n = unsafe { sys::getrandom(self.bytes.as_mut_ptr(), self.bytes.len(), 0) };
+                    let n = sys::getrandom(&mut self.bytes);
                     if n < 0 && sys::errno() == sys::EINTR { continue; }
                     if n <= 0 { return Err(if n == 0 { 5 } else { sys::errno() }); }
                     self.left = n as usize;

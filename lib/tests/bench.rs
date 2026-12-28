@@ -162,8 +162,8 @@ fn same(a: &str, b: &str) -> bool {
     let (a, b) = (open(a, 0), open(b, 0));
     let (mut x, mut y) = ([0; 8192], [0; 8192]);
     let ok = loop {
-        let n = unsafe { sys::read(a, x.as_mut_ptr(), x.len()) };
-        if n < 0 || n != unsafe { sys::read(b, y.as_mut_ptr(), y.len()) } || x[..n as usize] != y[..n as usize] { break false; }
+        let n = sys::read(a, &mut x);
+        if n < 0 || n != sys::read(b, &mut y) || x[..n as usize] != y[..n as usize] { break false; }
         if n == 0 { break true; }
     };
     close(a);
@@ -171,9 +171,7 @@ fn same(a: &str, b: &str) -> bool {
     ok
 }
 fn absolute(dir: &str) -> String {
-    let mut b = [0; 4097];
-    assert!(!unsafe { sys::realpath(sys::cstr(dir.as_bytes()).as_ptr(), b.as_mut_ptr()) }.is_null(), "{dir}");
-    String::from_utf8(unsafe { sys::from_c(b.as_ptr()) }).unwrap()
+    String::from_utf8(sys::realpath(dir.as_bytes()).unwrap_or_else(|_| panic!("{dir}"))).unwrap()
 }
 
 unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i32, [i64; 3]) {
@@ -193,7 +191,7 @@ unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i
     let out = ["out0", "out1", "decoded"][side];
     let mut pipe = [-1; 2];
     let output = if tool == "yes" {
-        assert_eq!(sys::pipe2(pipe.as_mut_ptr(), sys::O_CLOEXEC), 0);
+        assert_eq!(sys::pipe2(&mut pipe, sys::O_CLOEXEC), 0);
         pipe[1]
     } else { create(out) };
     let error = create(["err0", "err1", "decode.err"][side]);
@@ -216,7 +214,7 @@ unsafe fn run(exe: &[u8], words: &[&str], envp: &[*const u8], side: usize) -> (i
         let mut left = 8 << 20;
         let mut buf = [0; 32768];
         while left > 0 {
-            let n = sys::read(pipe[0], buf.as_mut_ptr(), buf.len());
+            let n = sys::read(pipe[0], &mut buf);
             if n <= 0 { break; }
             left -= n;
         }
@@ -246,7 +244,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let reference = absolute(env(b"ORIG").unwrap_or(&format!("{}/.local/share/bare/gnu/usr/bin", env(b"HOME").unwrap())));
     let baseline = env(b"BASELINE").map(absolute);
     let mut nonce = [0u8; 8];
-    assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
+    assert_eq!(sys::getrandom(&mut nonce), 8);
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
     let home = sys::cstr(format!("HOME={dir}").as_bytes());
     let config = sys::cstr(format!("XDG_CONFIG_HOME={dir}").as_bytes());

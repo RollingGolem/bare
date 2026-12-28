@@ -122,7 +122,7 @@ impl Search {
     pub(super) fn scan(&mut self, args: Args, f: &Flags) {
         self.index.sort_unstable();
         let (mut p, mut buf) = (Proc::new(), Buf::new(1024));
-        let me = unsafe { sys::getpid() as u32 };
+        let me = sys::getpid() as u32;
         for pid in processes(args) {
             if pid == me { continue; }
             p.at(pid);

@@ -860,10 +860,8 @@ impl Shell {
     pub fn sync_read(&mut self) {
         if self.rd.fd < 0 { return; }
         let r = &mut self.rd;
-        unsafe {
-            if r.tee { let mut left = r.pos; while left > 0 { let n = sys::read(r.fd, r.buf.as_mut_ptr(), left); if n <= 0 { break; } left -= n as usize; } }
-            else if r.pos < r.buf.len() { sys::lseek(r.fd, r.pos as i64 - r.buf.len() as i64, 1); r.size = 4096; }
-        }
+        if r.tee { let mut left = r.pos; while left > 0 { let n = sys::read(r.fd, &mut r.buf[..left]); if n <= 0 { break; } left -= n as usize; } }
+        else if r.pos < r.buf.len() { sys::lseek(r.fd, r.pos as i64 - r.buf.len() as i64, 1); r.size = 4096; }
         r.fd = -1;
         r.buf.clear();
         r.pos = 0;
@@ -879,7 +877,7 @@ impl Shell {
                 let n = sys::now(1);
                 let ms = ((d.sec - n.sec) * 1000 + (d.nsec - n.nsec) / 1_000_000).max(0);
                 let mut p = sys::Pollfd { fd, events: 1, revents: 0 };
-                let r = unsafe { sys::poll(&mut p, 1, ms as i32) };
+                let r = p.poll(ms as i32);
                 if r == 0 { return Err(142); }
                 if r > 0 { break; }
                 if crate::exec::PENDING.load(core::sync::atomic::Ordering::Relaxed) != 0 { self.run_pending(); if self.uw != Uw::None { return Err(1); } }
@@ -887,24 +885,21 @@ impl Shell {
         }
         let r = &mut self.rd;
         let mut n;
-        unsafe {
-            let kind = if self.shared { 0 } else if cont && r.tee { 2 } else { match sys::do_fstat(fd) { Some(s) if s.mode & sys::S_IFMT == sys::S_IFREG => 1, Some(s) if s.mode & sys::S_IFMT == sys::S_IFIFO => 2, _ => 0 } };
-            r.tee = false;
-            loop {
-                let want = match kind { 1 => { if cont { r.size = (r.size * 2).min(1 << 16); } r.size } 2 => 1 << 16, _ => 1 };
-                r.buf.clear();
-                r.buf.reserve(want);
-                if kind == 2 {
-                    if r.scratch.is_none() { r.scratch = sys::pipe(); }
-                    let Some(sc) = r.scratch else { return Err(1) };
-                    n = sys::tee(fd, sc.1, want, 0);
-                    if n > 0 { let m = sys::read(sc.0, r.buf.as_mut_ptr(), n as usize); n = m; r.tee = true; }
-                } else { n = sys::read(fd, r.buf.as_mut_ptr(), want); }
-                if n >= 0 { r.buf.set_len(n as usize); break; }
-                let e = sys::errno();
-                if e != sys::EINTR { let m = sys::strerr(e); self.errf(&[b"read: read error: ", &m]); return Err(1); }
-                if crate::exec::PENDING.load(core::sync::atomic::Ordering::Relaxed) != 0 { self.run_pending(); if self.uw != Uw::None { return Err(1); } return self.fill(fd, deadline); }
-            }
+        let kind = if self.shared { 0 } else if cont && r.tee { 2 } else { match sys::do_fstat(fd) { Some(s) if s.mode & sys::S_IFMT == sys::S_IFREG => 1, Some(s) if s.mode & sys::S_IFMT == sys::S_IFIFO => 2, _ => 0 } };
+        r.tee = false;
+        loop {
+            let want = match kind { 1 => { if cont { r.size = (r.size * 2).min(1 << 16); } r.size } 2 => 1 << 16, _ => 1 };
+            r.buf.clear();
+            if kind == 2 {
+                if r.scratch.is_none() { r.scratch = sys::pipe(); }
+                let Some(sc) = r.scratch else { return Err(1) };
+                n = sys::tee(fd, sc.1, want, 0);
+                if n > 0 { n = sys::read_once(sc.0, &mut r.buf, n as usize); r.tee = true; }
+            } else { n = sys::read_once(fd, &mut r.buf, want); }
+            if n >= 0 { break; }
+            let e = sys::errno();
+            if e != sys::EINTR { let m = sys::strerr(e); self.errf(&[b"read: read error: ", &m]); return Err(1); }
+            if crate::exec::PENDING.load(core::sync::atomic::Ordering::Relaxed) != 0 { self.run_pending(); if self.uw != Uw::None { return Err(1); } return self.fill(fd, deadline); }
         }
         self.rd.pos = 0;
         if n == 0 { self.rd.fd = -1; return Ok(false); }
@@ -954,16 +949,16 @@ pub fn read(sh: &mut Shell, a: &[B]) -> i32 {
     }
     let names = &a[i.min(a.len())..];
     for n in names { let b = sys::find_byte(n, b'[').unwrap_or(n.len()); if !is_name(&n[..b]) { sh.errf(&[b"read: `", n, b"': not a valid identifier"]); return 1; } }
-    if fd > 0 && unsafe { sys::fcntl(fd, sys::F_GETFD, 0) } < 0 { sh.err(&format!("read: {}: invalid file descriptor: Bad file descriptor", fd)); return 1; }
+    if fd > 0 && sys::fcntl(fd, sys::F_GETFD, 0) < 0 { sh.err(&format!("read: {}: invalid file descriptor: Bad file descriptor", fd)); return 1; }
     if timeout == Some(0.0) {
         if sh.rd.fd == fd && sh.rd.pos < sh.rd.buf.len() { return 0; }
         let mut p = sys::Pollfd { fd, events: 1, revents: 0 };
-        return (unsafe { sys::poll(&mut p, 1, 0) } <= 0) as i32;
+        return (p.poll(0) <= 0) as i32;
     }
     let deadline = timeout.map(|t| { let mut n = sys::now(1); n.sec += t as i64; n.nsec += ((t - t as i64 as f64) * 1e9) as i64; if n.nsec >= 1_000_000_000 { n.sec += 1; n.nsec -= 1_000_000_000; } n });
-    let tty = (silent || prompt.is_some()) && unsafe { sys::isatty(fd) } == 1;
+    let tty = (silent || prompt.is_some()) && sys::isatty(fd) == 1;
     let mut term = [0u32; 16];
-    if tty { sh.flush(); if let Some(p) = &prompt { let _ = sys::write_all(2, p); } if silent { unsafe { sys::tcgetattr(fd, &mut term); let mut t = term; t[3] &= !8; sys::tcsetattr(fd, 0, &t); } } }
+    if tty { sh.flush(); if let Some(p) = &prompt { let _ = sys::write_all(2, p); } if silent { sys::tcgetattr(fd, &mut term); let mut t = term; t[3] &= !8; sys::tcsetattr(fd, &t); } }
     let mut line = B::new();
     let mut esc: Vec<usize> = Vec::new(); // positions protected by a backslash
     let mut st = 0;
@@ -986,7 +981,7 @@ pub fn read(sh: &mut Shell, a: &[B]) -> i32 {
             }
         } }
     }
-    if tty && silent { unsafe { sys::tcsetattr(fd, 0, &term) }; }
+    if tty && silent { sys::tcsetattr(fd, &term); }
     if sys::find_byte(&line, 0).is_some() { let e = core::mem::take(&mut esc); let mut o = B::with_capacity(line.len()); for (i, &c) in line.iter().enumerate() { if c != 0 { if e.binary_search(&i).is_ok() { esc.push(o.len()); } o.push(c); } } line = o; }
     if sh.uw != Uw::None { return sh.status; }
     // Assign. The separators are fixed up front: one of the names may be IFS.
@@ -1057,7 +1052,7 @@ fn mapfile(sh: &mut Shell, a: &[B]) -> i32 {
     let y = sh.deref(intern(&name));
     if sh.readonly(y) { return 1; }
     if let Val::Map(_) = sh.vars_val(y) { sh.errf(&[b"mapfile: ", &name, b": not an indexed array"]); return 1; }
-    if unsafe { sys::fcntl(fd, sys::F_GETFD, 0) } < 0 { sh.err(&format!("mapfile: {}: invalid file descriptor: Bad file descriptor", fd)); return 1; }
+    if sys::fcntl(fd, sys::F_GETFD, 0) < 0 { sh.err(&format!("mapfile: {}: invalid file descriptor: Bad file descriptor", fd)); return 1; }
     if origin.is_none() { sh.var(y).val = Val::Arr(Arr::default()); }
     let mut k = origin.unwrap_or(0);
     let (mut n, mut taken) = (0i64, 0i64);
@@ -1207,7 +1202,7 @@ fn kill(sh: &mut Shell, a: &[B]) -> i32 {
         if pids.iter().any(|p| sh.jobs.iter().any(|j| j.pids.iter().any(|q| q.0 == *p))) { sh.reap(); }
         for p in pids {
             if sh.jobs.iter().any(|j| j.pids.iter().any(|q| q.0 == p && q.1.is_some())) { sh.errf(&[b"kill: (", &itoa(p as i64), b") - No such process"]); continue; }
-            if unsafe { sys::kill(p, sig as i32) } == 0 { st = 0; } else { let e = sys::strerr(sys::errno()); sh.errf(&[b"kill: (", &itoa(p as i64), b") - ", &e]); }
+            if sys::kill(p, sig as i32) == 0 { st = 0; } else { let e = sys::strerr(sys::errno()); sh.errf(&[b"kill: (", &itoa(p as i64), b") - ", &e]); }
         }
     }
     if crate::exec::PENDING.load(core::sync::atomic::Ordering::Relaxed) != 0 { sh.run_pending(); }
@@ -1226,7 +1221,7 @@ fn wait(sh: &mut Shell, a: &[B]) -> i32 {
     // Blocks for one child; Err(status) if a trapped signal interrupted the wait.
     fn step(sh: &mut Shell, pid: i32) -> Result<bool, i32> {
         let mut st = 0;
-        let p = unsafe { sys::waitpid(pid, &mut st, 0) };
+        let p = sys::waitpid(pid, &mut st, 0);
         if p > 0 {
             sh.note_exit(p, Shell::decode_status(st));
             return Ok(true);
@@ -1291,11 +1286,11 @@ fn caller(sh: &mut Shell, a: &[B]) -> i32 {
     0
 }
 fn times(sh: &mut Shell, _: &[B]) -> i32 {
-    for w in [0, -1] { let mut r = sys::Rusage::default(); unsafe { sys::getrusage(w, &mut r) }; let f = |t: sys::Timeval| format!("{}m{}.{:03}s", t.sec / 60, t.sec % 60, t.usec / 1000); sh.w(format!("{} {}\n", f(r.utime), f(r.stime)).as_bytes()); }
+    for w in [0, -1] { let mut r = sys::Rusage::default(); sys::getrusage(w, &mut r); let f = |t: sys::Timeval| format!("{}m{}.{:03}s", t.sec / 60, t.sec % 60, t.usec / 1000); sh.w(format!("{} {}\n", f(r.utime), f(r.stime)).as_bytes()); }
     0
 }
 fn umask(sh: &mut Shell, a: &[B]) -> i32 {
-    let cur = unsafe { let m = sys::umask(0); sys::umask(m); m };
+    let cur = sys::current_umask();
     let (mut sym, mut p) = (false, false);
     let mut i = 1;
     while i < a.len() && a[i].len() > 1 && a[i][0] == b'-' && a[i][1..].iter().all(|c| matches!(c, b'S' | b'p')) { sym |= a[i].contains(&b'S'); p |= a[i].contains(&b'p'); i += 1; }
@@ -1306,7 +1301,7 @@ fn umask(sh: &mut Shell, a: &[B]) -> i32 {
         return 0;
     };
     if x[0].is_ascii_digit() {
-        match u32::from_str_radix(&String::from_utf8_lossy(x), 8) { Ok(m) if m <= 0o777 => { unsafe { sys::umask(m) }; return 0; } _ => { sh.errf(&[b"umask: ", x, b": octal number out of range"]); return 1; } }
+        match u32::from_str_radix(&String::from_utf8_lossy(x), 8) { Ok(m) if m <= 0o777 => { sys::umask(m); return 0; } _ => { sh.errf(&[b"umask: ", x, b": octal number out of range"]); return 1; } }
     }
     let mut perm = !cur & 0o777;
     for cl in x.split(|&c| c == b',') {
@@ -1328,7 +1323,7 @@ fn umask(sh: &mut Shell, a: &[B]) -> i32 {
             match op { b'+' => perm |= m & who, b'-' => perm &= !(m & who), _ => perm = perm & !who | m & who }
         }
     }
-    unsafe { sys::umask(!perm & 0o777) };
+    sys::umask(!perm & 0o777);
     if sym { return umask(sh, &a[..2]); }
     0
 }
@@ -1345,7 +1340,7 @@ fn ulimit(sh: &mut Shell, a: &[B]) -> i32 {
         else { val = Some(x.clone()); }
     }
     if which.is_empty() { which.push(4); }
-    let get = |k: usize| -> [u64; 2] { let mut l = [0u64; 2]; if L[k].1 < 0 { return [8, 8]; } unsafe { sys::getrlimit(L[k].1, &mut l) }; l };
+    let get = |k: usize| -> [u64; 2] { let mut l = [0u64; 2]; if L[k].1 < 0 { return [8, 8]; } sys::getrlimit(L[k].1, &mut l); l };
     let txt = |k: usize| { let v = get(k)[hard as usize]; if v == u64::MAX { "unlimited".to_string() } else { (v / L[k].2).to_string() } };
     if all || val.is_none() {
         let list: Vec<usize> = if all { (0..L.len()).collect() } else { which };
@@ -1359,7 +1354,7 @@ fn ulimit(sh: &mut Shell, a: &[B]) -> i32 {
         let n = match &v[..] { b"unlimited" => u64::MAX, b"hard" => l[1], b"soft" => l[0], x => match atoi(x) { Some(n) if n >= 0 => n as u64 * L[k].2, _ => { sh.errf(&[b"ulimit: ", x, b": invalid number"]); return 1; } } };
         if hard || !soft { l[1] = n; }
         if soft || !hard { l[0] = n; }
-        if unsafe { sys::setrlimit(L[k].1, &l) } != 0 { let e = sys::strerr(sys::errno()); sh.errf(&[b"ulimit: ", L[k].3.as_bytes(), b": cannot modify limit: ", &e]); return 1; }
+        if sys::setrlimit(L[k].1, &l) != 0 { let e = sys::strerr(sys::errno()); sh.errf(&[b"ulimit: ", L[k].3.as_bytes(), b": cannot modify limit: ", &e]); return 1; }
     }
     0
 }

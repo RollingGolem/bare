@@ -39,8 +39,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         // Copying a file to its own end would never stop.
         if let Some(i) = i {
             if i.mode & sys::S_IFMT == sys::S_IFREG && (i.dev, i.ino) == (out.dev, out.ino) {
-                let at = unsafe { sys::lseek(fd, 0, 1) };
-                let to = unsafe { if sys::fcntl(1, 3, 0) & sys::O_APPEND != 0 { sys::lseek(1, 0, 2) } else { sys::lseek(1, 0, 1) } };
+                let at = sys::lseek(fd, 0, 1);
+                let to = if sys::fcntl(1, 3, 0) & sys::O_APPEND != 0 { sys::lseek(1, 0, 2) } else { sys::lseek(1, 0, 1) };
                 if at < to { fail(&mut f, &[&prefix(name), b": input file is output file"]); close(fd); continue; }
             }
         }
@@ -55,7 +55,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
 struct Format { s: Show, out: Out, line: u64, start: bool, blank: u32, /** A \r is waiting to see whether \n follows. */ cr: bool }
 impl Format {
     /// Text must not wait here while more input is awaited.
-    fn wait(&mut self, fd: i32) { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; if unsafe { sys::poll(&mut p, 1, 0) } == 0 { self.out.flush(); } }
+    fn wait(&mut self, fd: i32) { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; if p.poll(0) == 0 { self.out.flush(); } }
     fn text(&mut self, mut t: &[u8]) {
         while !t.is_empty() {
             let end = sys::find_byte(t, b'\n');

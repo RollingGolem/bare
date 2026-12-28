@@ -135,7 +135,7 @@ impl Plan {
                 self.scan(f, fmt, input).ok_or(5)?;
             }
             self.flush();
-            if unsafe { sys::isatty(1) } != 0 {
+            if sys::isatty(1) != 0 {
                 let _ = sys::write_all(1, &self.listing);
                 self.listing.clear();
             }

@@ -191,14 +191,14 @@ fn custom_config() -> bool {
 
 fn run(args: &[&'static [u8]]) -> Option<i32> {
     let mut o = Options::parse(args)?;
-    if fs::privileged() || unsafe { sys::isatty(1) != 0 } || custom_config() || rt::getenv(b"PERF_DEBUG").is_some() { return None; }
+    if fs::privileged() || sys::isatty(1) != 0 || custom_config() || rt::getenv(b"PERF_DEBUG").is_some() { return None; }
     let stdin = sys::do_fstat(0)?;
     if o.path.is_none() && fs::kind(&stdin) == sys::S_IFIFO { return None; }
     let path = o.path.unwrap_or("perf.data");
     if ["/proc/", "/sys/", "/dev/"].iter().any(|p| path.starts_with(p)) { return None; }
     let fd = fs::regular(fs::CWD, path.as_bytes(), false).ok()?;
     let st = fd.stat().ok()?;
-    if fd.0 < 3 || st.uid != unsafe { sys::getuid() } || fs::kind(&st) != sys::S_IFREG
+    if fd.0 < 3 || st.uid != sys::getuid() || fs::kind(&st) != sys::S_IFREG
         || [stdin,sys::do_fstat(1)?,sys::do_fstat(2)?].iter().any(|s| fs::id(s) == fs::id(&st)) { return None; }
     let mut out = String::new();
     let f = File::read(fd.0, st, &o, &mut out)?;

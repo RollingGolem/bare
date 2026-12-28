@@ -61,7 +61,7 @@ impl Find {
     pub fn run(&'static self, roots: &[&'static [u8]]) -> i32 {
         // Folders stay open while files in them wait. Programs that we start expect the usual limit.
         let mut l = [0u64; 2];
-        unsafe { if !self.o.serial && sys::getrlimit(7, &mut l) == 0 && l[0] < l[1] { l[0] = l[1]; sys::setrlimit(7, &l); } }
+        if !self.o.serial && sys::getrlimit(7, &mut l) == 0 && l[0] < l[1] { l[0] = l[1]; sys::setrlimit(7, &l); }
         // The arguments, in the form of a folder's entries.
         let mut list = vec![];
         for r in roots {
@@ -124,7 +124,7 @@ impl Find {
     }
     /// Runs a program; whether it went well.
     pub fn exec(&self, argv: &[*const u8], dir: i32, input: i32) -> bool {
-        match proc::start(argv, unsafe { rt::ENVP }, dir, [input, -1]) {
+        match proc::start(argv, rt::envp(), dir, [input, -1]) {
             Ok(pid) => { let st = proc::wait(pid).1; if st & 127 != 0 { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), format!(" terminated by signal {}", st & 127).as_bytes()]); } st == 0 }
             Err(e) => { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), b": ", &sys::strerr(e)]); false }
         }

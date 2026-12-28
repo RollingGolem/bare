@@ -147,7 +147,7 @@ fn parse(args: &[Arg]) -> Option<(Options, Patterns)> {
     o.hidden = hidden.unwrap_or(unrestricted);
     o.no_ignore = !ignore.unwrap_or(!unrestricted);
     if o.separator.is_some_and(|s| s.len() > 64 || o.format.is_some()) || o.format.is_some_and(|s| s.len() > 256 || rt::memmem(s, b"{{{").is_some() || rt::memmem(s, b"}}}").is_some()) { return None; }
-    if !matches!(color, b"never" | b"auto") || !o.quiet && color == b"auto" && unsafe { sys::isatty(1) } != 0 { return None; }
+    if !matches!(color, b"never" | b"auto") || !o.quiet && color == b"auto" && sys::isatty(1) != 0 { return None; }
     if glob {
         if mode != Mode::Regex { return None; }
         mode = Mode::Glob;

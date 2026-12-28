@@ -184,7 +184,7 @@ pub(super) fn run(args: &[&'static [u8]]) -> i32 {
         let info = if let Some(name) = path { sys::do_stat(name, true) } else { sys::do_fstat(fd) };
         if let Some(s) = info {
             let kind = s.mode & sys::S_IFMT;
-            let inherited = if path.is_none() { unsafe { sys::fcntl(fd, 3, 0) } } else { 0 };
+            let inherited = if path.is_none() { sys::fcntl(fd, 3, 0) } else { 0 };
             if inherited & !flags & DIRECT != 0 { cli::original(args); }
             if kind == S_IFBLK || kind == S_IFCHR && path.is_some() && !matches!(s.rdev, 0x103 | 0x105 | 0x107..=0x109) { cli::original(args); }
             if fd == 0 && cfg.conv & NOERROR != 0 && (kind == sys::S_IFDIR || kind == S_IFCHR && !matches!(s.rdev, 0x103 | 0x105)
@@ -223,13 +223,13 @@ impl Config {
             if new < 0 || new != fd && unsafe { sys::dup2(new, fd) } < 0 { self.report(fd, b"failed to open ", sys::errno()); cli::exit(1); }
             if new != fd { unsafe { sys::close(new); } }
         } else if flags & OPEN_FLAGS != 0 {
-            let old = unsafe { sys::fcntl(fd, 3, 0) };
+            let old = sys::fcntl(fd, 3, 0);
             let flags = old | (flags & OPEN_FLAGS);
             if old < 0 { self.report(fd, b"setting flags for ", sys::errno()); cli::exit(1); }
             if flags & DIRECTORY != 0 && !sys::do_fstat(fd).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFDIR) {
                 self.report(fd, b"setting flags for ", 20); cli::exit(1);
             }
-            if flags != old && unsafe { sys::fcntl(fd, 4, flags) } < 0 { self.report(fd, b"setting flags for ", sys::errno()); cli::exit(1); }
+            if flags != old && sys::fcntl(fd, 4, flags) < 0 { self.report(fd, b"setting flags for ", sys::errno()); cli::exit(1); }
         }
     }
 
@@ -261,7 +261,7 @@ fn truncate(end: usize) -> Result<(), i32> {
 // Keep nocache's working set bounded. At EOF an empty length includes the rest of the file.
 const CACHE_CHUNK: usize = 256 << 10;
 fn discard(fd: i32, total: usize, pending: usize, size: usize) -> Result<(), i32> {
-    let end = unsafe { sys::lseek(fd, 0, 1) };
+    let end = sys::lseek(fd, 0, 1);
     if end < 0 { return Err(sys::errno()); }
     let start = if size == 0 && total < CACHE_CHUNK { 0 } else { (end as usize).saturating_sub(pending) };
     let r = unsafe { rt::call(221, fd as usize, start, size, 4, 0, 0) }; // POSIX_FADV_DONTNEED
@@ -303,7 +303,7 @@ impl Transfer<'_> {
         let mut used = 0;
         while used < data.len() {
             self.stats.check();
-            let n = unsafe { sys::read(0, data.as_mut_ptr().add(used), data.len() - used) };
+            let n = sys::read(0, &mut data[used..]);
             if n == 0 { break; }
             if n < 0 {
                 if sys::errno() == sys::EINTR { continue; }
@@ -327,7 +327,7 @@ impl Transfer<'_> {
 
     fn skip(&mut self, buf: &mut [u8]) -> Result<(), ()> {
         let cfg = self.cfg;
-        let offset = unsafe { sys::lseek(0, cfg.skip as i64, 1) };
+        let offset = sys::lseek(0, cfg.skip as i64, 1);
         let short = if offset >= 0 {
             sys::do_fstat(0).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFREG && s.size > 0 && offset > s.size)
         } else {
@@ -357,7 +357,7 @@ impl Transfer<'_> {
         let mut input = vec![0; cfg.ibs + extra];
         let buf = aligned(&mut input, cfg.ibs);
         if cfg.skip > 0 { self.skip(buf)?; }
-        if cfg.seek > 0 && unsafe { sys::lseek(1, cfg.seek as i64, 1) } < 0 {
+        if cfg.seek > 0 && sys::lseek(1, cfg.seek as i64, 1) < 0 {
             let e = sys::errno();
             say(&[&prefix(cfg.name(1)), b": cannot seek: ", &sys::strerr(e)]);
             return Err(());
@@ -377,7 +377,7 @@ impl Transfer<'_> {
                 Err(e) => {
                     if cfg.conv & NOERROR == 0 { cfg.report(0, b"error reading ", e); result = Err(()); break; }
                     if cfg.level != Level::None { cfg.report(0, b"error reading ", e); self.stats.report(); }
-                    if unsafe { sys::lseek(0, take as i64, 1) } < 0 && sys::errno() != 29 { result = Err(()); break; }
+                    if sys::lseek(0, take as i64, 1) < 0 && sys::errno() != 29 { result = Err(()); break; }
                     if cfg.conv & PAD == 0 { continue; }
                     0
                 }
@@ -400,11 +400,11 @@ impl Transfer<'_> {
 
     fn output(&mut self, b: &[u8]) -> Result<(), ()> {
         let cfg = self.cfg;
-        self.hole = cfg.conv & SPARSE != 0 && zero(b) && unsafe { sys::lseek(1, b.len() as i64, 1) } >= 0;
+        self.hole = cfg.conv & SPARSE != 0 && zero(b) && sys::lseek(1, b.len() as i64, 1) >= 0;
         if !self.hole {
             if self.direct && b.len() < cfg.obs {
-                let f = unsafe { sys::fcntl(1, 3, 0) };
-                if f < 0 || unsafe { sys::fcntl(1, 4, f & !DIRECT) } < 0 {
+                let f = sys::fcntl(1, 3, 0);
+                if f < 0 || sys::fcntl(1, 4, f & !DIRECT) < 0 {
                     let e = sys::errno();
                     say(&[b"failed to turn off O_DIRECT: ", &sys::strerr(e)]);
                 }
@@ -414,7 +414,7 @@ impl Transfer<'_> {
             let mut done = 0;
             while done < b.len() {
                 self.stats.check();
-                let n = unsafe { sys::write(1, b.as_ptr().add(done), b.len() - done) };
+                let n = sys::write(1, &b[done..]);
                 if n <= 0 {
                     let e = if n == 0 { 28 } else { sys::errno() };
                     if e == sys::EINTR { continue; }
@@ -436,7 +436,7 @@ impl Transfer<'_> {
         let cfg = self.cfg;
         let mut ok = true;
         if self.hole {
-            let end = unsafe { sys::lseek(1, 0, 1) };
+            let end = sys::lseek(1, 0, 1);
             if sys::do_fstat(1).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFREG && s.size < end) {
                 if let Err(e) = truncate(end as usize) { cfg.report(1, b"failed to truncate ", e); ok = false; }
             }

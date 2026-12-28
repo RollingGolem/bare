@@ -18,7 +18,7 @@ pub(super) fn run(fd: i32, fmt: &Format, out: &mut Output) {
     let mut buf = Vec::<u8>::with_capacity(32 << 10);
     let mut pos = fmt.offset;
     if let Some((distance, from)) = fmt.seek {
-        let at = unsafe { sys::lseek(fd, distance, from) };
+        let at = sys::lseek(fd, distance, from);
         if at >= 0 { pos = pos.wrapping_add(at as u64); }
         else {
             if from == 2 || distance < 0 || from == 1 && distance == 0 { die(4, &[b"Sorry, cannot seek."]); }

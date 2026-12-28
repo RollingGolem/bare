@@ -113,7 +113,7 @@ unsafe fn dial(ip: Ip, port: u16, kind: usize) -> Result<i32, i32> {
     if r < 0 && sys::errno() == sys::EINTR {
         // The connection carries on by itself: wait for it, then ask how it went.
         let mut p = sys::Pollfd { fd: fd as i32, events: 4, revents: 0 };
-        while sys::poll(&mut p, 1, -1) < 0 {}
+        while p.poll(-1) < 0 {}
         let (mut e, mut l) = (0i32, 4u32);
         call(55, fd as usize, 1, 4, &mut e as *mut _ as usize, &mut l as *mut _ as usize, 0);
         if e == 0 { r = 0; } else { crate::sys::set_errno(e); }
@@ -124,24 +124,24 @@ unsafe fn dial(ip: Ip, port: u16, kind: usize) -> Result<i32, i32> {
 /// Asks one server for A (1) or AAAA (28) records. None: no usable answer; an empty list: no such name or records.
 unsafe fn ask(server: Ip, name: &[u8], kind: u8, ms: i32) -> Option<Vec<Ip>> {
     let mut id = [0u8; 2];
-    sys::getrandom(id.as_mut_ptr(), 2, 0);
+    sys::getrandom(&mut id);
     let mut q = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
     for l in name.split(|&c| c == b'.') { if l.is_empty() || l.len() > 63 { return Some(vec![]); } q.push(l.len() as u8); q.extend_from_slice(l); }
     q.extend([0, 0, kind, 0, 1]);
     let fd = dial(server, 53, 2).ok()?;
     let mut b = [0u8; 4096];
     let mut got = None;
-    if sys::write(fd, q.as_ptr(), q.len()) == q.len() as isize {
+    if sys::write(fd, &q) == q.len() as isize {
         let end = { let t = sys::now(1); t.sec * 1000 + t.nsec / 1_000_000 + ms as i64 };
         loop {
             let t = sys::now(1);
             let left = end - (t.sec * 1000 + t.nsec / 1_000_000);
             if left <= 0 { break; }
             let mut p = sys::Pollfd { fd, events: 1, revents: 0 };
-            let r = sys::poll(&mut p, 1, left as i32);
+            let r = p.poll(left as i32);
             if r < 0 && sys::errno() == sys::EINTR { continue; }
             if r <= 0 { break; }
-            let n = sys::read(fd, b.as_mut_ptr(), b.len());
+            let n = sys::read(fd, &mut b);
             if n < 12 { if n < 0 { break; } continue; }
             let b = &b[..n as usize];
             // It must answer this very question.

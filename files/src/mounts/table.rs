@@ -269,9 +269,7 @@ impl Table {
         branches.clear();
         let ascii = self.out.ascii || !locale::cur(0).utf8;
         let link = if self.out.link && text {
-            let mut host = [0; 66];
-            unsafe { sys::gethostname(host.as_mut_ptr(), host.len()); }
-            &host[..rt::memchr(&host, 0).unwrap_or(host.len())].to_vec()
+            &sys::hostname(&mut [0; 65]).to_vec()
         } else { &vec![] };
         let mut tree = Vec::new();
         let mut offsets = vec![0; self.cols.len()];

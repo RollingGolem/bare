@@ -18,7 +18,7 @@ fn loader(ld: &[u8], file: &[u8], trace: Option<&[*const u8]>) -> i32 {
             let run = [ld.as_ptr(), file.as_ptr(), null()];
             let (argv, envp) = match trace {
                 Some(vars) => (run.as_ptr(), vars.as_ptr()),
-                None => (verify.as_ptr(), rt::ENVP),
+                None => (verify.as_ptr(), rt::envp()),
             };
             sys::execve(ld.as_ptr(), argv, envp);
             sys::_exit(127);
@@ -29,7 +29,7 @@ fn loader(ld: &[u8], file: &[u8], trace: Option<&[*const u8]>) -> i32 {
     let mut buf = [0; 8192];
     let mut failed = false;
     loop {
-        let n = unsafe { sys::read(read.0, buf.as_mut_ptr(), buf.len()) };
+        let n = sys::read(read.0, &mut buf);
         if n < 0 && sys::errno() == sys::EINTR { continue; }
         if n <= 0 { failed |= n < 0; break; }
         if trace.is_some() && !failed { failed = sys::write_all(1, &buf[..n as usize]).is_err(); }

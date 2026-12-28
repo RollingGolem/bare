@@ -62,7 +62,7 @@ impl Output {
         let mut st = e.stat;
         if dir && o.recurse {
             // The scan left atime untouched so that a rejected tree can still be handed off.
-            if unsafe { sys::fcntl(e.fd.0, 4, 0) } != 0 || !e.fd.entries(512).ok_or(116)?.is_empty() { return Err(116); }
+            if sys::fcntl(e.fd.0, 4, 0) != 0 || !e.fd.entries(512).ok_or(116)?.is_empty() { return Err(116); }
             st.atime = e.fd.stat()?.atime;
         } else if !dir && st.nlink > 1 { st.atime = e.fd.stat()?.atime; }
         if name.is_empty() { return Ok(()); }

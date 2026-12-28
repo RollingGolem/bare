@@ -86,7 +86,7 @@ impl Flags {
             digits.iter().take_while(|c| c.is_ascii_digit()).fold(0i64, |n, &c| {
                 n.saturating_mul(10).saturating_add(sign * (c - b'0') as i64)
             }) as u32
-        } else { unsafe { sys::getpid() as u32 } };
+        } else { sys::getpid() as u32 };
         if self.highlight == 0 { usage(); }
     }
 }
@@ -132,7 +132,7 @@ pub(super) fn run(args: Args) -> i32 {
         _ => usage(),
     }
     if f.users && user.is_none() && !ids::local(false) { cli::original(args); }
-    if f.lines == 0 && bare::locale::cur(0).utf8 && unsafe { sys::isatty(1) } != 0 { f.lines = b'U'; }
+    if f.lines == 0 && bare::locale::cur(0).utf8 && sys::isatty(1) != 0 { f.lines = b'U'; }
     let mut nodes = snapshot(args, &f, user.is_some());
     let roots = select(&mut nodes, &f, user, pid);
     if !f.expand { compact(&mut nodes, &roots, &f); }

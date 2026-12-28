@@ -41,7 +41,7 @@ fn read_entries(file: &[u8], check: bool) -> Option<Vec<Login>> {
         let seat = data.get(b"SEAT=");
         if seat.is_empty() && data.get(b"TTY=").is_empty() { continue; }
         let mut row = data.login(id)?;
-        if check && row.kind == 7 && row.pid > 0 && unsafe { sys::kill(row.pid, 0) } < 0 && sys::errno() == 3 { continue; }
+        if check && row.kind == 7 && row.pid > 0 && sys::kill(row.pid, 0) < 0 && sys::errno() == 3 { continue; }
         if row.host.is_empty() && data.get(b"TYPE=") == b"x11" { row.host.extend(data.get(b"DISPLAY=")); }
         if !seat.is_empty() { entries.push(Login { line: seat.to_vec(), ..row.clone() }); }
         if !row.line.is_empty() { entries.push(row); }
@@ -128,7 +128,7 @@ fn who(entries: &[Login], f: impl Fn(u8) -> bool, mine: bool, out: &mut Vec<u8>)
     };
     if f(b'H') { row(b"NAME", b' ', b"LINE", b"TIME", b"IDLE", b"PID", b"COMMENT", b"EXIT"); }
     let term = if mine {
-        if unsafe { sys::isatty(0) } == 0 { return; }
+        if sys::isatty(0) == 0 { return; }
         let Ok(path) = path::readlink(b"/proc/self/fd/0") else { return; };
         path
     } else { vec![] };

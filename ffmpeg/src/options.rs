@@ -93,10 +93,10 @@ fn idle_stdin() -> Option<()> {
     let st = sys::do_fstat(0)?;
     match fs::kind(&st) {
         0o020000 if st.rdev == 0x103 => Some(()),
-        sys::S_IFREG if unsafe { sys::lseek(0,0,1) } == st.size => Some(()),
+        sys::S_IFREG if sys::lseek(0,0,1) == st.size => Some(()),
         sys::S_IFIFO => {
             let mut p = sys::Pollfd { fd: 0, events: 1, revents: 0 };
-            (unsafe { sys::poll(&mut p,1,0) } == 1 && p.revents == 16).then_some(())
+            (p.poll(0) == 1 && p.revents == 16).then_some(())
         }
         _ => None,
     }

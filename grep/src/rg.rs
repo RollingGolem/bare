@@ -106,7 +106,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     for k in 0..3 { locale::set(k, b"C.UTF-8"); }
     let start = sys::now(1);
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
-    let tty = unsafe { sys::isatty(1) } == 1;
+    let tty = sys::isatty(1) == 1;
     let mut args = args.to_vec();
     if let Some(f) = env(b"RIPGREP_CONFIG_PATH").filter(|_| !args.contains(&&b"--no-config"[..])) {
         match sys::read_file(f) {
@@ -205,10 +205,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if color && !g.json {
         g.paint = Some(paints(&specs));
         if let Some(l) = link.filter(|l| !l.is_empty()) {
-            let mut b = [0u8; 256];
-            unsafe { sys::gethostname(b.as_mut_ptr(), 256) };
             let _ = host;
-            g.link = Some(Link { format: l, host: unsafe { sys::from_c(b.as_ptr()) }, cwd: [sys::cwd().unwrap_or_default(), b"/".to_vec()].concat() });
+            g.link = Some(Link { format: l, host: sys::hostname(&mut [0; 65]).to_vec(), cwd: [sys::cwd().unwrap_or_default(), b"/".to_vec()].concat() });
         }
     } else { paints(&specs); }
 

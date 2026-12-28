@@ -113,7 +113,7 @@ impl Diff {
     }
 
     pub fn regular(&mut self, names: [&[u8]; 2], st: Stats, depth: usize, out: &mut Out) -> i32 {
-        let start = names.map(|name| if name == b"-" { unsafe { sys::lseek(0, 0, 1) }.max(0) as usize } else { 0 });
+        let start = names.map(|name| if name == b"-" { sys::lseek(0, 0, 1).max(0) as usize } else { 0 });
         let identical = same(&st) && start[0] == start[1];
         if identical && !self.full() { return self.report(out, names, false, false); }
         let mut files = [Input(-1), Input(-1)];

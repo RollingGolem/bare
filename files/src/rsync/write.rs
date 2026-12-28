@@ -41,7 +41,7 @@ pub(super) fn equal(a: &Fd, b: &Fd, size: usize) -> Io<bool> {
 
 fn writable(dir: &Fd) -> Option<()> {
     let s = dir.stat().ok()?;
-    if s.uid != unsafe { sys::geteuid() } || s.mode & 0o7022 != 0 { return None; }
+    if s.uid != sys::geteuid() || s.mode & 0o7022 != 0 { return None; }
     dir.plain()
 }
 
@@ -99,7 +99,7 @@ impl Folder {
                         parent.mkdir(leaf, e.mode)?;
                         let fd = parent.dir(leaf)?;
                         let s = fd.stat()?;
-                        if s.uid != unsafe { sys::geteuid() } || s.gid != unsafe { sys::getegid() }
+                        if s.uid != sys::geteuid() || s.gid != sys::getegid()
                             || s.mode & 0o7777 != e.mode { return Err(116); }
                         let data = fd.beneath(b".", fs::DIRECTORY, 0)?.entries(8192).ok_or(116)?;
                         if source::entries(&data).next().is_some() { return Err(116); }
@@ -137,7 +137,7 @@ impl Folder {
                     if e.mtime.is_some() {
                         let fd = parent.beneath(leaf, PATH | NOFOLLOW, 0)?;
                         let s = fd.stat()?;
-                        if kind(&s) != SYM || s.nlink != 1 || s.uid != unsafe { sys::geteuid() }
+                        if kind(&s) != SYM || s.nlink != 1 || s.uid != sys::geteuid()
                             || &*fd.readlink(b"")? != &**target { return Err(116); }
                         stamp(&fd)?;
                     }

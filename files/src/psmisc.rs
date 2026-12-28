@@ -9,7 +9,7 @@ type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
-    if bare::fs::privileged() || unsafe { sys::getegid() == 0 || (0..3).any(|fd| sys::fcntl(fd, sys::F_GETFD, 0) < 0) } {
+    if bare::fs::privileged() || sys::getegid() == 0 || !sys::stdio_open() {
         cli::original(args);
     }
     match cli::base(args[0]) {

@@ -199,7 +199,7 @@ fn directory(p: &[u8]) -> Option<Fd> {
 }
 
 fn run(args: &[Arg]) -> Option<i32> {
-    if rt::getenv(b"POSIXLY_CORRECT").is_some() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 }) { return None; }
+    if rt::getenv(b"POSIXLY_CORRECT").is_some() || !sys::stdio_open() { return None; }
     let f = Flags::parse(args)?;
     if (f.create || f.pass.is_some() || f.extract()) && fs::privileged() { return None; }
     // GNU interleaves progress with its individual data blocks on a merged stream.

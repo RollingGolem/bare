@@ -158,7 +158,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if many { for s in args.iter().filter_map(|a| a.1.as_ref().ok()) { if !folder(s) { known.insert((s.dev, s.ino)); } } }
     // Links can lead to the same folders again and again, which one thread notices in time.
     let crew = Crew::new(if follow { 1 } else { thread::cpus() });
-    let d: &'static Du = Box::leak(Box::new(Du { all, apparent, links, inodes, null, separate, max: if sum { 0 } else { max.map_or(usize::MAX, |n| n.max(0) as usize) }, least, unit: u, time, xdev, follow, follow_args, tty: unsafe { sys::isatty(1) } == 1, exclude, args, known, tally: Lock::new(Tally::new()), crew }));
+    let d: &'static Du = Box::leak(Box::new(Du { all, apparent, links, inodes, null, separate, max: if sum { 0 } else { max.map_or(usize::MAX, |n| n.max(0) as usize) }, least, unit: u, time, xdev, follow, follow_args, tty: sys::isatty(1) == 1, exclude, args, known, tally: Lock::new(Tally::new()), crew }));
     d.crew.work(d, &mut d.hire(), Task::Args(0));
     d.tally.with(|t| {
         d.close(t, 0);

@@ -251,7 +251,7 @@ extern "C" fn interrupted(sig: i32) {
     let p = ACTIVE.swap(core::ptr::null_mut(), AcqRel);
     if !p.is_null() { unsafe { &*p }.remove(); }
     sys::set_signal(sig, 0);
-    unsafe { sys::kill(sys::getpid(), sig); }
+    sys::kill(sys::getpid(), sig);
 }
 fn unlink(path: &[u8]) -> isize { unsafe { rt::call(87, path.as_ptr() as usize, 0, 0, 0, 0, 0) } }
 impl Files {

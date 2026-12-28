@@ -62,7 +62,7 @@ impl Options {
         if let Some(n) = rt::getenv(b"STDDATA_FD") {
             let fd = number(n, false);
             let fd = if fd > 0 { fd } else { 3 };
-            if matches!(unsafe { sys::fcntl(fd, 3, 0) } & 3, 1 | 2) {
+            if matches!(sys::fcntl(fd, 3, 0) & 3, 1 | 2) {
                 o.fd = fd; o.compact = true; o.indent = 0; o.format = Format::Json;
             }
         }
@@ -203,7 +203,7 @@ impl Options {
         o.compact |= o.indent == 0;
         o.prune &= !o.dirs;
         let has = |k: &[u8]| rt::getenv(k).is_some();
-        o.tty = o.output.is_none() && unsafe { sys::isatty(o.fd) != 0 };
+        o.tty = o.output.is_none() && sys::isatty(o.fd) != 0;
         let colors = rt::getenv(b"TREE_COLORS").or_else(|| rt::getenv(b"LS_COLORS")).is_some_and(|s| !s.is_empty());
         o.color = if o.format == Format::Html { force } else { o.format == Format::Text && has(b"TERM") &&
             (force || !no_color && rt::getenv(b"NO_COLOR").is_none_or(|s| s.is_empty()) &&

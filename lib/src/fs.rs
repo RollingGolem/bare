@@ -28,8 +28,8 @@ pub fn peek_closed_stdin() -> Option<Vec<u8>> {
 fn peek_pipe(closed: bool) -> Option<(Vec<u8>, bool)> {
     // POLLHUP is final only on an anonymous pipe. A FIFO can acquire new writers.
     if sys::fstatfs(0).ok()?.kind != 0x50495045 { return None; }
-    if unsafe { sys::fcntl(0, 3, 0) } & 0o4000 != 0 { return None; }
-    let capacity = unsafe { sys::fcntl(0, 1032, 0) }; // F_GETPIPE_SZ
+    if sys::fcntl(0, 3, 0) & 0o4000 != 0 { return None; }
+    let capacity = sys::fcntl(0, 1032, 0); // F_GETPIPE_SZ
     if !(1..=1 << 20).contains(&capacity) { return None; }
     let buffered = || {
         let mut n = 0i32;
@@ -37,22 +37,22 @@ fn peek_pipe(closed: bool) -> Option<(Vec<u8>, bool)> {
         (rc == 0).then_some(n)
     };
     let mut p = sys::Pollfd { fd: 0, events: 1, revents: 0 };
-    if unsafe { sys::poll(&mut p, 1, if closed { 0 } else { -1 }) } != 1 { return None; }
+    if p.poll(if closed { 0 } else { -1 }) != 1 { return None; }
     if p.revents & 16 == 0 {
         if closed { return None; }
         // A full pipe can block its writer. Otherwise allow a short burst to finish.
         p.events = 0;
-        if buffered()? < capacity && unsafe { sys::poll(&mut p, 1, 2) } < 0 { return None; }
+        if buffered()? < capacity && p.poll(2) < 0 { return None; }
     }
     let mut pair = [0; 2];
-    if unsafe { sys::pipe2(pair.as_mut_ptr(), sys::O_CLOEXEC) } != 0 { return None; }
+    if sys::pipe2(&mut pair, sys::O_CLOEXEC) != 0 { return None; }
     let (r, w) = (Fd(pair[0]), Fd(pair[1]));
-    if unsafe { sys::fcntl(w.0, 1032, 0) < capacity && sys::fcntl(w.0, 1031, capacity) < capacity } { return None; }
-    let n = unsafe { sys::tee(0, w.0, capacity as usize, 2) };
+    if sys::fcntl(w.0, 1032, 0) < capacity && sys::fcntl(w.0, 1031, capacity) < capacity { return None; }
+    let n = sys::tee(0, w.0, capacity as usize, 2);
     if n < 0 { return None; }
     drop(w);
     let mut data = vec![0; n as usize];
-    if n > 0 && unsafe { sys::read(r.0, data.as_mut_ptr(), data.len()) } != n { return None; }
+    if n > 0 && sys::read(r.0, &mut data) != n { return None; }
     let eof = p.revents & 16 != 0 && buffered()? as isize == n;
     Some((data, eof))
 }
@@ -62,7 +62,8 @@ pub fn consume_stdin(expected: &[u8]) -> Io<()> {
     let mut buf = [0u8; 8192];
     let mut at = 0;
     while at < expected.len() {
-        let n = unsafe { sys::read(0, buf.as_mut_ptr(), (expected.len() - at).min(buf.len())) };
+        let limit = (expected.len() - at).min(buf.len());
+        let n = sys::read(0, &mut buf[..limit]);
         if n < 0 && sys::errno() == sys::EINTR { continue; }
         if n <= 0 || buf[..n as usize] != expected[at..at + n as usize] { return Err(5); }
         at += n as usize;
@@ -85,7 +86,7 @@ impl Snapshot {
             return (data.len() <= limit).then_some(Self { data, file: None });
         }
         if kind(&st) != sys::S_IFREG || id(&st) == id(&sys::do_fstat(1)?) { return None; }
-        let start = usize::try_from(unsafe { sys::lseek(fd, 0, 1) }).ok()?;
+        let start = usize::try_from(sys::lseek(fd, 0, 1)).ok()?;
         let n = usize::try_from(st.size).ok()?.checked_sub(start)?;
         if n > limit { return None; }
         // Some virtual files report a size of zero even when they supply data.
@@ -98,8 +99,8 @@ impl Snapshot {
     /// None still permits handoff. A read error after starting to drain a pipe does not.
     pub fn commit_stdin(&self) -> Option<Io<()>> {
         let Some(file) = self.file else { return Some(consume_stdin(&self.data)) };
-        if Self::stamp(&sys::do_fstat(0)?) != file || unsafe { sys::lseek(0, 0, 1) } != file.1 - self.data.len() as i64 { return None; }
-        Some(if unsafe { sys::lseek(0, file.1, 0) } == file.1 { Ok(()) } else { Err(sys::errno()) })
+        if Self::stamp(&sys::do_fstat(0)?) != file || sys::lseek(0, 0, 1) != file.1 - self.data.len() as i64 { return None; }
+        Some(if sys::lseek(0, file.1, 0) == file.1 { Ok(()) } else { Err(sys::errno()) })
     }
 }
 

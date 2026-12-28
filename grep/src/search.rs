@@ -66,7 +66,7 @@ impl Searcher {
         let read = |b: &mut Vec<u8>, base: usize, at: usize, n: usize| if part.is_some() { let n = if base + at < stop_at { n.min(stop_at - base - at) } else { n.min(4 << 10) }; unsafe { rt::call(17, fd as usize, b.as_mut_ptr() as usize + at, n, base + at, 0, 0) } } else { read(fd, b, at, n) }; // pread64
         self.quiet = o.stop || o.count || o.quiet;
         let mut stop = if o.stop { Some(0) } else { None };
-        let start = if stdin && o.max < NONE { unsafe { sys::lseek(fd, 0, 1) } } else { -1 };
+        let start = if stdin && o.max < NONE { sys::lseek(fd, 0, 1) } else { -1 };
         if o.tab && (o.nums || o.bytes) {
             let size = sys::do_fstat(fd).filter(|_| regular).map_or(i64::MAX, |s| s.size);
             self.wide = size.saturating_add(o.nums as i64).max(1).ilog10() as usize + 1;
@@ -146,7 +146,7 @@ impl Searcher {
             end -= keep;
         }
         // What wasn't used is left for the next program.
-        if start >= 0 && self.left == 0 && self.last != NONE { unsafe { sys::lseek(fd, start + self.last as i64, 0) }; }
+        if start >= 0 && self.left == 0 && self.last != NONE { sys::lseek(fd, start + self.last as i64, 0); }
         self.buf = buf;
         r.lines = self.found;
         r.broken = self.broken;
@@ -347,4 +347,4 @@ fn valid(s: &[u8], utf8: bool) -> bool { !utf8 || s.is_ascii() || core::str::fro
 /// Appends a number.
 pub fn put_number(out: &mut Vec<u8>, mut n: usize) { let mut d = [0u8; 20]; let mut k = 20; loop { k -= 1; d[k] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } } out.extend_from_slice(&d[k..]); }
 /// Whether reading won't wait.
-fn ready(fd: i32) -> bool { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; unsafe { sys::poll(&mut p, 1, 0) > 0 } }
+fn ready(fd: i32) -> bool { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; p.poll(0) > 0 }

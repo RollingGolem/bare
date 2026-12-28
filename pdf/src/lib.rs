@@ -1,5 +1,6 @@
 //! pdftotext. Finish every selected page before opening the destination.
 #![no_std]
+#![forbid(unsafe_code)]
 extern crate alloc;
 use alloc::{collections::BTreeSet, vec::Vec};
 use bare::{cli, fs::{self, Fd}, path, rt, sys};
@@ -117,36 +118,33 @@ fn parent(name: &[u8]) -> Option<Fd> {
 
 // Keep pseudo-files and network filesystems on the system path.
 fn local(fd: i32) -> bool {
-    let mut st = sys::Fs::default();
-    let rc = unsafe { rt::call(138, fd as usize, &mut st as *mut _ as usize, 0, 0, 0, 0) };
-    rc == 0 && matches!(st.kind, 0x9123683e | 0xef53 | 0x58465342 | 0x01021994 | 0x794c7630)
+    sys::fstatfs(fd).is_ok_and(|s| matches!(s.kind, 0x9123683e | 0xef53 | 0x58465342 | 0x01021994 | 0x794c7630))
 }
 
 fn run(args: &[&'static [u8]]) -> Option<i32> {
     let (opt, name, dest) = Options::parse(args)?;
     if fs::privileged() || [b"POPPLER_DATADIR".as_slice(), b"FONTCONFIG_FILE", b"FONTCONFIG_PATH", b"FONTCONFIG_SYSROOT", b"FC_DEBUG"].iter().any(|k| rt::getenv(k).is_some()) ||
-        (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) } < 0) { return None; }
+        !sys::stdio_open() { return None; }
     let source = parent(name)?;
     if !local(source.0) { return None; }
     let file = fs::regular(source.0, cli::base(name), true).ok()?;
     drop(source);
     let st = file.stat().ok()?;
     if !(32..=64 << 20).contains(&st.size) || fs::kind(&st) != sys::S_IFREG || !local(file.0) { return None; }
-    let mut limit = [0; 2];
-    if unsafe { sys::getrlimit(1, &mut limit) } != 0 { return None; } // RLIMIT_FSIZE
+    let mut limit = sys::limit(1)?; // RLIMIT_FSIZE
     let leaf = cli::base(&dest);
     let dir = if dest.is_empty() {
-        let flags = unsafe { sys::fcntl(1, 3, 0) };
+        let flags = sys::fcntl(1, 3, 0);
         let stdout = sys::do_fstat(1)?;
         if flags < 0 || flags & 3 == 0 || flags & 0o44000 != 0 || fs::id(&stdout) == fs::id(&st) { return None; }
         match fs::kind(&stdout) {
             sys::S_IFREG if local(1) => {
-                let at = if flags & sys::O_APPEND != 0 { stdout.size } else { unsafe { sys::lseek(1, 0, 1) } };
+                let at = if flags & sys::O_APPEND != 0 { stdout.size } else { sys::lseek(1, 0, 1) };
                 if at < 0 { return None; }
-                limit[0] = limit[0].checked_sub(at as u64)?;
+                limit = limit.checked_sub(at as u64)?;
             }
-            sys::S_IFIFO => limit[0] = u64::MAX,
-            0o020000 if stdout.rdev == 0x103 || unsafe { sys::isatty(1) } != 0 => limit[0] = u64::MAX,
+            sys::S_IFIFO => limit = u64::MAX,
+            0o020000 if stdout.rdev == 0x103 || sys::isatty(1) != 0 => limit = u64::MAX,
             _ => return None,
         }
         None
@@ -163,7 +161,7 @@ fn run(args: &[&'static [u8]]) -> Option<i32> {
     let out = extract(&bytes, &opt)?;
     let now = file.stat().ok()?;
     if (now.size, now.ctime, now.ctimensec) != (st.size, st.ctime, st.ctimensec) { return None; }
-    if out.len() as u64 > limit[0] { return None; }
+    if out.len() as u64 > limit { return None; }
     let Some(dir) = dir else { cli::write(&out); return Some(0); };
     // O_TMPFILE and linkat publish the entire result at once and cannot replace another file.
     let fd = fs::open(dir.0, b".", 0o20200000 | sys::O_WRONLY, 0o666).ok()?;

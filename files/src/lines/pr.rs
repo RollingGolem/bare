@@ -209,7 +209,7 @@ impl Stream {
             r.at += 1;
         }
         let unread = r.buf.0.len() - r.at;
-        if unread != 0 { unsafe { sys::lseek(0, -(unread as i64), 1); } }
+        if unread != 0 { sys::lseek(0, -(unread as i64), 1); }
     }
 }
 

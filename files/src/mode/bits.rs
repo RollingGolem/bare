@@ -63,7 +63,7 @@ impl Mode {
         }
         let mut mask = 0;
         if steps.iter().any(|s| s.who == 0) {
-            unsafe { mask = sys::umask(0); sys::umask(mask); }
+            mask = sys::current_umask();
         }
         Some(Self { steps, mask, warn: warn && mask != 0 })
     }

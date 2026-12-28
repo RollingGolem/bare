@@ -33,7 +33,7 @@ pub(super) fn run(args: Args) -> i32 {
         };
     }
     let Some(&cmd) = o.free.first() else { mistake(&[b"missing operand"]); };
-    let tty = |fd| unsafe { sys::isatty(fd) != 0 };
+    let tty = |fd| sys::isatty(fd) != 0;
     let input = tty(0);
     let output = tty(1);
     let closed = !output && sys::errno() == 9;
@@ -48,9 +48,9 @@ pub(super) fn run(args: Args) -> i32 {
     }
     let mut target = 1;
     if output || closed && error {
-        let old = unsafe { sys::umask(0) };
+        let old = sys::umask(0);
         let (fd, path) = append();
-        unsafe { sys::umask(old) };
+        sys::umask(old);
         if output { redirect(fd, 1, b"failed to redirect standard output"); } else { target = fd; }
         note(&[prefix, b"appending output to ", &path].concat());
     } else if input && !error { note(b"ignoring input"); }
@@ -58,7 +58,7 @@ pub(super) fn run(args: Args) -> i32 {
     if error {
         if !output { note(&[prefix, b"redirecting standard error to standard output"].concat()); }
         // Report an exec failure to the original terminal.
-        saved = unsafe { sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 3) };
+        saved = sys::fcntl(2, sys::F_DUPFD_CLOEXEC, 3);
         if unsafe { sys::dup2(target, 2) } < 0 { die(failure(), &[b"failed to redirect standard error: ", &sys::strerr(sys::errno())]); }
         if closed { unsafe { sys::close(target) }; }
     }

@@ -265,8 +265,7 @@ impl Run {
             rest = tail;
         }
         if jobs.len() < 768 { return; }
-        let mut limit = [0; 2];
-        if unsafe { sys::getrlimit(7, &mut limit) } != 0 || limit[0] < 64 { return; }
+        if sys::limit(7).unwrap_or(0) < 64 { return; }
         let precheck = sys::stat_at(fd, &jobs[0][19..], false).is_ok_and(|s| !from.matches(&s));
         let min = (jobs.len() / 4).max(384);
         bare::thread::each(&mut jobs, min, &|e| {
@@ -363,9 +362,7 @@ impl Run {
         if path.len() > 2 { while path.ends_with(b"//") { path.pop(); } }
         let Some(dir) = self.visit(CWD, &sys::cstr(&path), &path, 0) else { return };
         let mut stack = vec![dir];
-        let mut limit = [64; 2];
-        unsafe { sys::getrlimit(7, &mut limit); } // RLIMIT_NOFILE
-        let keep = limit[0].saturating_sub(6).clamp(1, 32) as usize;
+        let keep = sys::limit(7).unwrap_or(64).saturating_sub(6).clamp(1, 32) as usize;
         while let Some(dir) = stack.last_mut() {
             path.truncate(dir.len);
             let fd = dir.fd.as_ref().unwrap().0;

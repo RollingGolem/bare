@@ -6,7 +6,7 @@ fn wait(fd: i32, events: i16, until: i64) -> bool {
         let left = until - monotonic_ns();
         if left <= 0 { return false; }
         let ms = if until == i64::MAX { -1 } else { ((left + 999_999) / 1_000_000).min(i32::MAX as i64) as i32 };
-        let r = unsafe { sys::poll(&mut poll, 1, ms) };
+        let r = poll.poll(ms);
         if r >= 0 || sys::errno() != sys::EINTR { return r > 0; }
     }
 }
@@ -38,7 +38,7 @@ impl Socket {
     }
     pub fn send(&self, mut data: &[u8], info: &Info) -> Result {
         while !data.is_empty() {
-            let n = unsafe { sys::write(self.fd.0, data.as_ptr(), data.len()) };
+            let n = sys::write(self.fd.0, data);
             if n > 0 { data = &data[n as usize..]; continue; }
             match sys::errno() {
                 sys::EINTR => (),
@@ -53,7 +53,7 @@ impl Socket {
         if self.eof { return Ok(false); }
         loop {
             if self.deadline != i64::MAX && monotonic_ns() >= self.deadline { return Err(info.timeout(total)); }
-            let n = unsafe { sys::read(self.fd.0, self.buf.as_mut_ptr(), self.buf.len()) };
+            let n = sys::read(self.fd.0, &mut self.buf);
             if n == 0 { self.eof = true; return Ok(false); }
             if n > 0 {
                 if info.first == 0 { info.first = monotonic_ns(); }

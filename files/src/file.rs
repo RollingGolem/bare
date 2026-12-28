@@ -246,9 +246,7 @@ impl Input {
         // Kernel interfaces can report a regular file with no allocated blocks.
         // Only sample an empty or sparse file on a known storage filesystem.
         if t.blocks == 0 {
-            let mut fs = [0u64; 15];
-            if unsafe { rt::call(138, fd.0 as usize, fs.as_mut_ptr() as usize, 0, 0, 0, 0) } != 0 ||
-                !matches!(fs[0], 0xef53 | 0x9123683e | 0x58465342 | 0x01021994 | 0x794c7630 | 0x858458f6 | 0xf2f52010) { return Err(0); }
+            if !matches!(sys::fstatfs(fd.0).map_err(|_| 0)?.kind, 0xef53 | 0x9123683e | 0x58465342 | 0x01021994 | 0x794c7630 | 0x858458f6 | 0xf2f52010) { return Err(0); }
         }
         Ok(Input { fd, size: s.size as usize, mode: s.mode })
     }

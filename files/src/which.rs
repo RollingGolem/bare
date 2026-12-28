@@ -43,8 +43,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         match c {
             256 => return help(1),
             257 => w.no_dot = enabled, 258 => w.no_home = enabled, 259 => w.dot = enabled,
-            260 => w.tilde = enabled && unsafe { sys::geteuid() } != 0,
-            261 => enabled = unsafe { sys::isatty(1) } != 0,
+            260 => w.tilde = enabled && sys::geteuid() != 0,
+            261 => enabled = sys::isatty(1) != 0,
             262 => no_aliases = true, 263 => functions = true, 264 => no_functions = true,
             97 => w.all = true, 105 => aliases = true,
             118 | 86 => { cli::write(concat!("which (bare) ", env!("CARGO_PKG_VERSION"), ", compatible with GNU which 2.26\n").as_bytes()); return 0; }
@@ -58,7 +58,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let (aliases, functions) = (aliases && !no_aliases, functions && !no_functions);
     let (mut input, mut defs) = (vec![], vec![]);
     if aliases || functions {
-        if unsafe { sys::isatty(0) } != 0 {
+        if sys::isatty(0) != 0 {
             let opt: &[u8] = if !functions { b"--read-alias, -i" } else if aliases { b"--read-functions, --read-alias, -i" } else { b"--read-functions" };
             cli::say(&[opt, b": Warning: stdin is a tty."]);
         }
@@ -154,7 +154,7 @@ impl Which {
     fn home(&mut self) {
         if self.home.is_empty() {
             self.home.extend_from_slice(rt::getenv(b"HOME").unwrap_or_else(|| {
-                self.users.account(unsafe { sys::getuid() }.to_string().as_bytes(), true).map_or(b"/", |a| a.home)
+                self.users.account(sys::getuid().to_string().as_bytes(), true).map_or(b"/", |a| a.home)
             }));
             if !self.home.ends_with(b"/") { self.home.push(b'/'); }
         }

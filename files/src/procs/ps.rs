@@ -62,7 +62,7 @@ fn terminal() -> (usize, usize) {
         window = [0; 4];
     }
     let dim = |key: &[u8], default| rt::getenv(key).and_then(integer).filter(|&n| n > 0 && n < ARG_MAX as u64).map_or(default, |n| n as usize);
-    let w = if unsafe { sys::isatty(1) } == 0 { ARG_MAX } else if window[1] == 0 { 80 } else { window[1] as usize };
+    let w = if sys::isatty(1) == 0 { ARG_MAX } else if window[1] == 0 { 80 } else { window[1] as usize };
     (dim(b"COLUMNS", w), dim(b"LINES", if window[0] == 0 { 24 } else { window[0] as usize }))
 }
 fn tty_dev(word: &[u8]) -> Option<u32> {
@@ -424,7 +424,7 @@ impl Ps {
         let (screen, rows) = terminal();
         if screen < 9 || rows < 2 { return None; }
         let pid_width = sys::read_file(b"/proc/sys/kernel/pid_max").map_or(5, |v| v.trim_ascii().len().max(5));
-        let new = || Self { screen, rows, pid_width, euid: unsafe { sys::geteuid() }, hide: rt::getenv(b"LIBPROC_HIDE_KERNEL").is_some(),
+        let new = || Self { screen, rows, pid_width, euid: sys::geteuid(), hide: rt::getenv(b"LIBPROC_HIDE_KERNEL").is_some(),
             date: b"%a %b %e %H:%M:%S %Y", ..Self::default() };
         let mut ps = new();
         let opts = &args[1..];
@@ -464,7 +464,7 @@ impl Ps {
         ps.every |= ps.any_tty && ps.x;
         if ps.my_tty || ps.default_selection() && !ps.bsd {
             let mut p = Proc::new();
-            p.at(unsafe { sys::getpid() as u32 }, 0);
+            p.at(sys::getpid() as u32, 0);
             ps.tty = p.stat(&mut Buf::new(1024))?.tty;
         }
         if ps.my_tty { ps.lists.push((Tty, vec![ps.tty])); }

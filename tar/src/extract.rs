@@ -92,11 +92,10 @@ impl Plan {
     // Account for implicit parents as well as members. Only probe the filesystem above the first missing component.
     pub fn check(&mut self, f: &Flags, root: &Fd) -> Option<()> {
         root.plain()?;
-        let mask = unsafe { sys::umask(0o777) };
-        unsafe { sys::umask(mask); }
+        let mask = sys::current_umask();
         if mask & 0o300 != 0 { return None; }
         let now = sys::now(0);
-        let uid = unsafe { sys::geteuid() };
+        let uid = sys::geteuid();
         let mut paths: BTreeMap<&[u8], (u8, bool, usize)> = BTreeMap::new();
         let mut pins = Vec::new();
         for (i, m) in self.items.iter_mut().enumerate() {
@@ -144,7 +143,7 @@ impl Plan {
     pub fn run(&mut self, f: &Flags, root: &Fd, archive: &mut Archive) -> bool {
         if f.op == b't' { return self.list.flush(if f.stdout { 2 } else { 1 }); }
         if self.items.is_empty() { return true; }
-        let mask = if f.stdout { 0 } else { unsafe { sys::umask(0) } };
+        let mask = if f.stdout { 0 } else { sys::umask(0) };
         let mut parents = self.parents.iter().peekable();
         let mut at = 0;
         let mut done = 0;
@@ -214,7 +213,7 @@ impl Plan {
         for m in self.items[..done].iter().rev().filter(|m| !f.stdout && m.kind == b'5' && !m.skip) {
             if let Err(e) = m.restore(root, f.touch) { error(f, &m.name, b"Cannot restore directory", e); ok = false; }
         }
-        if !f.stdout { unsafe { sys::umask(mask); } }
+        if !f.stdout { sys::umask(mask); }
         ok && !conflict
     }
 }

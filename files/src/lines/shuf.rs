@@ -59,7 +59,7 @@ pub(super) fn run(args: Args) -> i32 {
         let f = o.free.first().copied().unwrap_or(b"-");
         let fd = open(f).unwrap_or_else(|e| die(1, &[&prefix(f), b": ", &sys::strerr(e)]));
         let size = sys::do_fstat(fd).filter(|s| s.mode & sys::S_IFMT == sys::S_IFREG).map(|s| {
-            s.size.saturating_sub(unsafe { sys::lseek(fd, 0, 1) }).max(0) as usize
+            s.size.saturating_sub(sys::lseek(fd, 0, 1)).max(0) as usize
         });
         if !repeat && count < usize::MAX && size.is_none_or(|n| n > 8 << 20) { stream = Some(fd); }
         else {
@@ -212,9 +212,10 @@ impl Shuffle {
     fn refill(&mut self) {
         if self.fd < 0 {
             let size = if self.bytes.0.is_empty() { 256 } else { 8192 };
+            self.bytes.0.resize(size, 0);
             loop {
-                let n = unsafe { sys::getrandom(self.bytes.0.as_mut_ptr(), size, 0) };
-                if n > 0 { unsafe { self.bytes.0.set_len(n as usize) }; break; }
+                let n = sys::getrandom(&mut self.bytes.0);
+                if n > 0 { self.bytes.0.truncate(n as usize); break; }
                 if sys::errno() != sys::EINTR { die(1, &[b"getrandom: ", &sys::strerr(sys::errno())]); }
             }
         } else {

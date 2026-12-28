@@ -17,7 +17,7 @@ fn relative(p: &[u8]) -> &[u8] { p.strip_prefix(b"/").unwrap_or(p) }
 pub fn run(f: &mut Flags) -> Option<i32> {
     f.strip = 0;
     let target = if f.archive == b"-" {
-        if unsafe { sys::isatty(1) } != 0 { return None; }
+        if sys::isatty(1) != 0 { return None; }
         None
     } else {
         let dir = open(CWD, path::dir(f.archive), PATH | DIRECTORY, 0).ok()?;
@@ -26,7 +26,7 @@ pub fn run(f: &mut Flags) -> Option<i32> {
         Some(Target { id: id(&dir.stat().ok()?), dir, leaf })
     };
     if !f.numeric && !ids::local(false) { return None; }
-    let mut tree = Tree { target, uid: unsafe { sys::geteuid() }, ..Tree::default() };
+    let mut tree = Tree { target, uid: sys::geteuid(), ..Tree::default() };
     tree.roots.push(Fd(CWD));
     for p in &f.dirs {
         tree.roots.push(open(tree.roots.last()?.0, p, PATH | DIRECTORY, 0).ok()?);

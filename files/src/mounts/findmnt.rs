@@ -111,7 +111,7 @@ pub(super) fn run(args: Args) -> i32 {
             VFS_ALL => f.vfs_all = true,
             SHADOWED => f.shadowed = true,
             HYPERLINK => f.out.link |= match arg {
-                None | Some(b"auto") => unsafe { sys::isatty(1) != 0 },
+                None | Some(b"auto") => sys::isatty(1) != 0,
                 Some(b"always") => true, Some(b"never") => false,
                 _ => die(1, &[b"invalid argument of --hyperlink: ", a]),
             },

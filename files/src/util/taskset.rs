@@ -93,7 +93,7 @@ fn restricted(pid: i32) -> Option<bool> {
     let (_, fd) = proc_file(pid, c"stat");
     if fd < 0 { return None; }
     let mut buf = [0; 1024];
-    let n = unsafe { sys::read(fd, buf.as_mut_ptr(), buf.len()) };
+    let n = sys::read(fd, &mut buf);
     unsafe { sys::close(fd); }
     let buf = &buf[..n.max(0) as usize];
     let status = buf.get(rt::memrchr(buf, b')')? + 2..)?;
@@ -103,7 +103,7 @@ fn restricted(pid: i32) -> Option<bool> {
 
 fn apply(pid: i32, old: &mut Vec<u64>, new: &[u64], as_list: bool, out: &mut Lines) -> bool {
     let error = |op: &str, e| {
-        let id = if pid == 0 { unsafe { sys::getpid() } } else { pid };
+        let id = if pid == 0 { sys::getpid() } else { pid };
         say(&[format!("failed to {op} pid {id}'s affinity: ").as_bytes(), &sys::strerr(e)]);
         false
     };
@@ -145,7 +145,7 @@ pub(super) fn run(args: Args) -> i32 {
             b'c' => as_list = true,
             b'p' => {
                 pid = number(args.last().unwrap(), b"invalid PID argument");
-                if pid == 0 { pid = unsafe { sys::getpid() }; }
+                if pid == 0 { pid = sys::getpid(); }
             }
             b'h' | b'V' => return info(c as u8, USAGE),
             _ => o.invalid(c),

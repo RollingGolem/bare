@@ -230,12 +230,12 @@ impl Dump {
             if skip > 0 {
                 if let Some(st) = sys::do_fstat(fd) {
                     if st.mode & sys::S_IFMT == sys::S_IFREG && st.size > 0 {
-                        let pos = unsafe { sys::lseek(fd, 0, 1) };
+                        let pos = sys::lseek(fd, 0, 1);
                         if pos >= 0 {
                             let n = skip.min((st.size - pos).max(0) as usize);
-                            if unsafe { sys::lseek(fd, n as i64, 1) } >= 0 { skip -= n; }
+                            if sys::lseek(fd, n as i64, 1) >= 0 { skip -= n; }
                         }
-                    } else if st.mode & sys::S_IFMT == sys::S_IFDIR && unsafe { sys::lseek(fd, skip as i64, 1) } >= 0 { skip = 0; }
+                    } else if st.mode & sys::S_IFMT == sys::S_IFDIR && sys::lseek(fd, skip as i64, 1) >= 0 { skip = 0; }
                 }
             }
             loop {

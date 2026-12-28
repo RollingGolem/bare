@@ -80,12 +80,8 @@ impl Input {
     fn read(&self, v: &mut Bytes, n: usize) -> Result<(), i32> {
         if self.0 < 0 { return Ok(()); }
         let end = v.len() + n;
-        v.reserve(n);
         while v.len() < end {
-            let k = unsafe { sys::read(self.0, v.as_mut_ptr().add(v.len()), end - v.len()) };
-            if k == 0 { break; }
-            if k < 0 { if sys::errno() == sys::EINTR { continue; } return Err(sys::errno()); }
-            unsafe { v.set_len(v.len() + k as usize) };
+            if sys::read_more(self.0, v, end - v.len())? == 0 { break; }
         }
         Ok(())
     }

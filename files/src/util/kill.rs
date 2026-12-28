@@ -45,7 +45,7 @@ fn mask(out: &mut String, mut bits: u64, sep: char) {
     }
 }
 fn signals(table: bool) -> String {
-    let tty = unsafe { sys::isatty(1) != 0 };
+    let tty = sys::isatty(1) != 0;
     let mut out = String::new();
     let width = if table && tty {
         let mut win = [0u16; 4];
@@ -151,8 +151,7 @@ fn target(s: &[u8]) -> Option<(i32, u64)> {
 }
 fn pinned(pid: i32, ino: u64) -> Io<Fd> {
     let fd = proc::pidfd(pid)?;
-    let mut info = sys::Fs::default();
-    fs::check(unsafe { rt::call(138, fd.0 as usize, &mut info as *mut _ as usize, 0, 0, 0, 0) })?;
+    let info = sys::fstatfs(fd.0)?;
     if info.kind != 0x50494446 { return Err(95); } // PID_FS_MAGIC
     if ino != 0 && !sys::do_fstat(fd.0).is_some_and(|s| s.ino == ino) { return Err(3); }
     Ok(fd)
@@ -179,7 +178,7 @@ impl Control {
         let mut p = sys::Pollfd { fd: fd.0, events: 1, revents: 0 };
         for i in 0..self.delays.len() {
             let (ms, sig) = self.delays[i];
-            let rc = unsafe { sys::poll(&mut p, 1, ms) };
+            let rc = p.poll(ms);
             if rc > 0 { break; }
             if rc < 0 { self.fatal(&[b"poll() failed: ", &sys::strerr(sys::errno())]); }
             if self.verbose { self.line(format_args!("timeout, sending signal {sig} to pid {pid}")); }
@@ -196,10 +195,10 @@ impl Control {
         let sig = self.sig;
         if named || self.require {
             let dir = format!("/proc/{pid}");
-            if named && !self.all && !sys::do_stat(dir.as_bytes(), true).is_some_and(|s| s.uid == unsafe { sys::getuid() }) { return false; }
+            if named && !self.all && !sys::do_stat(dir.as_bytes(), true).is_some_and(|s| s.uid == sys::getuid()) { return false; }
             let Ok(fd) = fs::open(fs::CWD, format!("{dir}/stat").as_bytes(), 0, 0) else { return false };
             let mut buf = [0; 1024];
-            let len = unsafe { sys::read(fd.0, buf.as_mut_ptr(), buf.len()) };
+            let len = sys::read(fd.0, &mut buf);
             if len <= 0 { return false; }
             let stat = &buf[..len as usize];
             if named {
@@ -229,7 +228,7 @@ impl Control {
             if !self.delays.is_empty() { self.timed(fd, pid); return true; }
             proc::send_pidfd(fd, sig, self.queue)
         } else if let Some(value) = self.queue { proc::sigqueue(pid, sig, value) }
-        else if unsafe { sys::kill(pid, sig) } < 0 { Err(sys::errno()) } else { Ok(()) };
+        else if sys::kill(pid, sig) < 0 { Err(sys::errno()) } else { Ok(()) };
         if let Err(e) = result {
             if ino != 0 { self.fatal(&[b"pidfd_send_signal() failed: ", &sys::strerr(e)]); }
             say(&[b"sending signal to ", arg, b" failed: ", &sys::strerr(e)]);

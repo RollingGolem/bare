@@ -88,7 +88,7 @@ fn rev(args: &[&'static [u8]]) -> i32 {
         }
     }
     let mut out = vec![];
-    let tty = unsafe { sys::isatty(1) != 0 };
+    let tty = sys::isatty(1) != 0;
     let flush_at = if tty { 0 } else if sys::errno() == 9 { 8192 } else { 4096 };
     let mut buffered = 0;
     let mut capacity = 8192;

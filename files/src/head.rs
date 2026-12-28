@@ -67,7 +67,7 @@ fn first_lines(fd: i32, mut n: u64, eol: u8, b: &mut Buf) -> Result<(), i32> {
         let mut i = 0;
         while n > 0 { i += sys::find_byte(&t[i..], eol).unwrap() + 1; n -= 1; }
         // The rest is for whoever reads on from here.
-        if i < t.len() { unsafe { sys::lseek(fd, i as i64 - t.len() as i64, 1) }; }
+        if i < t.len() { sys::lseek(fd, i as i64 - t.len() as i64, 1); }
         cli::write(&t[..i]);
     }
     Ok(())
@@ -75,11 +75,11 @@ fn first_lines(fd: i32, mut n: u64, eol: u8, b: &mut Buf) -> Result<(), i32> {
 /// Everything but the last n: holds back only that much.
 fn all_but(fd: i32, n: u64, bytes: bool, eol: u8) -> Result<(), i32> {
     if n == 0 { let mut b = Buf::new(SIZE); return copy(fd, &mut b, u64::MAX); }
-    let start = unsafe { sys::lseek(fd, 0, 1) };
+    let start = sys::lseek(fd, 0, 1);
     // Of a file, the end is found first.
     if let Some(s) = sys::do_fstat(fd) { if start >= 0 && s.mode & sys::S_IFMT == sys::S_IFREG && s.size > start {
         let end = if bytes { (s.size as u64).saturating_sub(n).max(start as u64) } else { crate::tail::lines_from_end(fd, start as u64, s.size as u64, n, eol)?.unwrap_or(start as u64) };
-        unsafe { sys::lseek(fd, start, 0) };
+        sys::lseek(fd, start, 0);
         let mut b = Buf::new(SIZE);
         return copy(fd, &mut b, end - start as u64);
     } }

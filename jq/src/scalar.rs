@@ -97,13 +97,8 @@ impl V {
 
 fn env() -> V {
     let mut obj = value::Object::new();
-    unsafe {
-        let mut env = rt::ENVP;
-        while !(*env).is_null() {
-            let entry = sys::from_c(*env);
-            if let Some(i) = rt::memchr(&entry,b'=') { obj.put(text(&entry[..i]),V::Str(text(&entry[i+1..]))); }
-            env = env.add(1);
-        }
+    for entry in rt::env() {
+        if let Some(i) = rt::memchr(entry,b'=') { obj.put(text(&entry[..i]),V::Str(text(&entry[i+1..]))); }
     }
     V::Obj(Rc::new(obj))
 }

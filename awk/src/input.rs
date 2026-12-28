@@ -158,16 +158,8 @@ impl Reader {
             self.pos = 0;
         }
         let b = Rc::get_mut(&mut self.data).unwrap();
-        b.reserve(BLOCK);
-        loop {
-            let n = unsafe { sys::read(self.fd, b.as_mut_ptr().add(b.len()), BLOCK) };
-            if n >= 0 {
-                unsafe { b.set_len(b.len() + n as usize); }
-                self.eof = n == 0;
-                return Ok(());
-            }
-            if sys::errno() != sys::EINTR { return Err(sys::errno()); }
-        }
+        self.eof = sys::read_more(self.fd, b, BLOCK)? == 0;
+        Ok(())
     }
     fn take(&mut self, end: usize, next: usize) -> (Text, Text) {
         let t = Text { buf: self.data.clone(), start: self.pos, end };

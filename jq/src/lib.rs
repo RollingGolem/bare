@@ -92,7 +92,7 @@ impl Options {
         let mut out = Output::default();
         out.print.indent = Some(2);
         out.print.stdout = true;
-        let tty = unsafe { sys::isatty(1) != 0 };
+        let tty = sys::isatty(1) != 0;
         out.flush = tty;
         out.print.color = tty && rt::getenv(b"NO_COLOR").is_none_or(|s| s.is_empty());
         let (mut mono,mut null,mut status,mut from_file) = (false,false,false,false);
@@ -158,7 +158,7 @@ impl Options {
             }
         }
         out.print.color &= !mono;
-        if rt::getenv(b"JQ_COLORS").is_some() || filter.is_none() && (from_file || unsafe { sys::isatty(0) != 0 }) { return None; }
+        if rt::getenv(b"JQ_COLORS").is_some() || filter.is_none() && (from_file || sys::isatty(0) != 0) { return None; }
         Some(Self { input, output:out, null, status, from_file, filter:filter.unwrap_or(b"."), named, positional, loads })
     }
     fn compile(&self) -> Option<(Expr,usize)> {

@@ -27,7 +27,7 @@ For more details see vmstat(8).
 ";
 fn usage() -> ! { let _ = sys::write_all(2, HELP); cli::exit(1) }
 
-pub(super) fn closed() -> bool { unsafe { sys::fcntl(1, sys::F_GETFD, 0) < 0 } }
+pub(super) fn closed() -> bool { sys::fcntl(1, sys::F_GETFD, 0) < 0 }
 pub(super) fn write(out: &[u8]) {
     if let Err(e) = sys::write_all(1, out) {
         if closed() { cli::write_error(e); }

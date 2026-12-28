@@ -169,7 +169,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             columns.push((files.len(), sep));
             files.push(Input::new(fd, size));
         }
-        if stdin.is_some() && files.len() > 1 && unsafe { sys::fcntl(0, sys::F_GETFD, 0) } < 0 {
+        if stdin.is_some() && files.len() > 1 && sys::fcntl(0, sys::F_GETFD, 0) < 0 {
             die(1, &[b"standard input is closed"]);
         }
         loop {

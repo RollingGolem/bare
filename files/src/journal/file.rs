@@ -22,7 +22,7 @@ fn uuid(s: &[u8], i: usize) -> u128 { u128::from_be_bytes(s[i..i+16].try_into().
 fn read_id(root: &Fd, path: &[u8], boot: bool) -> Option<u128> {
     let f = fs::regular(root.0, path, true).ok()?;
     let mut buf = [0; 40];
-    let n = usize::try_from(unsafe { sys::read(f.0, buf.as_mut_ptr(), buf.len()) }).ok()?;
+    let n = usize::try_from(sys::read(f.0, &mut buf)).ok()?;
     let s = buf[..n].strip_suffix(b"\n")?;
     let value = if boot {
         if s.len() != 36 { return None; }

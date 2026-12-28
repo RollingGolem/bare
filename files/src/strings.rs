@@ -96,7 +96,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if let Some(d) = old { fmt.min = minimum(&d); }
     if fmt.unicode == b'i' && fmt.radix == 0 { fmt.unicode = b'd'; fmt.encoding = b's'; }
     // Leave section selection to BFD. A lone "-" cancels -d for subsequent files.
-    if data && o.free.first().is_some_and(|&f| f != b"-") || fmt.unicode == b'h' && unsafe { sys::isatty(1) } != 0 { cli::original(args); }
+    if data && o.free.first().is_some_and(|&f| f != b"-") || fmt.unicode == b'h' && sys::isatty(1) != 0 { cli::original(args); }
     let mut files = vec![];
     for &f in &o.free {
         if f == b"-" { continue; }

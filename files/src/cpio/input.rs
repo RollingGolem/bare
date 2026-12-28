@@ -12,7 +12,7 @@ impl Input {
         let mut s = Self { file, stat, stdin, eof: true, start: 0, len: 0, base: 0, buf: Vec::new() };
         match fs::kind(&stat) {
             REG => {
-                if stdin { s.start = unsafe { sys::lseek(0, 0, 1) }.try_into().ok()?; }
+                if stdin { s.start = sys::lseek(0, 0, 1).try_into().ok()?; }
                 s.len = usize::try_from(stat.size).ok()?.checked_sub(s.start)?;
                 if s.len == 0 && unsafe { rt::call(17, s.file.0 as usize, &mut 0u8 as *mut _ as usize, 1, s.start, 0, 0) } != 0 { return None; }
             }
@@ -55,7 +55,7 @@ impl Input {
     pub fn consume(&self, size: usize) -> Io<()> {
         if !self.stdin || size == 0 { return Ok(()); }
         if fs::kind(&self.stat) == REG {
-            if unsafe { sys::lseek(0, (self.start + size) as i64, 0) } < 0 { return Err(sys::errno()); }
+            if sys::lseek(0, (self.start + size) as i64, 0) < 0 { return Err(sys::errno()); }
         } else {
             fs::consume_stdin(&self.buf[..size])?;
         }
@@ -92,7 +92,7 @@ pub(super) fn write_data(fd: i32, mut data: &[u8], sparse: bool, last: bool) -> 
         while n + 512 <= data.len() && (data[n..n + 512] == [0; 512]) == hole { n += 512; }
         if hole {
             n -= usize::from(last && n == data.len());
-            if unsafe { sys::lseek(fd, n as i64, 1) } < 0 { return Err(sys::errno()); }
+            if sys::lseek(fd, n as i64, 1) < 0 { return Err(sys::errno()); }
         } else { sys::write_all(fd, &data[..n])?; }
         data = &data[n..];
     }

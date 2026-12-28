@@ -166,7 +166,7 @@ fn copy_bytes(fd: i32, b: &mut Buf, mut n: u64, check_writes: bool) -> Result<()
     if n > SMALL && (file || check_writes && to == sys::S_IFIFO && (from == sys::S_IFIFO || from == sys::S_IFREG && size > SMALL as i64)) {
         // A file's pages are gathered in a pipe of our own, because the reader has to wait while they go straight into its.
         let mut own = [-1i32; 2];
-        if !file { unsafe { sys::fcntl(1, 1031, ROOM as i32); if from == sys::S_IFREG && sys::pipe2(own.as_mut_ptr(), sys::O_CLOEXEC) == 0 { sys::fcntl(own[1], 1031, ROOM as i32); } } } // F_SETPIPE_SZ
+        if !file { sys::fcntl(1, 1031, ROOM as i32); if from == sys::S_IFREG && sys::pipe2(&mut own, sys::O_CLOEXEC) == 0 { sys::fcntl(own[1], 1031, ROOM as i32); } } // F_SETPIPE_SZ
         let splice = |a: i32, b: i32, n: usize| unsafe { rt::call(275, a as usize, 0, b as usize, 0, n, 0) };
         let mut any = false;
         let mut end = false;

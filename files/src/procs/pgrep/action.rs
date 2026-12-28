@@ -17,7 +17,7 @@ impl Target {
     fn wait(&self) -> bool {
         let mut p = sys::Pollfd { fd: self.fd.0, events: 1, revents: 0 };
         loop {
-            if unsafe { sys::poll(&mut p, 1, -1) } > 0 { return p.revents & (1 | 16) != 0; }
+            if p.poll(-1) > 0 { return p.revents & (1 | 16) != 0; }
             if sys::errno() != 4 { say(&[b"poll failed: ", &sys::strerr(sys::errno())]); return false; }
         }
     }

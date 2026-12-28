@@ -98,8 +98,8 @@ impl Options {
             || out.url.iter().any(|&b| !(33..=126).contains(&b))
             || !out.globoff && out.url.iter().any(|c| b"{}\\".contains(c))
             || !args.get(1).is_some_and(|a| a.starts_with(b"-q") || *a == b"--disable") && configured()
-            || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 })
-            || matches!(out.output, None | Some(b"-")) && !out.head && unsafe { sys::isatty(1) != 0 } { return None; }
+            || !sys::stdio_open()
+            || matches!(out.output, None | Some(b"-")) && !out.head && sys::isatty(1) != 0 { return None; }
         Some(out)
     }
     pub fn command(&self) -> Arg {

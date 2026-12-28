@@ -30,7 +30,7 @@ fn usage_error(m: &[&[u8]]) -> ! { say(m); usage1() }
 fn operands(a: &[&[u8]]) { if a.is_empty() { usage_error(&[b"missing operand"]); } }
 struct Verbose { out: cli::Out, terminal: bool }
 impl Verbose {
-    fn new() -> Self { Self { out: cli::Out::new(), terminal: unsafe { sys::isatty(1) } != 0 } }
+    fn new() -> Self { Self { out: cli::Out::new(), terminal: sys::isatty(1) != 0 } }
     fn name(&mut self, path: &[u8]) { quote(path, Style::ShellEscapeAlways, &mut self.out.buf); }
     fn newline(&mut self) {
         self.out.put(b"\n");

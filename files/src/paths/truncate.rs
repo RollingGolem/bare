@@ -35,7 +35,7 @@ fn size(s: &[u8], op: &mut u8) -> i64 {
 }
 
 fn end(fd: i32) -> Result<i64, i32> {
-    let n = unsafe { sys::lseek(fd, 0, 2) };
+    let n = sys::lseek(fd, 0, 2);
     if n < 0 { Err(sys::errno()) } else { Ok(n) }
 }
 fn reference(f: &[u8]) -> i64 {

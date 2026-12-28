@@ -19,12 +19,12 @@ pub(super) fn run(f: &Flags, path: &[u8], initial: Vec<Mount>, cols: Vec<Col>, a
     let mut p = sys::Pollfd { fd, events: 2, revents: 0 };
     let mut read = || {
         if p.revents & 16 != 0 { return None; }
-        match unsafe { sys::poll(&mut p, 1, timeout) } {
+        match p.poll(timeout) {
             0 => return None,
             n if n < 0 => die(1, &[b"poll() failed: ", &sys::strerr(sys::errno())]),
             _ => (),
         }
-        unsafe { sys::lseek(fd, 0, 0); }
+        sys::lseek(fd, 0, 0);
         let mut text = vec![];
         sys::read_all(fd, &mut text).ok()?;
         Some([File { path: path.to_vec(), text }])

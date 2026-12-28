@@ -83,7 +83,7 @@ pub(crate) fn exec(cmd: Args, argv0: Option<Arg>, vars: Option<&[&[u8]]>) -> i32
         envp.extend(v.iter().map(|a| a.as_ptr()));
         envp.push(core::ptr::null());
         envp.as_ptr()
-    } else { unsafe { rt::ENVP } };
+    } else { rt::envp() };
     let mut run = |p: *const u8| unsafe {
         sys::execve(p, argv[1..].as_ptr(), ep);
         if sys::errno() == sys::ENOEXEC {
@@ -197,7 +197,7 @@ fn tty(args: Args) -> i32 {
         }
     }
     if let Some(a) = extra { mistake(&[b"extra operand ", &quoted(a)]); }
-    let terminal = unsafe { sys::isatty(0) != 0 };
+    let terminal = sys::isatty(0) != 0;
     if silent { return (!terminal) as i32; }
     if !terminal { write(b"not a tty\n"); return 1; }
     let mut buf = [0u8; 4096];

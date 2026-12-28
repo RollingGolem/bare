@@ -110,7 +110,7 @@ pub(super) fn rm(args: Args) -> i32 {
         }
     }
     if !rm.force { operands(&o.free); }
-    if rm.prompt == Prompt::Protected && !tty && unsafe { sys::isatty(0) } == 0 { rm.prompt = Prompt::Never; }
+    if rm.prompt == Prompt::Protected && !tty && sys::isatty(0) == 0 { rm.prompt = Prompt::Never; }
     let confirm = once && (rm.recursive || o.free.len() > 3);
     if rm.prompt != Prompt::Never && !access_supported() { cli::original(args); }
     // GNU descends a command-line symlink spelled with a trailing slash.

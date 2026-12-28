@@ -38,10 +38,7 @@ impl Path {
     }
     pub fn name(&self) -> &[u8] { &self.full[..self.full.len() - 1] }
     pub fn resolved(&self) -> Option<Self> {
-        let mut buf = [0; 4097];
-        let p = unsafe { sys::realpath(self.full.as_ptr(), buf.as_mut_ptr()) };
-        if p.is_null() { return None; }
-        Some(Self::new(&buf[..sys::find_byte(&buf[..4096], 0)?]))
+        Some(Self::new(&sys::realpath(&self.full).ok()?))
     }
     pub fn q(&self) -> Vec<u8> { named(self.name()) }
     pub fn err(&self, what: &[u8], e: i32) { say(&[what, b" ", &self.q(), b": ", &sys::strerr(e)]) }

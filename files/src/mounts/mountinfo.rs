@@ -104,7 +104,7 @@ pub(super) fn parse(input: Input, data: &mut [File]) -> Vec<Mount<'_>> {
             let result = match fmt {
                 Layout::Mountinfo => {
                     let id = *tid.get_or_insert_with(|| match file.path.as_slice() {
-                        MOUNTINFO => unsafe { sys::getpid() },
+                        MOUNTINFO => sys::getpid(),
                         p => canonical(p).and_then(|s| ascii(path::base(path::dir(&s)))).unwrap_or(0),
                     });
                     Mount::kernel(line, id)
@@ -444,9 +444,7 @@ fn all_flags(opts: &[u8], out: &mut Vec<u8>) {
 }
 
 pub(super) fn canonical(s: &[u8]) -> Option<Vec<u8>> {
-    let mut buf = [0; 4097];
-    if unsafe { sys::realpath(sys::cstr(s).as_ptr(), buf.as_mut_ptr()) }.is_null() { return None; }
-    Some(buf[..rt::memchr(&buf, 0)?].to_vec())
+    sys::realpath(s).ok()
 }
 
 pub(super) fn same_path(a: &[u8], b: &[u8]) -> bool {

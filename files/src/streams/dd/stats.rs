@@ -35,7 +35,7 @@ impl Stats {
         self.report();
         if pending & 2 != 0 {
             sys::set_signal(sys::SIGINT, 0);
-            unsafe { sys::kill(sys::getpid(), sys::SIGINT); }
+            sys::kill(sys::getpid(), sys::SIGINT);
             cli::exit(130);
         }
     }

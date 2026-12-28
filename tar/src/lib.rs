@@ -24,7 +24,7 @@ const DEFAULTS: &[u8] = b"--format=gnu -f- -b20 --quoting-style=escape --rmt-com
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     if rt::getenv(b"TAR_OPTIONS").is_some() || rt::getenv(b"POSIXLY_CORRECT").is_some()
-        || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 }) { cli::original(args); }
+        || !sys::stdio_open() { cli::original(args); }
     if matches!(args, [_, b"--show-defaults"]) {
         if let Err(e) = sys::write_all(1, DEFAULTS) {
             cli::say(&[b"stdout: write error: ", &sys::strerr(e)]);

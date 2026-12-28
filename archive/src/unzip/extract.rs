@@ -83,8 +83,7 @@ impl<'a> Plan<'a> {
             }
             targets.push(Some(Target { parent, name }));
         }
-        let mut lim = [0; 2];
-        if unsafe { sys::getrlimit(7, &mut lim) } < 0 || dirs.len() + 16 > lim[0] as usize { return None; }
+        if dirs.len() + 16 > sys::limit(7)? as usize { return None; }
         let mut cache = Vec::new();
         for (e, t) in files.iter_mut().zip(&targets) {
             if t.is_none() { continue; }

@@ -146,7 +146,7 @@ fn pidfile(file: Arg) -> u32 {
 fn ancestors(buf: &mut Buf) -> Vec<u32> {
     let mut out = Vec::new();
     let mut p = Proc::new();
-    let mut pid = unsafe { sys::getppid() as u32 };
+    let mut pid = sys::getppid() as u32;
     while pid != 0 && !out.contains(&pid) {
         out.push(pid);
         p.at(pid, 0);
@@ -307,8 +307,8 @@ pub(super) fn run(args: Args) -> i32 {
     if pattern.is_some_and(|s| s.windows(2).any(|w| w[0] == b'\\' && matches!(w[1], b'1'..=b'9'))) { cli::original(args); }
     if acting {
         // Never restart after reading a pidfile or sending a signal.
-        if file.is_some() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 })
-            || unsafe { sys::geteuid() == 0 || sys::geteuid() != sys::getuid() }
+        if file.is_some() || !sys::stdio_open()
+            || sys::geteuid() == 0 || sys::geteuid() != sys::getuid()
             || !bare::proc::local_pids()
         { cli::original(args); }
     }
@@ -338,7 +338,7 @@ pub(super) fn run(args: Args) -> i32 {
             if ns_mask & (1 << i) != 0 { f.namespaces.push((name, p.inode(name))); }
         }
     }
-    let myself = unsafe { sys::getpid() as u32 };
+    let myself = sys::getpid() as u32;
     let mut buf = Buf::new(ARG_MAX);
     let skip = if ignore_ancestors { ancestors(&mut buf) } else { vec![] };
     let hide = rt::getenv(b"LIBPROC_HIDE_KERNEL").is_some();

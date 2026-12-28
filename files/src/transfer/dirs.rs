@@ -60,7 +60,7 @@ impl Run {
         let flags = DIRECTORY | NOFOLLOW;
         let mut out = dst.open(PATH | flags, 0).map_err(create)?;
         let d = out.stat().map_err(create)?;
-        if old.is_some_and(|v| id(v) != id(&d)) || old.is_none() && d.uid != unsafe { sys::geteuid() } { return Err(create(116)); }
+        if old.is_some_and(|v| id(v) != id(&d)) || old.is_none() && d.uid != sys::geteuid() { return Err(create(116)); }
         let mut restore = None;
         if old.is_none() {
             if d.mode & 0o700 != 0o700 { out.chmod(d.mode | 0o700).map_err(create)?; }

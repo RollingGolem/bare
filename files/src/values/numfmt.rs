@@ -223,7 +223,7 @@ impl Config {
         let mut input = Buf::new(128 << 10);
         let mut partial = vec![];
         let mut ok = true;
-        let tty = unsafe { sys::isatty(1) == 1 };
+        let tty = sys::isatty(1) == 1;
         loop {
             let mut data = input.fill(0, 128 << 10).unwrap_or_else(|e| {
                 out.fail(&[b"error reading input: ", &sys::strerr(e)])

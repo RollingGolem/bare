@@ -38,7 +38,7 @@ fn script(file: B, left: usize) -> R<B> {
             check(fd >= 0)?;
             let size = st.ok_or(())?.size as usize;
             let mut data = vec![0; size + 1];
-            let n = unsafe { sys::read(fd, data.as_mut_ptr(), data.len()) };
+            let n = sys::read(fd, &mut data);
             unsafe { sys::close(fd); }
             check(n == size as isize && !data[..size].contains(&0))?;
             data.pop();

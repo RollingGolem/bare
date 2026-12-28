@@ -120,7 +120,7 @@ pub(crate) fn lines_from_end(fd: i32, start: u64, end: u64, mut n: u64, eol: u8)
 }
 /// Prints the end and returns the place reached.
 fn last(fd: i32, n: u64, bytes: bool, on: bool, eol: u8, regular: bool) -> Result<u64, i32> {
-    let here = unsafe { sys::lseek(fd, 0, 1) };
+    let here = sys::lseek(fd, 0, 1);
     let mut b = Buf::new(SIZE);
     if regular && here >= 0 {
         let size = sys::do_fstat(fd).map_or(0, |s| s.size as u64);
@@ -129,10 +129,10 @@ fn last(fd: i32, n: u64, bytes: bool, on: bool, eol: u8, regular: bool) -> Resul
         if size > 0 {
             if on && !bytes { skip(fd, n, eol, &mut b)?; } else {
                 let to = if on { start.saturating_add(n) } else if bytes { size.saturating_sub(n).max(start) } else if n == 0 { size } else { lines_from_end(fd, start, size, n, eol)?.unwrap_or(start) };
-                unsafe { sys::lseek(fd, to.min(i64::MAX as u64) as i64, 0) };
+                sys::lseek(fd, to.min(i64::MAX as u64) as i64, 0);
             }
             copy(fd, &mut b, u64::MAX)?;
-            return Ok(unsafe { sys::lseek(fd, 0, 1) } as u64);
+            return Ok(sys::lseek(fd, 0, 1) as u64);
         }
     }
     if on {
@@ -189,7 +189,7 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
     let mut b = Buf::new(SIZE);
     let mut shown = files.len() - 1;
     loop {
-        let alive = pids.iter().any(|p| unsafe { sys::kill(*p, 0) } == 0 || sys::errno() == 1);
+        let alive = pids.iter().any(|p| sys::kill(*p, 0) == 0 || sys::errno() == 1);
         for i in 0..files.len() {
             let f = &mut files[i];
             if by_name || f.fd < 0 && retry {
@@ -207,7 +207,7 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
             if f.fd < 0 { continue; }
             if f.regular {
                 let size = sys::do_fstat(f.fd).map_or(0, |s| s.size as u64);
-                if size < f.at { say(&[&prefix(f.name), b": file truncated"]); f.at = 0; unsafe { sys::lseek(f.fd, 0, 0) }; }
+                if size < f.at { say(&[&prefix(f.name), b": file truncated"]); f.at = 0; sys::lseek(f.fd, 0, 0); }
                 if size == f.at { continue; }
             } else if !ready(f.fd, 0) { continue; }
             while let Ok(t) = b.fill(f.fd, SIZE) {
@@ -222,9 +222,9 @@ fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i
         if !pids.is_empty() && !alive { return; }
         // Nobody may be reading any more.
         let mut p = [sys::Pollfd { fd: 1, events: 0, revents: 0 }, sys::Pollfd { fd: note, events: 1, revents: 0 }];
-        unsafe { sys::poll(p.as_mut_ptr(), 1 + all as u64, if all && pids.is_empty() { -1 } else { wait }) };
-        if p[0].revents & 0x18 != 0 { sys::set_signal(sys::SIGPIPE, 0); unsafe { sys::kill(sys::getpid(), sys::SIGPIPE) }; return; }
+        sys::poll(&mut p[..1 + all as usize], if all && pids.is_empty() { -1 } else { wait });
+        if p[0].revents & 0x18 != 0 { sys::set_signal(sys::SIGPIPE, 0); sys::kill(sys::getpid(), sys::SIGPIPE); return; }
         if p[1].revents != 0 { let _ = b.fill(note, SIZE); }
     }
 }
-fn ready(fd: i32, t: i32) -> bool { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; unsafe { sys::poll(&mut p, 1, t) > 0 } }
+fn ready(fd: i32, t: i32) -> bool { let mut p = sys::Pollfd { fd, events: 1, revents: 0 }; p.poll(t) > 0 }

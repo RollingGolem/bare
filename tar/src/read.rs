@@ -148,11 +148,11 @@ pub fn run(f: &mut Flags) -> Option<i32> {
     let mut pipe = None;
     let (fd, base) = if stdin {
         match kind(&sys::do_fstat(0)?) {
-            REG => (Fd(sys::dup_high(0)), usize::try_from(unsafe { sys::lseek(0, 0, 1) }).ok()?),
+            REG => (Fd(sys::dup_high(0)), usize::try_from(sys::lseek(0, 0, 1)).ok()?),
             sys::S_IFIFO => {
                 // Give all three archive readers the same positioned view without draining stdin.
                 let bytes = peek_closed_stdin()?;
-                let fd = Fd(unsafe { sys::memfd_create(c"tar".as_ptr().cast(), 9) }); // CLOEXEC | NOEXEC_SEAL
+                let fd = Fd(sys::memfd_create(c"tar", 9)); // CLOEXEC | NOEXEC_SEAL
                 if fd.0 < 3 { return None; }
                 sys::write_all(fd.0, &bytes).ok()?;
                 pipe = Some(bytes);
@@ -193,7 +193,7 @@ pub fn run(f: &mut Flags) -> Option<i32> {
         let stop = base + if f.zstd || f.gzip { len } else { len.min(scan.pos.next_multiple_of(f.record)) };
         if let Some(bytes) = pipe {
             if let Err(e) = consume_stdin(&bytes[..stop]) { return Some(fatal(f, b"Cannot read", e)); }
-        } else if unsafe { sys::lseek(0, stop as i64, 0) } < 0 { return None; }
+        } else if sys::lseek(0, stop as i64, 0) < 0 { return None; }
     }
     let ok = plan.run(f, &root, &mut a);
     Some(if !ok && f.op == b't' { 2 } else if f.missing() || !ok { failure() } else { 0 })

@@ -105,8 +105,7 @@ pub(super) fn run(args: Args) -> i32 {
     let from = from.unwrap_or_default();
     if filter || block > 1 << 22 || width > 1 << 16 || from.iter().any(u8::is_ascii_alphabetic) { cli::original(args); }
     if mode == b'r' && which == 0 {
-        let mut lim = [0; 2];
-        if amount > 4096 || unsafe { sys::getrlimit(7, &mut lim) } != 0 || lim[0] < (amount + 8) as u64 { cli::original(args); }
+        if amount > 4096 || sys::limit(7).unwrap_or(0) < (amount + 8) as u64 { cli::original(args); }
     }
     let base = alphabet.len();
     let start = from.iter().fold(0usize, |n, c| n.saturating_mul(base).saturating_add((c-b'0') as usize));
@@ -294,7 +293,7 @@ impl Reader {
 
 fn partition(fd: i32, input: &[u8], files: &mut Names, n: usize, which: usize, sep: Option<u8>, elide: bool) -> Result<(), i32> {
     let mut buf = Buf::new(files.block);
-    let base = unsafe { sys::lseek(fd, 0, 1) };
+    let base = sys::lseek(fd, 0, 1);
     let regular = sys::do_fstat(fd).filter(|s| base >= 0 && s.mode & sys::S_IFMT == sys::S_IFREG && s.size > base)
         .map(|s| (s.size-base) as usize);
     let (src, size) = match spool(fd, &mut buf.0, files.block, regular) {
@@ -307,7 +306,7 @@ fn partition(fd: i32, input: &[u8], files: &mut Names, n: usize, which: usize, s
     let pos = start.saturating_sub(sep.is_some() as usize);
     let at = if src < 0 || pos < buf.0.len() { pos } else {
         let origin = if src == fd { base } else { 0 };
-        if unsafe { sys::lseek(src, origin + pos as i64, 0) } < 0 { return Err(sys::errno()); }
+        if sys::lseek(src, origin + pos as i64, 0) < 0 { return Err(sys::errno()); }
         buf.0.clear();
         0
     };

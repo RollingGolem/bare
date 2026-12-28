@@ -117,7 +117,7 @@ fn append(s: &[u8], args: &mut &[&[u8]], out: &mut Vec<u8>) -> Option<()> {
         expand(s, params, out)?;
     } else { out.extend(s); }
     if out[start..].windows(2).any(|w| w == b"$<") {
-        if (0..3).any(|fd| unsafe { sys::isatty(fd) != 0 }) { return None; }
+        if (0..3).any(|fd| sys::isatty(fd) != 0) { return None; }
         let mut i = start;
         let mut j = i;
         while i < out.len() {

@@ -53,17 +53,16 @@ impl Input {
             self.buf.truncate(len);
             self.pos = 0; self.end = 0;
             if self.buf.capacity() == 0 { self.buf.reserve(32768); }
-            let n = unsafe { sys::read(self.fd,self.buf.as_mut_ptr().add(len),self.buf.capacity()-len) };
-            if n < 0 {
-                let e = sys::errno();
-                if e == sys::EINTR { continue; }
+            let space = self.buf.capacity() - len;
+            let n = sys::read_more(self.fd, &mut self.buf, space).unwrap_or_else(|e| {
                 message(&[b"error: ",&sys::strerr(e)]); self.failed = true;
-            }
-            if n <= 0 {
+                0
+            });
+            if n == 0 {
                 if self.fd != 0 { unsafe { sys::close(self.fd); } }
                 self.fd = -1;
                 if len > 0 { self.end = len; return true; }
-            } else { unsafe { self.buf.set_len(len+n as usize); } }
+            }
         }
     }
     fn read_raw(&mut self) -> Option<V> {

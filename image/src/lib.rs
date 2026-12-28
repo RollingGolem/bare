@@ -26,8 +26,7 @@ fn filename(path: &[u8]) -> bool {
 }
 
 fn limits(resource: i32, min: u64) -> bool {
-    let mut lim = [0; 2];
-    unsafe { sys::getrlimit(resource, &mut lim) == 0 && lim[0] >= min }
+    sys::limit(resource).is_some_and(|n| n >= min)
 }
 
 fn open_policy(mut s: &[u8]) -> Option<()> {
@@ -45,15 +44,8 @@ fn open_policy(mut s: &[u8]) -> Option<()> {
 // Only the stock open policy, before even looking at image files.
 fn stock(crc: crc::Mode) -> Option<()> {
     if fs::privileged() || !limits(3, 1 << 20) || !limits(7, 32) || !limits(9, 512 << 20) || !limits(2, 512 << 20) ||
-        (0..=2).any(|i| unsafe { sys::fcntl(i, sys::F_GETFD, 0) < 0 }) { return None; }
-    unsafe {
-        let mut p = rt::ENVP;
-        while !(*p).is_null() {
-            let var = core::slice::from_raw_parts(*p, sys::strlen(*p));
-            if var.starts_with(b"MAGICK") || var.starts_with(b"LD_") || var.starts_with(b"SOURCE_DATE_EPOCH=") { return None; }
-            p = p.add(1);
-        }
-    }
+        !sys::stdio_open() { return None; }
+    if rt::env().any(|v| v.starts_with(b"MAGICK") || v.starts_with(b"LD_") || v.starts_with(b"SOURCE_DATE_EPOCH=")) { return None; }
     rt::getenv(b"HOME")?;
     for (var, suffix) in [(b"HOME".as_slice(), b"/.config/ImageMagick".as_slice()), (b"XDG_CONFIG_HOME", b"/ImageMagick")] {
         if let Some(home) = rt::getenv(var) {

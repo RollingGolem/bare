@@ -149,15 +149,15 @@ fn parents(p: &[u8]) -> Option<Vec<u8>> {
 fn file(name: &[u8], diag: &mut Vec<u8>) -> (Vec<u8>, Option<sys::Stat>) {
     let mut p = name;
     while p.len() > 1 && (p.ends_with(b"/") || p.ends_with(b"/.")) { p = &p[..p.len() - 1]; }
-    let mut buf = [0u8; 4097];
-    let real = unsafe { sys::realpath(sys::cstr(p).as_ptr(), buf.as_mut_ptr()) };
-    let mut label = if !real.is_null() && buf[0] == b'/' {
-        buf[..rt::memchr(&buf, 0).unwrap()].to_vec()
-    } else if real.is_null() && matches!(sys::errno(), 13 | 20) && p.split(|&c| c == b'/').any(|s| s == b"..") {
-        parents(p).unwrap_or_else(|| name.to_vec())
-    } else { name.to_vec() };
+    let real = sys::realpath(p);
+    let resolved = real.is_ok();
+    let mut label = match real {
+        Ok(path) if path.starts_with(b"/") => path,
+        Err(13 | 20) if p.split(|&c| c == b'/').any(|s| s == b"..") => parents(p).unwrap_or_else(|| name.to_vec()),
+        _ => name.to_vec(),
+    };
     let mut st = sys::do_stat(&label, true);
-    if st.is_none() && !real.is_null() && label != name {
+    if st.is_none() && resolved && label != name {
         // An open but unlinked file can still be addressed via /proc/PID/fd.
         label = name.to_vec();
         st = sys::do_stat(&label, true);

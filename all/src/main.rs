@@ -222,7 +222,7 @@ fn separate(args: &[&'static [u8]]) -> i32 {
         if (a.dev, a.ino) != (b.dev, b.ino) {
             let mut argv: alloc::vec::Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
             argv.push(core::ptr::null());
-            unsafe { sys::execve(sys::cstr(&path).as_ptr(), argv.as_ptr(), rt::ENVP); }
+            unsafe { sys::execve(sys::cstr(&path).as_ptr(), argv.as_ptr(), rt::envp()); }
         }
     }
     cli::original(args)

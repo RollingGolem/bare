@@ -55,13 +55,13 @@ fn parse(args: &[Arg], tool: Arg) -> Option<Options> {
     if o.test && stdout { cli::die(1, &[b"-c and -t cannot be used together."]); }
     if !stdin && !stdout && !o.test { return None; }
     if action == b'z' {
-        if o.verbose > 0 || unsafe { sys::isatty(1) } != 0 { return None; }
+        if o.verbose > 0 || sys::isatty(1) != 0 { return None; }
         if small { o.level = o.level.min(2); }
     } else {
         if force && !o.test || small { return None; }
         o.level = 0;
     }
-    if stdin && unsafe { sys::isatty(0) } != 0 || o.names.iter().any(|s| s.len() > 1000) { return None; }
+    if stdin && sys::isatty(0) != 0 || o.names.iter().any(|s| s.len() > 1000) { return None; }
     let output = sys::do_fstat(1)?;
     if stdin {
         let st = sys::do_fstat(0)?;

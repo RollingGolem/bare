@@ -19,7 +19,7 @@ pub fn run(p: Program) -> i32 {
         vars: vec![Unset; p.names.len()], arrays: (0..p.names.len()).map(|_| None).collect(), names: p.names,
         regex: p.regex, folded: p.folded, icase: false, utf8: p.utf8, files: p.files.into_iter(), arg: 0, opened: false, stdin_used: false, input: None,
         record: Record::new(p.utf8), fs: Sep::White, rs: Some(b'\n'), conv: Spec::default(), ofmt: Spec::default(),
-        out: vec![], args: vec![], tty: unsafe { sys::isatty(1) != 0 }, started: false, at: INLINE, invalid: false, status: 0,
+        out: vec![], args: vec![], tty: sys::isatty(1) != 0, started: false, at: INLINE, invalid: false, status: 0,
     };
     for i in [NR, FNR, NF, ARGIND, RSTART, RLENGTH, IGNORECASE] { vm.vars[i] = Num(0.0); }
     for (i, s) in [(FS, b" ".as_slice()), (OFS, b" "), (RS, b"\n"), (ORS, b"\n"), (SUBSEP, b"\x1c"),
@@ -34,14 +34,9 @@ pub fn run(p: Program) -> i32 {
         } else if i == ENVIRON {
             *a.slot(b"AWKPATH") = Value::literal(AWKPATH);
             *a.slot(b"AWKLIBPATH") = Value::literal(b"/usr/lib64/gawk");
-            unsafe {
-                let mut env = rt::ENVP;
-                while !(*env).is_null() {
-                    let s = core::slice::from_raw_parts(*env, sys::strlen(*env));
-                    if let Some(k) = rt::memchr(s, b'=') {
-                        if !matches!(s, b"AWKPATH=" | b"AWKLIBPATH=") { *a.slot(&s[..k]) = Value::input(&s[k + 1..]); }
-                    }
-                    env = env.add(1);
+            for s in rt::env() {
+                if let Some(k) = rt::memchr(s, b'=') {
+                    if !matches!(s, b"AWKPATH=" | b"AWKLIBPATH=") { *a.slot(&s[..k]) = Value::input(&s[k + 1..]); }
                 }
             }
         }

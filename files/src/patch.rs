@@ -133,7 +133,7 @@ impl Input {
             if fs::kind(&sys::do_fstat(0)?) == sys::S_IFIFO {
                 return Some(Self { file: None, stdin, bytes: fs::peek_closed_stdin()? });
             }
-            if unsafe { sys::lseek(0, 0, 1) } != 0 { return None; }
+            if sys::lseek(0, 0, 1) != 0 { return None; }
             Fd(sys::dup_high(0))
         } else {
             let path = path?;
@@ -150,7 +150,7 @@ impl Input {
     fn consume(&self) -> Io<()> {
         if !self.stdin { return Ok(()); }
         if self.file.is_none() { return fs::consume_stdin(&self.bytes); }
-        if unsafe { sys::lseek(0, self.bytes.len() as i64, 0) } < 0 { return Err(sys::errno()); }
+        if sys::lseek(0, self.bytes.len() as i64, 0) < 0 { return Err(sys::errno()); }
         Ok(())
     }
 }
@@ -162,7 +162,7 @@ struct Patched<'a> {
 fn run(args: &[Arg]) -> Option<Io<()>> {
     let f = Flags::parse(args)?;
     if [b"POSIXLY_CORRECT".as_slice(), b"QUOTING_STYLE", b"PATCH_GET", b"PATCH_VERSION_CONTROL", b"VERSION_CONTROL"]
-        .iter().any(|k| rt::getenv(k).is_some()) || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 }) { return None; }
+        .iter().any(|k| rt::getenv(k).is_some()) || !sys::stdio_open() { return None; }
     if let Some(dir) = rt::getenv(b"TMPDIR").or_else(|| rt::getenv(b"TMP")).or_else(|| rt::getenv(b"TEMP")) {
         if !sys::is_dir(dir) || unsafe { sys::access(sys::cstr(dir).as_ptr(), 3) } != 0 { return None; }
     }

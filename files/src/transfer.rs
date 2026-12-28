@@ -34,7 +34,7 @@ struct Run {
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let tool = match cli::base(args[0]) { b"cp" => Tool::Cp, b"mv" => Tool::Mv, b"install" => Tool::Install, _ => return 127 };
-    if privileged() || rt::getenv(b"POSIXLY_CORRECT").is_some() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 }) { cli::original(args); }
+    if privileged() || rt::getenv(b"POSIXLY_CORRECT").is_some() || !sys::stdio_open() { cli::original(args); }
     let (mut f, mut files, mode) = parse(args, tool);
     let mut target = Path::new(if f.dirs { b"" } else { f.target.unwrap_or_else(|| files.pop().unwrap()) });
     let mut dir = None;
@@ -65,7 +65,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         else if f.direct { target = Path::new(trim(target.name())); }
         else if files[0].ends_with(b"/") || target.name().ends_with(b"/") { cli::original(args); }
     }
-    let tty = f.mv && !f.force && unsafe { sys::isatty(0) } != 0;
+    let tty = f.mv && !f.force && sys::isatty(0) != 0;
     if !f.dirs {
         // install looks up absolute file names in the system's SELinux policy.
         if f.install && target.name().starts_with(b"/") && sys::selinux() { cli::original(args); }
@@ -94,9 +94,9 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if backups.iter().any(|v| seen.contains(v)) { cli::original(args); }
     }
     let rules = if f.has(XATTR) { attrs::policy().unwrap_or_else(|| cli::original(args)) } else { vec![] };
-    let mask = if f.install { unsafe { sys::umask(0) } }
+    let mask = if f.install { sys::umask(0) }
         else if f.recurse || f.parents || f.has(OWNER | XATTR) || f.no_mode {
-            unsafe { let mask = sys::umask(0); sys::umask(mask); mask }
+            sys::current_umask()
         } else { 0 };
     let mut run = Run { f, mask, tty, rules, out: cli::Out::new(), label: vec![], ancestors: BTreeSet::new(), root: None,
         links: BTreeMap::new(), sources: BTreeSet::new(), written: BTreeSet::new(), many: files.len() > 1, parent_new: false };
@@ -150,8 +150,7 @@ fn supported(f: &Flags, src: &Path, dst: &Path, mount: &mut Option<Id>) -> bool 
     if f.has(MODE) && (f.attrs_only || !f.has(OWNER)) && (kind(&s) == REG && s.mode & 0o6000 != 0 || isdir(&s) && f.recurse) { return false; }
     if !copyable(f, &s) { return false; }
     if isdir(&s) && f.recurse {
-        let mut stack = [0; 2];
-        if unsafe { sys::getrlimit(3, &mut stack) } != 0 || stack[0] < 8 << 20 { return false; }
+        if sys::limit(3).unwrap_or(0) < 8 << 20 { return false; }
         // A destination inside the source would turn into a new source during traversal.
         let Some(a) = src.resolved() else { return false };
         if a.name() == b"/" { return false; }
@@ -168,7 +167,7 @@ fn supported(f: &Flags, src: &Path, dst: &Path, mount: &mut Option<Id>) -> bool 
         && (isdir(&s) || !dst.in_cwd()) { return false; }
     if let Ok(d) = dest {
         if !matches!(kind(&d), REG | DIR) { return false; }
-        if f.has(OWNER | MODE | XATTR) && d.uid != unsafe { sys::geteuid() } { return false; }
+        if f.has(OWNER | MODE | XATTR) && d.uid != sys::geteuid() { return false; }
         if (f.remove || f.backup != Backup::Off) && id(&s) == id(&d) {
             let same = src.same_name(dst);
             if same && [src, dst].iter().any(|p| p.parent().stat(false).is_ok_and(|v| kind(&v) == SYM)) { return false; }

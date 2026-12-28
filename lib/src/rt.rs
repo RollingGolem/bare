@@ -2,7 +2,7 @@
 use core::arch::{asm, global_asm, x86_64::*};
 use core::ffi::c_void;
 
-pub static mut ENVP: *const *const u8 = core::ptr::null();
+static mut ENVP: *const *const u8 = core::ptr::null();
 
 global_asm!(
     ".globl _start", "_start:", "xor ebp, ebp",
@@ -101,17 +101,22 @@ pub unsafe fn call(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f
 /// Turns a kernel result into the C convention: -1 with errno set.
 #[inline]
 pub unsafe fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { crate::sys::set_errno(-r as i32); -1 } else { r } }
-pub fn getenv(name: &[u8]) -> Option<&'static [u8]> {
-    unsafe {
-        let mut e = ENVP;
+// Initial stack strings are NUL-terminated and immutable for the life of the process.
+pub fn envp() -> *const *const u8 { unsafe { ENVP } }
+fn variables(first: Option<u8>) -> impl Iterator<Item = &'static [u8]> {
+    let mut e = envp();
+    core::iter::from_fn(move || unsafe {
         while !e.is_null() && !(*e).is_null() {
-            if !name.is_empty() && **e != name[0] { e = e.add(1); continue; }
-            let s = core::slice::from_raw_parts(*e, strlen(*e));
-            if s.len() > name.len() && s[name.len()] == b'=' && s.starts_with(name) { return Some(&s[name.len() + 1..]); }
+            let p = *e;
             e = e.add(1);
+            if first.is_none_or(|c| *p == c) { return Some(core::slice::from_raw_parts(p, strlen(p))); }
         }
         None
-    }
+    })
+}
+pub fn env() -> impl Iterator<Item = &'static [u8]> { variables(None) }
+pub fn getenv(name: &[u8]) -> Option<&'static [u8]> {
+    variables(name.first().copied()).find_map(|s| s.strip_prefix(name)?.strip_prefix(b"="))
 }
 
 // ---- memory ----

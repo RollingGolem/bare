@@ -111,7 +111,7 @@ fn output(out: &[u8]) -> i32 {
 pub fn main(args: &[&'static [u8]]) -> i32 {
     if [b"LIBSMARTCOLS_DEBUG".as_slice(), b"LIBSMARTCOLS_DEBUG_PADDING", b"LSCPU_DEBUG", b"LIBUL_DEBUG"]
         .iter().any(|k| rt::getenv(k).is_some()) { cli::original(args) }
-    let tty = unsafe { sys::isatty(1) } != 0;
+    let tty = sys::isatty(1) != 0;
     let mut o = Opt { tree: tty, ..Opt::default() };
     let mut annotate = None;
     let mut opts = Options::new(args, b"s", b"Cep", LONG, usage);

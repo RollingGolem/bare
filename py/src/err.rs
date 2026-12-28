@@ -123,13 +123,13 @@ fn alone(e: V) -> ! {
     put("src", V::Str(Str::new(g().src))); put("file", s(&g().file)); put("exc", told(o)); put("out", s(g().out.take_stdout()));
     let mut t = vec![]; crate::json::write_plain(&V::Dict(d.clone()), &mut t);
     // The helper formats a traceback from data. It never runs the script.
-    let fd = unsafe { sys::memfd_create(c"exc".as_ptr().cast(), 9) }; // CLOEXEC | NOEXEC_SEAL
+    let fd = sys::memfd_create(c"exc", 9); // CLOEXEC | NOEXEC_SEAL
     if fd < 3 || t.len() as u64 > sys::limit(1).unwrap_or(0) || sys::write_all(fd, &t).is_err() ||
-        unsafe { sys::lseek(fd, 0, 0) } != 0 { over("no traceback buffer") }
+        sys::lseek(fd, 0, 0) != 0 { over("no traceback buffer") }
     out::commit();
     if unsafe { sys::dup2(fd, 0) } != 0 { bare::cli::die(1, &[b"cannot deliver traceback"]); }
     let a = [b"python3\0".as_ptr(), b"-ISc\0".as_ptr(), concat!(include_str!("tell.py"), "\0").as_ptr(), ptr::null()];
-    for f in crate::ORIGINALS { unsafe { sys::execve(f.as_ptr(), a.as_ptr(), rt::ENVP); } }
+    for f in crate::ORIGINALS { unsafe { sys::execve(f.as_ptr(), a.as_ptr(), rt::envp()); } }
     bare::cli::die(1, &[b"cannot start traceback formatter"])
 }
 /// All that's to be told of an exception: its kind, text, way, and what led to it.

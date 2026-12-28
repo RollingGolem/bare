@@ -16,7 +16,7 @@ pub fn signal_number(s: &[u8]) -> Option<i32> {
 /// PID numbers read from procfs must refer to processes in our namespace.
 pub fn local_pids() -> bool {
     crate::path::readlink(b"/proc/self").is_ok_and(|s|
-        s == crate::num::digits(unsafe { sys::getpid() } as u64, &mut [0; 20]))
+        s == crate::num::digits(sys::getpid() as u64, &mut [0; 20]))
 }
 
 /// Keep process identity stable through inspection, delivery and waits.
@@ -28,7 +28,7 @@ fn queued(sig: i32, value: i32) -> [u64; 16] {
     let mut info = [0; 16];
     info[0] = sig as u32 as u64;
     info[1] = u32::MAX as u64;
-    info[2] = unsafe { (sys::getuid() as u64) << 32 | sys::getpid() as u64 };
+    info[2] = (sys::getuid() as u64) << 32 | sys::getpid() as u64;
     info[3] = value as u32 as u64;
     info
 }
@@ -81,7 +81,7 @@ pub fn start(argv: &[*const u8], envp: *const *const u8, dir: i32, io: [i32; 2])
     Ok(pid)
 }
 /// Waits for a process, or for any with -1: which, and its status as the system gives it.
-pub fn wait(pid: i32) -> (i32, i32) { let mut st = 0; loop { let r = unsafe { sys::waitpid(pid, &mut st, 0) }; if r >= 0 || sys::errno() != sys::EINTR { return (r, st); } } }
+pub fn wait(pid: i32) -> (i32, i32) { let mut st = 0; loop { let r = sys::waitpid(pid, &mut st, 0); if r >= 0 || sys::errno() != sys::EINTR { return (r, st); } } }
 
 /// Command lines made of a fixed start and as many more arguments as fit.
 pub struct Batch { /** Each ends in a 0 byte. */ pub fixed: Vec<Vec<u8>>, more: Vec<u8>, pub count: usize, size: usize, pub limit: usize }

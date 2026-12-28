@@ -19,8 +19,8 @@ fn absent(path: &[u8]) -> bool {
 
 // The Unix shell looks up the account's home before trying $HOME.
 fn batch() -> Option<()> {
-    let uid = unsafe { sys::getuid() };
-    if unsafe { sys::isatty(1) != 0 || sys::geteuid() != uid || sys::getegid() != sys::getgid() }
+    let uid = sys::getuid();
+    if sys::isatty(1) != 0 || sys::geteuid() != uid || sys::getegid() != sys::getgid()
         || rt::getenv(b"SQLITE_DEBUG_BREAK").is_some() || !ids::local(false) { return None; }
     let mut users = ids::Names::default();
     let home = users.account(format!("+{uid}").as_bytes(), true)?.home;

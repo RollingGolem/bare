@@ -51,7 +51,7 @@ pub static RESCUE: thread::Lock<Option<fn() -> !>> = thread::Lock::new(None);
 pub fn panicked(name: &str, i: &core::panic::PanicInfo) -> ! {
     if let Some(f) = RESCUE.with(|r| r.take()) { f() }
     let _ = sys::write_all(2, format!("{}: internal error at {}:{}\n", name, i.location().map_or("?", |l| l.file()), i.location().map_or(0, |l| l.line())).as_bytes());
-    unsafe { sys::_exit(134) }
+    sys::_exit(134)
 }
 // The prebuilt libraries reference the unwinder, but panics abort here.
 macro_rules! no_unwind { ($($n:ident)*) => { $(#[no_mangle] pub extern "C" fn $n() -> usize { 0 })* } }

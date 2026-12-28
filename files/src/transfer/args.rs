@@ -136,8 +136,8 @@ pub fn parse(args: &[Arg], tool: Tool) -> (Flags, Vec<Arg>, Option<Arg>) {
                 b'o' | b'g' => {
                     if !arg.iter().all(u8::is_ascii_digit) || arg.starts_with(b"0") { cli::original(args); }
                     let Some(n) = core::str::from_utf8(arg).ok().and_then(|v| v.parse::<u32>().ok()) else { cli::original(args) };
-                    if code == l(b'o') && n == unsafe { sys::getuid() } { f.uid = Some(n); }
-                    else if code == l(b'g') && n == unsafe { sys::getgid() } { f.gid = Some(n); }
+                    if code == l(b'o') && n == sys::getuid() { f.uid = Some(n); }
+                    else if code == l(b'g') && n == sys::getgid() { f.gid = Some(n); }
                     else { cli::original(args); }
                 }
                 _ => cli::original(args),

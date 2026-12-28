@@ -101,7 +101,7 @@ pub fn each<T: Send>(v: &mut [T], min: usize, f: &(dyn Fn(&mut T) + Sync)) {
     if threads < 2 { v.iter_mut().for_each(f); return; }
     // Threads do not survive fork.
     static PID: AtomicU32 = AtomicU32::new(0);
-    let pid = unsafe { crate::sys::getpid() } as u32;
+    let pid = crate::sys::getpid() as u32;
     if PID.load(Relaxed) != pid && PID.compare_exchange(0, pid, Relaxed, Relaxed).is_err_and(|old| old != pid) { v.iter_mut().for_each(f); return; }
     let job = Job { step: (v.len() / (threads * 8)).clamp(1, 32), next: AtomicUsize::new(0), v: v.as_mut_ptr(), n: v.len(), f };
     let arg = &job as *const _ as usize;

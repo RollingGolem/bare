@@ -50,11 +50,11 @@ impl<'a> Output<'a> {
 /// A child reads our pipe for compression or writes to it for decompression.
 fn filter(program: Arg, fd: i32, decompress: bool) -> Result<(i32, i32), i32> {
     let mut pipe = [-1; 2];
-    if unsafe { sys::pipe2(pipe.as_mut_ptr(), sys::O_CLOEXEC) } < 0 { return Err(sys::errno()); }
+    if sys::pipe2(&mut pipe, sys::O_CLOEXEC) < 0 { return Err(sys::errno()); }
     let cmd = sys::cstr(program);
     let argv = [cmd.as_ptr(), if decompress { b"-d\0".as_ptr() } else { core::ptr::null() }, core::ptr::null()];
     let io = if decompress { [fd, pipe[1]] } else { [pipe[0], fd] };
-    let pid = proc::start(&argv, unsafe { rt::ENVP }, -1, io);
+    let pid = proc::start(&argv, rt::envp(), -1, io);
     close(pipe[decompress as usize]);
     let ours = pipe[!decompress as usize];
     if pid.is_err() { close(ours); }
@@ -76,8 +76,9 @@ impl<'a> Temps<'a> {
         let mut fd = unsafe { sys::open(sys::cstr(path).as_ptr(), flags | (1 << 22) | (1 << 16), 0o600) }; // O_TMPFILE
         if fd < 0 && matches!(sys::errno(), 22 | 95 | 21) {
             for _ in 0..32 {
-                let mut id = 0u64;
-                if unsafe { sys::getrandom(&mut id as *mut u64 as *mut u8, 8, 0) } != 8 { break; }
+                let mut id = [0; 8];
+                if sys::getrandom(&mut id) != 8 { break; }
+                let id = u64::from_ne_bytes(id);
                 let tmp = [path, format!("/sort{:016x}\0", id).as_bytes()].concat();
                 fd = unsafe { sys::open(tmp.as_ptr(), flags | sys::O_CREAT | sys::O_EXCL, 0o600) };
                 if fd >= 0 {
@@ -105,7 +106,7 @@ impl<'a> Temps<'a> {
                     out.finish();
                     sys::set_signal(sys::SIGPIPE, signal);
                     wait(program, pid);
-                    if unsafe { sys::lseek(fd, 0, 0) } < 0 { error(b"seek failed", self.dirs[i], sys::errno()); }
+                    if sys::lseek(fd, 0, 0) < 0 { error(b"seek failed", self.dirs[i], sys::errno()); }
                     return Input::Compressed(fd, program);
                 }
                 Err(e) => {

@@ -35,7 +35,7 @@ impl Str {
     /// What a file of about n bytes has from here on.
     pub fn read(fd: i32, n: usize) -> Option<Str> {
         let mut s = Str::with(n + 16);
-        loop { unsafe { let h = s.0.as_mut(); if h.len == h.cap { let mut more = [0]; if bare::sys::read(fd, more.as_mut_ptr(), 1) != 1 { return Some(s); } s.push(&more); continue; } let k = bare::sys::read(fd, s.data().add(h.len as usize), (h.cap - h.len) as usize); if k < 0 { return None; } if k == 0 { return Some(s); } s.0.as_mut().len += k as u32; } }
+        loop { unsafe { let h = s.0.as_mut(); if h.len == h.cap { let mut more = [0]; if bare::sys::read(fd, &mut more) != 1 { return Some(s); } s.push(&more); continue; } let k = bare::sys::read_spare(fd, core::slice::from_raw_parts_mut(s.data().add(h.len as usize).cast(), (h.cap - h.len) as usize)); if k < 0 { return None; } if k == 0 { return Some(s); } s.0.as_mut().len += k as u32; } }
     }
     fn data(&self) -> *mut u8 { unsafe { (self.0.as_ptr() as *mut u8).add(HEAD) } }
     pub fn b(&self) -> &[u8] { unsafe { core::slice::from_raw_parts(self.data(), self.0.as_ref().len as usize) } }

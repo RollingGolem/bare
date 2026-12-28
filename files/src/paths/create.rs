@@ -81,7 +81,7 @@ impl Mode {
         let st = sys::do_fstat(fd.0).ok_or_else(sys::errno)?;
         if st.mode & sys::S_IFMT != kind { return Err(ESTALE); }
         if (st.mode ^ self.bits) & self.change == 0 { return Ok(()); }
-        if st.uid != unsafe { sys::geteuid() } || st.mode & 0o777 & !self.initial() != 0 { return Err(ESTALE); }
+        if st.uid != sys::geteuid() || st.mode & 0o777 & !self.initial() != 0 { return Err(ESTALE); }
         let bits = self.bits | (st.mode & 0o6000 & !self.change);
         set_mode(fd.0, bits)?;
         Ok(())
@@ -106,7 +106,7 @@ pub(super) fn main(args: Args) -> i32 {
     }
     if tool != b"mknod" { operands(&o.free); }
     if parents && !access_supported() || raw.is_some() && set_mode(-1, 0) != Err(EBADF) { cli::original(args); }
-    let mask = if parents || raw.is_some() { unsafe { sys::umask(0) } } else { 0 };
+    let mask = if parents || raw.is_some() { sys::umask(0) } else { 0 };
     let m = match raw {
         None => Mode { bits: if dir { 0o777 } else { 0o666 }, change: 0 },
         Some(s) => match mode(s, dir, mask) {
@@ -120,7 +120,7 @@ pub(super) fn main(args: Args) -> i32 {
     let mut failed = false;
     if dir {
         let leaf_mask = if raw.is_some() { 0 } else { mask };
-        if leaf_mask != 0 { unsafe { sys::umask(leaf_mask) }; }
+        if leaf_mask != 0 { sys::umask(leaf_mask); }
         let mut opts = Dirs { parents, verbose, mode: m, leaf_mask, parent_mask: mask & !0o300 };
         for path in o.free {
             if let Err((msg, name, e)) = opts.make(path) { say(&[msg, &quoted(name), b": ", &sys::strerr(e)]); failed = true; }
@@ -157,9 +157,9 @@ impl Dirs {
                 if end == 0 && p.len() == 1 { break; }
                 if end != 0 && p[at..end] != *b"." {
                     let part = sys::cstr(&p[at..end]);
-                    if self.parent_mask != self.leaf_mask { unsafe { sys::umask(self.parent_mask) }; }
+                    if self.parent_mask != self.leaf_mask { sys::umask(self.parent_mask); }
                     let made = mkdirat(d.0, &part, 0o777);
-                    if self.parent_mask != self.leaf_mask { unsafe { sys::umask(self.leaf_mask) }; }
+                    if self.parent_mask != self.leaf_mask { sys::umask(self.leaf_mask); }
                     if made.is_ok() { self.created(&p[..end]); }
                     let flags = O_PATH | O_DIRECTORY | if made.is_ok() { O_NOFOLLOW } else { 0 };
                     d = openat(d.0, &part, flags, 0).map_err(|e| (CREATE, &p[..end], if e == sys::ENOENT { made.err().unwrap_or(e) } else { e }))?;

@@ -135,7 +135,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if files.len() > 2 { usage(); }
     let input = files.first().copied().unwrap_or(b"-");
     let output = files.get(1).copied().unwrap_or(b"-");
-    fmt.color = color.unwrap_or_else(|| output == b"-" && rt::getenv(b"NO_COLOR").is_none() && unsafe { sys::isatty(1) } != 0);
+    fmt.color = color.unwrap_or_else(|| output == b"-" && rt::getenv(b"NO_COLOR").is_none() && sys::isatty(1) != 0);
     if fmt.name.is_none() && input != b"-" { fmt.name = Some(input); }
     // A patch to the dump itself depends on the original's read-ahead and flush boundaries.
     if fmt.reverse {

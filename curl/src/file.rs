@@ -78,7 +78,7 @@ impl File {
         } else { tx.info.headers = if dir { 1 } else { 3 }; }
         if tx.opt.head { return Ok(()); }
         let (start, mut count) = self.offsets(size, dir)?;
-        if start != 0 && unsafe { sys::lseek(input.0, start as i64, 0) } < 0 {
+        if start != 0 && sys::lseek(input.0, start as i64, 0) < 0 {
             return Err((36, b"Could not resume download".to_vec()));
         }
         if dir { return directory(input.0, tx, count); }
@@ -97,7 +97,8 @@ impl File {
         }
         let mut buf = vec![0; 128 << 10];
         while count != 0 {
-            let n = unsafe { sys::read(input.0, buf.as_mut_ptr(), buf.len().min(count as usize)) };
+            let want = buf.len().min(count as usize);
+            let n = sys::read(input.0, &mut buf[..want]);
             if n < 0 {
                 if sys::errno() == sys::EINTR { continue; }
                 return Err((26, b"Failed to read file".to_vec()));

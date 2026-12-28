@@ -37,7 +37,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
             let id = sys::read_file(b"/proc/self/loginuid").ok();
             id.as_deref().and_then(|s| core::str::from_utf8(s).ok()?.parse::<u32>().ok())
                 .filter(|&id| id != u32::MAX).unwrap_or_else(|| cli::original(args))
-        } else { unsafe { sys::geteuid() } };
+        } else { sys::geteuid() };
         if !ids::local(false) { cli::original(args); }
         let mut names = Names::default();
         let n = names.name(false, uid).unwrap_or_else(|| cli::original(args));
@@ -45,7 +45,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         return 0;
     }
     let mut u = [[0u8; 65]; 6];
-    if unsafe { sys::uname(&mut u) } < 0 { cli::original(args); }
+    if sys::uname(&mut u) < 0 { cli::original(args); }
     let field = |k: usize| &u[k][..rt::memchr(&u[k], 0).unwrap_or(65)];
     if tool == b"hostid" {
         let id = sys::read_file(b"/etc/hostid").ok().and_then(|b| Some(u32::from_ne_bytes(b.get(..4)?.try_into().ok()?)))
@@ -74,12 +74,12 @@ fn context() -> Option<Vec<u8>> {
 fn current_groups(out: &mut Vec<u32>) -> Option<()> {
     let mut small = [0u32; 32];
     let mut large;
-    let mut n = unsafe { sys::getgroups(small.len() as i32, small.as_mut_ptr()) };
+    let mut n = sys::getgroups(&mut small);
     let all = if n < 0 {
-        let cap = unsafe { sys::getgroups(0, core::ptr::null_mut()) };
+        let cap = sys::getgroups(&mut []);
         if cap < 0 { return None; }
         large = vec![0; cap as usize];
-        n = unsafe { sys::getgroups(cap, large.as_mut_ptr()) };
+        n = sys::getgroups(&mut large);
         if n < 0 { return None; }
         &large[..n as usize]
     } else { &small[..n as usize] };
@@ -122,7 +122,7 @@ fn identify(args: &[&[u8]], users: &[&[u8]], flags: u16, groups: bool) -> i32 {
             if groups { out.extend_from_slice(user); out.extend(b" : "); }
             (uid, gid, uid, gid)
         } else {
-            let (u, g, eu, eg) = unsafe { (sys::getuid(), sys::getgid(), sys::geteuid(), sys::getegid()) };
+            let (u, g, eu, eg) = (sys::getuid(), sys::getgid(), sys::geteuid(), sys::getegid());
             if mode == 0 || mode == 4 {
                 if mode == 4 && g != eg { gids.push(g); }
                 gids.push(eg);

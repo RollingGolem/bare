@@ -56,7 +56,7 @@ impl Options {
             if tool != b"zstd" || force || o.names.len() != 1 { return None; }
             o.stdout |= stdin;
         } else if compress || !o.test && !o.stdout && !stdin || !stdin && o.names.contains(&b"-".as_slice()) { return None; }
-        if (o.test || !o.decode && !o.stdout) && !o.no_progress && o.quiet == 0 && unsafe { sys::isatty(2) } != 0 { return None; }
+        if (o.test || !o.decode && !o.stdout) && !o.no_progress && o.quiet == 0 && sys::isatty(2) != 0 { return None; }
         Some(o)
     }
     fn report(&self, total: usize) {
@@ -81,7 +81,7 @@ enum Stdin { File(i64), Pipe(Vec<u8>) }
 impl Stdin {
     fn commit(self) -> bool {
         match self {
-            Self::File(end) => unsafe { sys::lseek(0, end, 0) == end },
+            Self::File(end) => sys::lseek(0, end, 0) == end,
             Self::Pipe(bytes) => fs::consume_stdin(&bytes).is_ok(),
         }
     }
@@ -108,7 +108,7 @@ pub(super) fn run(args: Args, tool: Arg) -> Option<i32> {
             }
             if fs::kind(&st) != sys::S_IFREG { return None; }
             input = Some(Stdin::File(st.size));
-            (0, usize::try_from(unsafe { sys::lseek(0, 0, 1) }).ok()?, st)
+            (0, usize::try_from(sys::lseek(0, 0, 1)).ok()?, st)
         } else {
             let expected = sys::do_stat(name, false)?;
             if fs::kind(&expected) != sys::S_IFREG { return None; }
@@ -186,14 +186,14 @@ fn compressed(name: &[u8], size: usize, packed: usize) {
 fn create(o: &Options) -> Option<i32> {
     let name = o.names[0];
     let stdout = if o.stdout {
-        let flags = unsafe { sys::fcntl(1, 3, 0) };
+        let flags = sys::fcntl(1, 3, 0);
         if flags & UNSUPPORTED_IO != 0 || !matches!(flags & 3, sys::O_WRONLY | sys::O_RDWR)
-            || unsafe { sys::isatty(1) } != 0 { return None; }
+            || sys::isatty(1) != 0 { return None; }
         Some(sys::do_fstat(1)?)
     } else { None };
     if name == b"-" {
         let st = sys::do_fstat(0)?;
-        let flags = unsafe { sys::fcntl(0, 3, 0) };
+        let flags = sys::fcntl(0, 3, 0);
         if !matches!(fs::kind(&st), sys::S_IFREG | sys::S_IFIFO) || fs::id(&st) == fs::id(&stdout?)
             || flags & UNSUPPORTED_IO != 0 || !matches!(flags & 3, sys::O_RDONLY | sys::O_RDWR) { return None; }
         return Some(stream(o, 0, None, 1));
@@ -209,7 +209,7 @@ fn create(o: &Options) -> Option<i32> {
     let n = usize::try_from(st.size).ok()?;
     let output = if o.stdout { None } else {
         if base.len() > 251 || st.nlink != 1 || st.mode & 0o7000 != 0 ||
-            st.uid != unsafe { sys::geteuid() } || st.gid != unsafe { sys::getegid() } { return None; }
+            st.uid != sys::geteuid() || st.gid != sys::getegid() { return None; }
         let dest = [base, b".zst"].concat();
         if !matches!(sys::stat_at(dir.0, &sys::cstr(&dest), false), Err(sys::ENOENT)) { return None; }
         dir.plain()?;

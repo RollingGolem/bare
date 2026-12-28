@@ -109,7 +109,7 @@ impl Temp {
     fn unique<T>(&mut self, mut make: impl FnMut(&Fd, &[u8]) -> Io<T>) -> Io<T> {
         let mut bytes = [0u8; 6];
         for _ in 0..128 {
-            if unsafe { sys::getrandom(bytes.as_mut_ptr(), 6, 0) } != 6 { return Err(5); }
+            if sys::getrandom(&mut bytes) != 6 { return Err(5); }
             for c in &mut bytes { *c = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[*c as usize % 62]; }
             let n = self.path.len();
             self.path[n-6..].copy_from_slice(&bytes);

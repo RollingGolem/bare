@@ -104,7 +104,7 @@ pub(super) fn parse(args: &[&'static [u8]]) -> (Config, Vec<&'static [u8]>) {
         cli::exit(0);
     }
     if show_help { help(1); }
-    if demangle || cfg.unicode == b'h' && unsafe { sys::isatty(1) } != 0 ||
+    if demangle || cfg.unicode == b'h' && sys::isatty(1) != 0 ||
         !matches!(cfg.target, b"default" | b"elf64-x86-64" | b"elf32-x86-64" | b"elf32-i386" | b"elf64-little" | b"elf32-little") {
         cli::original(args);
     }

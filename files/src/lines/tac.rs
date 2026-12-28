@@ -35,7 +35,7 @@ pub(super) fn run(args: Args) -> i32 {
     };
     let (mut buf, mut out) = (vec![], Out::new());
     let st = inputs(o.free, |fd| {
-        let end = unsafe { sys::lseek(fd, 0, 2) };
+        let end = sys::lseek(fd, 0, 2);
         let (input, n) = if end > 0 { (fd, end as usize) } else if let Some(tmp) = spool(fd, &mut buf, SIZE, None)? { tmp } else {
             let mut n = buf.len();
             let (mut left, mut block) = (0, 0);
@@ -84,7 +84,7 @@ impl Sep {
             n -= take;
             if buf.len() < kept + take { buf.resize(kept + take, 0); }
             buf.copy_within(..kept, take);
-            if unsafe { sys::lseek(fd, n as i64, 0) } < 0 { return Err(sys::errno()); }
+            if sys::lseek(fd, n as i64, 0) < 0 { return Err(sys::errno()); }
             let mut got = 0;
             while got < take {
                 let r = read(fd, buf[got..].as_mut_ptr(), take - got);
@@ -113,7 +113,7 @@ impl Sep {
             }
         }
         emit(out, &buf[..kept]);
-        if track && block > SIZE { unsafe { sys::lseek(fd, position as i64, 0); } }
+        if track && block > SIZE { sys::lseek(fd, position as i64, 0); }
         Ok(())
     }
 

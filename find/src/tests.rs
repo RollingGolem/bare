@@ -129,7 +129,7 @@ impl Find {
                     self.now(w);
                     let _ = sys::write_all(2, &[b"< ", args[0], b" ... ", &f.path(), b" > ? "].concat());
                     let (mut c, mut yes, mut n) = ([0u8], false, 0);
-                    while unsafe { sys::read(0, c.as_mut_ptr(), 1) } == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
+                    while sys::read(0, &mut c) == 1 && c[0] != b'\n' { if n == 0 { yes = c[0] | 32 == b'y'; } n += 1; }
                     if !yes { return false; }
                     input = unsafe { sys::open(b"/dev/null\0".as_ptr(), sys::O_CLOEXEC, 0) };
                 }

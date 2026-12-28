@@ -13,8 +13,7 @@ mod video;
 const ENCODER: &[u8;12] = b"Lavf63.1.103";
 
 fn limit(which: i32) -> Option<usize> {
-    let mut lim = [0; 2];
-    (unsafe { sys::getrlimit(which, &mut lim) } == 0).then_some(lim[0] as usize)
+    Some(sys::limit(which)? as usize)
 }
 
 fn local(name: &str) -> bool {
@@ -76,13 +75,13 @@ impl Sink {
             if !matches!(name, "-" | "/dev/null" | "pipe:" | "pipe:1") { return None; }
             Target::Null
         } else if matches!(name, "-" | "pipe:" | "pipe:1") {
-            let flags = unsafe { sys::fcntl(1, 3, 0) };
+            let flags = sys::fcntl(1, 3, 0);
             let st = sys::do_fstat(1)?;
             if flags < 0 || flags & 3 == 0 || flags & 0o4000 != 0 ||
                 !matches!(fs::kind(&st), sys::S_IFIFO | sys::S_IFREG) && st.rdev != 0x103 { return None; }
             max = 128 << 20;
             if fs::kind(&st) == sys::S_IFREG {
-                let at = if flags & 0o2000 != 0 { st.size } else { unsafe { sys::lseek(1,0,1) } };
+                let at = if flags & 0o2000 != 0 { st.size } else { sys::lseek(1,0,1) };
                 max = max.min(limit(1)?.checked_sub(usize::try_from(at).ok()?)?);
             }
             Target::Pipe(Vec::new())
@@ -132,7 +131,7 @@ impl Sink {
             Target::Null => Ok(()),
             Target::Pipe(out) => {
                 let mut p = sys::Pollfd { fd: 1, events: 0, revents: 0 };
-                if unsafe { sys::poll(&mut p,1,0) } != 0 { return None; }
+                if p.poll(0) != 0 { return None; }
                 sys::set_signal(sys::SIGPIPE, 1);
                 sys::write_all(1, &out)
             }
@@ -156,7 +155,7 @@ fn dispatch(args: &[&'static [u8]]) -> Option<i32> {
     let job = Job::parse(args)?;
     if fs::privileged() || rt::getenv(b"FFREPORT").is_some() || rt::getenv(b"LD_PRELOAD").is_some() ||
         limit(3)? < 1 << 20 || limit(7)? < 32 || limit(9)? < 512 << 20 || limit(2)? < 512 << 20 ||
-        (0..3).any(|i| unsafe { sys::fcntl(i, sys::F_GETFD, 0) < 0 }) { return None; }
+        !sys::stdio_open() { return None; }
     let mut sink = Sink::open(&job.out)?;
     if job.audio() { audio::convert(&job, &mut sink)?; }
     else { video::convert(&job, &mut sink)?; }

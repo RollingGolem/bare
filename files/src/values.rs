@@ -97,10 +97,10 @@ fn yes(args: &[Word]) -> i32 {
     if sys::do_fstat(1).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFIFO) && len <= 128 << 10 {
         if let Some((r, w)) = sys::pipe() {
             const F_SETPIPE_SZ: i32 = 1031;
-            unsafe { sys::fcntl(1, F_SETPIPE_SZ, 512 << 10); }
-            if unsafe { sys::fcntl(w, F_SETPIPE_SZ, len as i32) } >= len as i32 && sys::write_all(w, &b).is_ok() {
+            sys::fcntl(1, F_SETPIPE_SZ, 512 << 10);
+            if sys::fcntl(w, F_SETPIPE_SZ, len as i32) >= len as i32 && sys::write_all(w, &b).is_ok() {
                 loop {
-                    let n = unsafe { sys::tee(r, 1, len, 0) };
+                    let n = sys::tee(r, 1, len, 0);
                     if n <= 0 { break; }
                     let rem = n as usize % line;
                     if rem != 0 { write(&b[rem..line]); }

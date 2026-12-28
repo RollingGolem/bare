@@ -33,9 +33,7 @@ fn directory(p: &[u8]) -> Option<Fd> {
 }
 
 fn filesystem(dir: &Fd) -> Option<sys::Fs> {
-    let mut s = sys::Fs::default();
-    let result = unsafe { rt::call(138, dir.0 as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) };
-    (result == 0).then_some(s)
+    sys::fstatfs(dir.0).ok()
 }
 
 fn at(dir: &Fd, name: &[u8]) -> Option<Option<Stat>> {
@@ -59,15 +57,9 @@ fn stable(fd: &Fd, s: &Stat) -> bool {
 }
 
 fn environment() -> Option<()> {
-    if fs::privileged() || (0..3).any(|fd| unsafe { sys::fcntl(fd, sys::F_GETFD, 0) < 0 })
+    if fs::privileged() || !sys::stdio_open()
         || rt::getenv(b"POSIXLY_CORRECT").is_some() || rt::getenv(b"POSIX_ME_HARDER").is_some() { return None; }
-    unsafe {
-        let mut env = rt::ENVP;
-        while !(*env).is_null() {
-            if **env == b'R' && core::slice::from_raw_parts(*env, sys::strlen(*env)).starts_with(b"RSYNC_") { return None; }
-            env = env.add(1);
-        }
-    }
+    if rt::env().any(|s| s.starts_with(b"RSYNC_")) { return None; }
     // popt aliases can redefine even -a.
     let home = rt::getenv(b"HOME")?;
     if at(&Fd(CWD), &[home, b"/.popt"].concat())?.is_some() || at(&Fd(CWD), b"/etc/popt")?.is_some() { return None; }
@@ -135,16 +127,16 @@ impl Walk<'_> {
             // Source files are pinned. Leave room for newly opened destination directories.
             let mut slots = vec![];
             for _ in 0..self.depth + 4 {
-                let fd = unsafe { sys::fcntl(0, sys::F_DUPFD_CLOEXEC, 3) };
+                let fd = sys::fcntl(0, sys::F_DUPFD_CLOEXEC, 3);
                 if fd < 0 { return None; }
                 slots.push(Fd(fd));
             }
             drop(slots);
             let mut first = if self.files > 0 { Some(plan.temporary()?) } else { None };
             // No path back to the original beyond this point.
-            let mask = unsafe { sys::umask(0) };
+            let mask = sys::umask(0);
             let result = plan.write(self.f, &mut first);
-            unsafe { sys::umask(mask); }
+            sys::umask(mask);
             if let Err(e) = result {
                 cli::say(&[b"local transfer failed: ", &sys::strerr(e)]);
                 return Some(23);
@@ -171,11 +163,10 @@ fn run(args: &[Arg]) -> Option<i32> {
         max_path = max_path.max(p.len());
     }
     if max_path >= 4096 { return None; }
-    let mut limit = [0; 2];
-    if unsafe { sys::getrlimit(1, &mut limit) } != 0 { return None; }
+    let limit = sys::limit(1)?;
     let roots = source::roots(&f)?;
-    let mut walk = Walk { f: &f, path: vec![], out: Output::default(), files: 0, bytes: 0, count: 0, limit: limit[0],
-        uid: unsafe { sys::geteuid() }, gid: unsafe { sys::getegid() }, max_path, mask: None, depth: 0, remaining: 32 << 20 };
+    let mut walk = Walk { f: &f, path: vec![], out: Output::default(), files: 0, bytes: 0, count: 0, limit,
+        uid: sys::geteuid(), gid: sys::getegid(), max_path, mask: None, depth: 0, remaining: 32 << 20 };
     let plan = if f.list {
         for root in roots {
             walk.path.clear();

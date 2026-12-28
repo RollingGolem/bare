@@ -71,8 +71,8 @@ fn sync(args: &[&'static [u8]]) -> i32 {
             fd = unsafe { sys::open(p.as_ptr(), sys::O_WRONLY | NONBLOCK, 0) };
             if fd < 0 { error(b"error opening ", e); continue; }
         }
-        let flags = unsafe { sys::fcntl(fd, 3, 0) };
-        if flags < 0 || unsafe { sys::fcntl(fd, 4, flags & !NONBLOCK) } < 0 {
+        let flags = sys::fcntl(fd, 3, 0);
+        if flags < 0 || sys::fcntl(fd, 4, flags & !NONBLOCK) < 0 {
             error(b"couldn't reset non-blocking mode ", sys::errno());
         } else if let Err(e) = flush_fd(fd, how) { error(b"error syncing ", e); }
         if unsafe { sys::close(fd) } < 0 { error(b"failed to close ", sys::errno()); }
@@ -113,7 +113,7 @@ fn tee(args: &[&'static [u8]]) -> i32 {
         let mut fd = unsafe { sys::open(sys::cstr(name).as_ptr(), flags, 0o666) };
         if (0..3).contains(&fd) {
             let low = fd;
-            fd = unsafe { sys::fcntl(low, sys::F_DUPFD, 3) };
+            fd = sys::fcntl(low, sys::F_DUPFD, 3);
             unsafe { sys::close(low); }
         }
         if fd < 0 { fail(name, sys::errno()); } else { outputs.push((fd, name, fifo(fd))); }
@@ -128,7 +128,7 @@ fn tee(args: &[&'static [u8]]) -> i32 {
         if watch {
             if let Some(k) = outputs.iter().position(|x| x.2) {
                 let mut p = [sys::Pollfd { fd: 0, events: 129, revents: 0 }, sys::Pollfd { fd: outputs[k].0, events: 128, revents: 0 }];
-                let n = unsafe { sys::poll(p.as_mut_ptr(), 2, -1) };
+                let n = sys::poll(&mut p, -1);
                 if n < 0 { if sys::errno() == sys::EINTR { continue; } die(1, &[b"iopoll error: ", &sys::strerr(sys::errno())]); }
                 if p[0].revents == 0 && p[1].revents & 24 != 0 { close(outputs.remove(k).0); continue; }
             }

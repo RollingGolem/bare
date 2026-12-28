@@ -142,7 +142,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
                 LABEL => o.label = arg, LINE_BUFFERED => o.flush = true, NO_IGNORE_CASE => mode.icase = false,
                 BINARY_FILES => o.bin = match arg { b"binary" => Bin::Report, b"text" => Bin::Text, b"without-match" => Bin::Skip, _ => die(&[b"unknown binary-files type"]) },
                 SEP => o.sep = Some(arg.to_vec()), NO_SEP => o.sep = None,
-                COLOR => color = match arg { b"always" | b"yes" | b"force" => true, b"never" | b"no" | b"none" => false, b"" | b"auto" | b"tty" | b"if-tty" => 1 == unsafe { sys::isatty(1) } && env(b"TERM").map_or(false, |t| t != b"dumb"), _ => { let _ = sys::write_all(1, HELP.as_bytes()); return 2; } },
+                COLOR => color = match arg { b"always" | b"yes" | b"force" => true, b"never" | b"no" | b"none" => false, b"" | b"auto" | b"tty" | b"if-tty" => 1 == sys::isatty(1) && env(b"TERM").map_or(false, |t| t != b"dumb"), _ => { let _ = sys::write_all(1, HELP.as_bytes()); return 2; } },
                 HELP_ => { let _ = sys::write_all(1, HELP.as_bytes()); return 0; }
                 IGNORE_FILES => rules.filter = Some(Filter { vcs: true, hidden: true, ..Default::default() }), _ => {}
             }

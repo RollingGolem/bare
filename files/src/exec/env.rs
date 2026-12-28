@@ -1,15 +1,5 @@
 use super::*;
 
-fn inherited() -> impl Iterator<Item = Arg> {
-    let mut p = unsafe { rt::ENVP };
-    core::iter::from_fn(move || unsafe {
-        let s = *p;
-        if s.is_null() { return None; }
-        p = p.add(1);
-        Some(core::slice::from_raw_parts(s, sys::strlen(s)))
-    })
-}
-
 fn key(s: &[u8]) -> &[u8] { &s[..rt::memchr(s, b'=').unwrap_or(s.len())] }
 
 fn unique(mut names: Vec<&[u8]>) -> Vec<&[u8]> {
@@ -26,7 +16,7 @@ pub(super) fn changed<'a>(clear: bool, unset: &[Arg], set: &[&'a [u8]]) -> Vec<&
     let find = |k: &[u8]| names.binary_search(&k).ok();
     for k in unset { slot[find(k).unwrap()] = Some(usize::MAX); }
     if !clear {
-        for s in inherited() {
+        for s in rt::env() {
             let k = key(s);
             if let Some(i) = find(k).filter(|_| k.len() < s.len()) {
                 if slot[i] == Some(usize::MAX) { continue; }
@@ -67,12 +57,12 @@ pub(super) fn printenv(args: Args) -> i32 {
             _ => o.invalid(c),
         }
     }
-    if o.free.is_empty() { output(inherited(), end); return 0; }
+    if o.free.is_empty() { output(rt::env(), end); return 0; }
     let mut missing = false;
     if let [name] = o.free.as_slice() {
         if name.is_empty() || name.contains(&b'=') { return 1; }
         missing = true;
-        output(inherited().filter_map(|s| {
+        output(rt::env().filter_map(|s| {
             let v = s.strip_prefix(*name)?.strip_prefix(b"=")?;
             missing = false;
             Some(v)
@@ -82,7 +72,7 @@ pub(super) fn printenv(args: Args) -> i32 {
     // Index only the requested names. A name can occur repeatedly in envp.
     let names = unique(o.free.clone());
     let mut values = vec![vec![]; names.len()];
-    for s in inherited() {
+    for s in rt::env() {
         let k = key(s);
         if k.is_empty() || k.len() == s.len() { continue; }
         if let Ok(i) = names.binary_search(&k) { values[i].push(&s[k.len() + 1..]); }
@@ -176,7 +166,7 @@ pub(super) fn run(args: Args) -> i32 {
         if dir.is_some() { mistake(&[b"must specify command with --chdir (-C)"]); }
         if first.is_some() { mistake(&[b"must specify command with --argv0 (-a)"]); }
         let end = if null { 0 } else { b'\n' };
-        if let Some(v) = vars { output(v.into_iter(), end); } else { output(inherited(), end); }
+        if let Some(v) = vars { output(v.into_iter(), end); } else { output(rt::env(), end); }
         return 0;
     }
     if null { mistake(&[b"cannot specify --null (-0) with command"]); }

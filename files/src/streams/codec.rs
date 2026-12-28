@@ -222,7 +222,7 @@ fn failure(prefix: &[u8], buffered: bool, message: &[&[u8]]) -> ! {
     if !buffered { write(prefix); die(1, message); }
     say(message);
     if let Err(e) = sys::write_all(1, prefix) {
-        if e == 9 && unsafe { sys::fcntl(1, 3, 0) } < 0 { die(1, &[b"write error: ", &sys::strerr(e)]); }
+        if e == 9 && sys::fcntl(1, 3, 0) < 0 { die(1, &[b"write error: ", &sys::strerr(e)]); }
         die(1, &[b"write error"]);
     }
     cli::exit(1)
