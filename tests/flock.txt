@@ -1,0 +1,15 @@
+!exec 9>lock; flock -x 9 && flock -nE39 lock /bin/true
+!exec 9>lock; flock -x 9 && flock -w.005 --verbose -E42 lock /bin/true
+!exec 9<>lock; flock --start 0.5KiB --length 8 9 && flock -n --start 520 lock /bin/true && flock --start 519 -nE18 lock /bin/true
+!exec 9<>lock; flock -s 9 && flock -sn lock /bin/true && flock -u 9 && flock -xn lock /bin/true
+!flock -o lock /bin/sh -c 'test ! lock -ef /proc/self/fd/3'
+!flock -F lock /bin/sh -c 'test lock -ef /proc/self/fd/3'
+!SHELL=/bin/sh flock --timeout=2 lock --command 'exit 23'
+!flock lock /bin/sh -c 'kill -TERM $$'
+!flock lock ./missing
+flock 999999
+flock -oF invalid /bin/true
+flock --length=-1 9
+flock -E 256 9
+flock missing/lock /bin/true
+flock dir -c

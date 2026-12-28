@@ -1,0 +1,9 @@
+look c nonl
+look '' zero
+look a empty
+look -a -f B nonl
+look a nonl t
+look -d x bin
+WORDLIST=nonl look 'B!'
+!printf '%s\n' AL-PHA:1 Alpha:2 beta:3 > words; look -dft : 'AlPhA:x' words
+!printf '%s\n' a x $'\x80' $'\xff' > words; look $'\xff' words

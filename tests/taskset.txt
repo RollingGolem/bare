@@ -1,0 +1,8 @@
+taskset -pc 0 | cut -d' ' -f3-
+taskset --all-tasks --pid 0xffff,ffffffff,ffffffff 0 | cut -d' ' -f3-
+taskset -apc 0-65535:2,1-65535:2 0 | cut -d' ' -f3-
+taskset -c 0-65535 /bin/sh -c 'exit 13'
+taskset -pc 1-9:0 0
+taskset -p 0Xf 0
+taskset -p 2147483647
+taskset -p

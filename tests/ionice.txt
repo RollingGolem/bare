@@ -1,0 +1,9 @@
+ionice -p 0 0
+ionice --class Best-Effort -n6 ionice
+ionice -c3 -n2 ionice -p 0
+ionice -t -c none -n 1 /bin/sh -c 'exit 17'
+ionice --class=bogus /bin/true
+ionice -p 0 -P 0
+ionice -p 0 2147483648
+ionice -n 4
+ionice ./missing

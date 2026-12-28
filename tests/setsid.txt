@@ -1,0 +1,8 @@
+setsid -fw /bin/sh -c 'exit 37'
+setsid --fork --wait /bin/sh -c 'kill -TERM $$' 2>/dev/null
+setsid -wc /bin/true
+setsid -w -- ./missing
+setsid -f
+!printf '%s\n' 'printf "%s" "$1"' > script; chmod +x script; setsid ./script $'arg\377'
+printf -v p %0256d 0; exe=$(type -P setsid); PATH=$p:dir "$exe" run.sh
+printf -v p %04096d 0; exe=$(type -P setsid); cd dir && PATH=$p:missing "$exe" run.sh
