@@ -50,7 +50,7 @@ pub type BFn = fn(&mut Shell, &[B]) -> i32;
 #[derive(Clone, Default)]
 pub struct Slot { pub func: Option<Rc<Func>>, pub builtin: Option<BFn>, pub odd: bool, pub hash: Option<(Rc<B>, u32)>, pub alias: Option<B> }
 pub struct Func { pub def: Rc<FuncDef>, pub src: Rc<[u8]>, pub export: bool, pub trace: bool, pub ro: bool }
-pub struct Job { pub id: u32, pub pids: Vec<(i32, Option<i32>)>, pub cmd: Rc<Cmd>, pub hidden: bool }
+pub struct Job { pub id: u32, pub pids: Vec<(i32, Option<i32>)>, pub cmd: Cmd, pub hidden: bool }
 impl Job {
     pub fn done(&self) -> bool { self.pids.iter().all(|p| p.1.is_some()) }
     pub fn status(&self) -> i32 { self.pids.last().and_then(|p| p.1).unwrap_or(0) }
@@ -68,9 +68,9 @@ pub struct Shell {
     pub out: B, pub out_fd: i32, pub capture: bool, pub defer: u8, pub age: u32, pub out_err: bool,
     pub rd: crate::builtins::ReadBuf,
     pub rep: Reports, pub traps: Vec<Option<B>>, pub in_trap: bool, pub trap_show: bool,
-    pub psub_fds: Vec<i32>, pub cur_cmd: *const Cmd, pub timed: *const Cmd, pub src: Rc<[u8]>, pub dirs: Vec<B>, pub seed: u32, pub last_rand: u32, pub t0: sys::Timespec, pub sec_base: i64,
+    pub psub_fds: Vec<i32>, pub cur_cmd: Option<Cmd>, pub timed: Option<Cmd>, pub src: Rc<[u8]>, pub dirs: Vec<B>, pub seed: u32, pub last_rand: u32, pub t0: sys::Timespec, pub sec_base: i64,
     pub getopt_pos: usize, pub exit_code: i32, pub cstring: bool, pub stack0: usize, pub main_file: bool, pub sourced: u32, pub stdin_set: u32, pub params_set: bool, pub last_func: Option<Rc<Func>>, pub trap_on: u8, pub bg_ign: bool, pub slash_func: bool, pub hole_txt: Vec<B>, pub trap_st: i32, pub coproc: Option<(i32, i32, i32, Sym)>, pub dup_text: B,
-    pub loc: [B; 3], pub any_dbg: bool, pub reg: Vec<(B, crate::regex::Mode, crate::regex::Regex)>, pub evaldepth: u32, pub shown: Vec<Option<B>>, pub old_jobs: Vec<Job>,
+    pub any_dbg: bool, pub reg: Vec<(B, crate::regex::Mode, crate::regex::Regex)>, pub evaldepth: u32, pub shown: Vec<Option<B>>, pub old_jobs: Vec<Job>,
 }
 
 /// $'...' if there are control or invalid characters, else None.
@@ -387,16 +387,11 @@ impl Shell {
         for v in [s::LC_ALL, cat, s::LANG] { if let Some(x) = self.scalar(v) { if !x.is_empty() { return x; } } }
         b"C"
     }
-    /// Points libc at the current locale for a category (0 ctype, 1 collate, 2 time), only when it changed.
-    pub fn use_locale(&mut self, which: usize) -> bool {
-        let (var, cat) = match which { 0 => (s::LC_CTYPE, 0), 1 => (s::LC_COLLATE, 3), _ => (intern(b"LC_TIME"), 2) };
+    pub fn use_locale(&self, which: usize) -> bool {
+        let var = match which { 0 => s::LC_CTYPE, 1 => s::LC_COLLATE, _ => intern(b"LC_TIME") };
         let l = self.locale(var);
-        let real = l != b"C" && l != b"POSIX";
-        if self.loc[which] != l {
-            unsafe { if sys::setlocale(cat, sys::cstr(l).as_ptr()).is_null() { sys::setlocale(cat, b"C\0".as_ptr()); } }
-            self.loc[which] = l.to_vec();
-        }
-        real
+        if !crate::locale::set(which, l) { crate::locale::set(which, b"C"); }
+        !matches!(l, b"C" | b"POSIX")
     }
     pub fn po(&self, ext: bool) -> PO { PO { ext: ext || self.so[so::extglob], nocase: false, utf8: self.utf8, iso: false } }
 
@@ -427,7 +422,7 @@ impl Shell {
             s::BASH_MONOSECONDS => int(sys::now(1).sec),
             s::BASHPID => int(self.mypid as i64),
             s::BASH_SUBSHELL => int(self.level as i64),
-            s::BASH_COMMAND => if self.cur_cmd.is_null() { Val::Str(B::new()) } else { Val::Str(crate::print::command_text(unsafe { &*self.cur_cmd })) },
+            s::BASH_COMMAND => Val::Str(self.cur_cmd.as_ref().map(crate::print::command_text).unwrap_or_default()),
             s::BASH_ARGV0 => Val::Str(self.arg0.clone()),
             s::FUNCNAME => {
                 let mut l: Vec<B> = self.shown_frames().map(|f| f.func.to_vec()).collect();

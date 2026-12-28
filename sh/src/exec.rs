@@ -93,7 +93,7 @@ impl Shell {
         if st != 0 && !self.noerr && self.uw == Uw::None {
             if !passed { self.report(c, st, stage, true); }
             // After a function, the trap still sees the command that failed inside it.
-            if !self.in_trap && self.last_func.is_none() { self.cur_cmd = c; }
+            if !self.in_trap && self.last_func.is_none() { self.cur_cmd = Some(c.clone()); }
             if self.traps[T_ERR].is_some() { self.run_trap(T_ERR); self.status = st; }
             if self.o.errexit && self.uw == Uw::None { self.uw = Uw::Exit; self.exit_code = st; }
         }
@@ -163,15 +163,12 @@ impl Shell {
     pub fn run_src(&mut self, src: B, line: u32, tail: bool) -> i32 {
         let mut p = P::new(src);
         p.base_line = line;
-        let me = self as *mut Shell;
-        let look = move |n: &[u8]| -> Option<B> { unsafe { (*me).slot(intern(n)).alias.clone() } };
         self.evaldepth += 1;
         let mut any = false;
         loop {
             crate::parse::POSIX.store(self.o.posix, Relaxed);
             p.extglob = self.so[so::extglob];
-            p.alias = if self.so[so::expand_aliases] { Some(&look) } else { None };
-            match p.next() {
+            match p.next_in(self) {
                 Ok(None) => break,
                 Ok(Some(c)) => {
                     any = true;
@@ -241,11 +238,11 @@ impl Shell {
                 return 0;
             }
             K::Nop => { self.status = 0; return 0; }
-            K::Time(p, x) => { if let K::Subshell(_) = x.kind { self.timed = c; } return self.time(*p, x); }
+            K::Time(p, x) => { if let K::Subshell(_) = x.kind { self.timed = Some(c.clone()); } return self.time(*p, x); }
             K::Coproc(b) => return self.coproc(b),
             K::Subshell(l) => {
                 self.line = c.line;
-                let timed = core::mem::replace(&mut self.timed, core::ptr::null());
+                let timed = self.timed.take();
                 if tail && self.is_child && self.traps[0].is_none() {
                     // Already in a throwaway process: no need for another.
                     if !self.redirect_forever(&c.redirs) { self.finish(1); }
@@ -264,7 +261,7 @@ impl Shell {
                     self.end_child();
                 }
                 let st = self.wait_fg(pid, Some(c));
-                return self.done(if timed.is_null() { c } else { unsafe { &*timed } }, st);
+                return self.done(timed.as_ref().unwrap_or(c), st);
             }
             _ => {}
         }
@@ -309,7 +306,7 @@ impl Shell {
     /// Runs the DEBUG trap before a command. True if the command must be skipped (extdebug).
     fn debug_trap(&mut self, c: &Cmd) -> bool {
         if !(self.any_dbg && self.trap_on & DEBUG_ON == 0) { return false; }
-        self.cur_cmd = c;
+        self.cur_cmd = Some(c.clone());
         self.trap_st = 0;
         self.run_trap(T_DEBUG);
         if self.trap_st == 0 || !self.so[so::extdebug] { return false; }
@@ -318,9 +315,9 @@ impl Shell {
     }
     /// The DEBUG trap for one part of a `for ((`.
     fn debug_arith(&mut self, c: &Cmd, a: &Arith) -> bool {
-        let t = Cmd { kind: K::Arith(Box::new(Arith::new(if a.raw.is_empty() { b"1" } else { &a.raw }))), redirs: vec![], line: c.line };
+        let t = Rc::new(Command { kind: K::Arith(Box::new(Arith::new(if a.raw.is_empty() { b"1" } else { &a.raw }))), redirs: vec![], line: c.line });
         let r = self.debug_trap(&t);
-        self.cur_cmd = c;
+        self.cur_cmd = Some(c.clone());
         r
     }
     fn compound(&mut self, c: &Cmd) -> i32 {
@@ -619,13 +616,13 @@ impl Shell {
     fn simple(&mut self, c: &Cmd, sc: &Simple, tail: bool) -> i32 {
         self.line = c.line;
         if self.any_dbg && (self.debug_trap(c) || self.uw != Uw::None) { return self.status; }
-        if !self.in_trap { self.cur_cmd = c; }
+        if !self.in_trap { self.cur_cmd = Some(c.clone()); }
         if self.o.keyword && sc.words.iter().any(|w| matches!(w, Arg::W(w) if w.fl & W_ASSIGN != 0)) {
             // set -k: assignments count wherever they stand.
             let mut n = Simple { assigns: sc.assigns.clone(), words: vec![] };
             for w in &sc.words { match w { Arg::W(x) if x.fl & W_ASSIGN != 0 => match P::parse_assign(x.text(), self.so[so::extglob]) { Ok(Some(a)) => n.assigns.push(a), _ => n.words.push(w.clone()) }, _ => n.words.push(w.clone()) } }
             self.o.keyword = false;
-            let c2 = Cmd { kind: K::Nop, redirs: c.redirs.clone(), line: c.line };
+            let c2 = Rc::new(Command { kind: K::Nop, redirs: c.redirs.clone(), line: c.line });
             let st = self.simple(&c2, &n, false);
             self.o.keyword = true;
             return st;
@@ -840,7 +837,7 @@ impl Shell {
         let dbg = if self.o.functrace || f.trace { None } else { self.any_dbg = false; self.traps[T_DEBUG].take() };
         let err = if self.o.errtrace { None } else { self.traps[T_ERR].take() };
         let outer = if self.o.functrace || f.trace { None } else { self.traps[T_RETURN].take() };
-        if self.any_dbg { let t = Cmd { kind: K::Simple(Box::new(Simple { assigns: vec![], words: core::iter::once(&*f.def.name).chain(&self.params).map(|a| Arg::W(crate::parse::lit_word(a))).collect() })), redirs: vec![], line: f.def.body.line }; self.line = t.line; self.debug_trap(&t); self.cur_cmd = core::ptr::null(); }
+        if self.any_dbg { let t = Rc::new(Command { kind: K::Simple(Simple { assigns: vec![], words: core::iter::once(&*f.def.name).chain(&self.params).map(|a| Arg::W(crate::parse::lit_word(a))).collect() }), redirs: vec![], line: f.def.body.line }); self.line = t.line; self.debug_trap(&t); self.cur_cmd = None; }
         if self.uw == Uw::None { self.run(&f.def.body); }
         if self.uw == Uw::Return { self.uw = Uw::None; }
         if self.traps[T_RETURN].is_some() { self.line = f.def.body.line; self.run_trap(T_RETURN); }
@@ -1256,7 +1253,7 @@ impl Shell {
         if own == 0 && st != 0 { return self.finished(c, st, None, true); }
         self.finished(v.last().unwrap(), st, Some((v.len(), v.len())), false)
     }
-    fn background(&mut self, x: &Rc<Cmd>) {
+    fn background(&mut self, x: &Cmd) {
         self.reap();
         let pids: Vec<i32> = if let K::Pipe(v) = &x.kind {
             self.launch(v, true, None, false).0.into_iter().map(|p| match p { Proc::Pid(p) => p, _ => -1 }).collect()
@@ -1285,7 +1282,7 @@ impl Shell {
         self.last_bg = *pids.last().unwrap();
         self.add_job(pids, x.clone(), false);
     }
-    pub fn add_job(&mut self, pids: Vec<i32>, cmd: Rc<Cmd>, hidden: bool) {
+    pub fn add_job(&mut self, pids: Vec<i32>, cmd: Cmd, hidden: bool) {
         if self.jobs.len() > 1000 { let n = self.jobs.len() - 500; let mut k = 0; self.jobs.retain(|j| { k += 1; k > n || !j.done() }); }
         let id = self.jobs.iter().filter(|j| !j.hidden).map(|j| j.id).max().unwrap_or(0) + !hidden as u32;
         self.jobs.push(Job { id, pids: pids.into_iter().map(|p| (p, if p < 0 { Some(1) } else { None })).collect(), cmd, hidden });
@@ -1335,7 +1332,7 @@ impl Shell {
         self.var(n).val = Val::Arr(Arr::from_list(vec![crate::arith::itoa(r as i64), crate::arith::itoa(w as i64)]));
         let _ = self.set_var(intern(&[&b.0[..], b"_PID"].concat()), crate::arith::itoa(pid as i64));
         self.coproc = Some((pid, r, w, n));
-        self.add_job(vec![pid], Rc::new(b.1.clone()), false);
+        self.add_job(vec![pid], b.1.clone(), false);
         self.status = 0;
         0
     }
@@ -1370,7 +1367,7 @@ impl Shell {
         self.psub_fds.push(fd);
         self.shared = true;
         self.last_bg = pid;
-        self.add_job(vec![pid], Rc::new(Cmd { kind: K::Nop, redirs: vec![], line: 0 }), true);
+        self.add_job(vec![pid], Rc::new(Command { kind: K::Nop, redirs: vec![], line: 0 }), true);
         Ok(format!("/dev/fd/{}", fd).into_bytes())
     }
     pub fn cmdsub(&mut self, cs: &CmdSub) -> Result<B, ()> {
@@ -1378,14 +1375,11 @@ impl Shell {
             let mut p = P::new(cs.backtick.as_ref().unwrap().to_vec());
             p.base_line = cs.line;
             p.extglob = self.so[so::extglob];
-            let me = self as *mut Shell;
-            let look = move |n: &[u8]| -> Option<B> { unsafe { (*me).slot(intern(n)).alias.clone() } };
-            if self.so[so::expand_aliases] { p.alias = Some(&look); }
             let mut v = Vec::new();
             loop {
-                match p.next() { Ok(Some(c)) => v.push(c), Ok(None) => break, Err(e) => { self.err(&e.msg); self.status = 2; self.sub_ran = true; return Ok(B::new()); } }
+                match p.next_in(self) { Ok(Some(c)) => v.push(c), Ok(None) => break, Err(e) => { self.err(&e.msg); self.status = 2; self.sub_ran = true; return Ok(B::new()); } }
             }
-            let c = if v.len() == 1 { v.pop().unwrap() } else if v.is_empty() { Cmd { kind: K::Nop, redirs: vec![], line: 0 } } else { Cmd { line: v[0].line, kind: K::Seq(v), redirs: vec![] } };
+            let c = if v.len() == 1 { v.pop().unwrap() } else if v.is_empty() { Rc::new(Command { kind: K::Nop, redirs: vec![], line: 0 }) } else { Rc::new(Command { line: v[0].line, kind: K::Seq(v), redirs: vec![] }) };
             let _ = cs.body.set(c);
         }
         let c = cs.body.get().unwrap();

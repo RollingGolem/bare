@@ -58,13 +58,11 @@ enum End { Quote, Inner, Eof, Arith }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode { Normal, Regex, Pattern }
 
-pub type AliasFn<'a> = Option<&'a dyn Fn(&[u8]) -> Option<B>>;
-
 pub struct P<'a> {
     pub s: B,
     pub i: usize,
     pub extglob: bool,
-    pub alias: AliasFn<'a>,
+    alias: Option<&'a [crate::shell::Slot]>,
     pub base_line: u32,
     pub quiet: bool,
     /// Set when input ended inside a here-document.
@@ -258,6 +256,16 @@ impl<'a> P<'a> {
         Ok(())
     }
 
+    /// Borrow the command table for parsing only. Execution may change aliases.
+    pub fn next_in(&mut self, sh: &crate::shell::Shell) -> R<Option<Cmd>> {
+        if !sh.so[crate::shell::so::expand_aliases] { return self.next(); }
+        let old = core::mem::replace(self, P::new(vec![]));
+        let mut p = P { alias: Some(&sh.cmds), ..old };
+        let cmd = p.next();
+        *self = P { alias: None, ..p };
+        cmd
+    }
+
     /// Parses the next line's worth of commands. None at end of input.
     pub fn next(&mut self) -> R<Option<Cmd>> {
         self.newlines()?;
@@ -337,7 +345,7 @@ impl<'a> P<'a> {
             let r = self.pipeline()?;
             let line = l.line;
             let b = Box::new((l, r));
-            l = Cmd { kind: if and { K::And(b) } else { K::Or(b) }, redirs: vec![], line };
+            l = Rc::new(Command { kind: if and { K::And(b) } else { K::Or(b) }, redirs: vec![], line });
         }
     }
     fn pipeline(&mut self) -> R<Cmd> {
@@ -348,7 +356,7 @@ impl<'a> P<'a> {
                 self.i += 1;
                 self.blanks();
                 let b = if self.pipe_end() { nop(line) } else { self.pipeline()? };
-                return Ok(Cmd { kind: K::Not(Box::new(b)), redirs: vec![], line });
+                return Ok(Rc::new(Command { kind: K::Not(b), redirs: vec![], line }));
             }
             Some(Kw::Time) => {
                 self.i += 4;
@@ -357,7 +365,7 @@ impl<'a> P<'a> {
                 if self.starts(b"-p") && cl(self.at(2)) & META != 0 { p = true; self.i += 2; self.blanks(); }
                 if self.starts(b"--") && cl(self.at(2)) & META != 0 { self.i += 2; self.blanks(); }
                 let b = if self.pipe_end() { nop(line) } else { self.pipeline()? };
-                return Ok(Cmd { kind: K::Time(p, Box::new(b)), redirs: vec![], line });
+                return Ok(Rc::new(Command { kind: K::Time(p, b), redirs: vec![], line }));
             }
             _ => {}
         }
@@ -369,20 +377,20 @@ impl<'a> P<'a> {
             self.i += 1;
             if self.c() == b'&' {
                 self.i += 1;
-                v.last_mut().unwrap().redirs.push(Redir { fd: RFd::Num(2), op: ROp::DupOut, word: lit_word(b"1"), here: None });
+                Rc::make_mut(v.last_mut().unwrap()).redirs.push(Redir { fd: RFd::Num(2), op: ROp::DupOut, word: lit_word(b"1"), here: None });
             }
             self.newlines()?;
             v.push(self.command()?);
             self.blanks();
         }
-        Ok(Cmd { kind: K::Pipe(v), redirs: vec![], line })
+        Ok(Rc::new(Command { kind: K::Pipe(v), redirs: vec![], line }))
     }
     fn pipe_end(&self) -> bool { self.eof() || matches!(self.c(), b';' | b'\n' | b'&' | b'|' | b')') }
 
     fn command(&mut self) -> R<Cmd> {
         self.blanks();
         let line = self.line();
-        let mut cmd = Cmd { kind: K::Nop, redirs: vec![], line };
+        let mut cmd = Command { kind: K::Nop, redirs: vec![], line };
         if self.c() == b'(' {
             if self.at(1) == b'(' {
                 if let Some(e) = self.arith_end(self.i + 2) {
@@ -396,7 +404,7 @@ impl<'a> P<'a> {
             let l = self.list(false)?;
             if self.c() != b')' || self.eof() { return self.unexpected(); }
             self.i += 1;
-            cmd.kind = K::Subshell(Rc::new(l));
+            cmd.kind = K::Subshell(l);
             return self.redirs(cmd);
         }
         let k = match self.peek_kw() { None | Some(Kw::Time) => return self.simple(cmd), Some(k) => k };
@@ -432,7 +440,7 @@ impl<'a> P<'a> {
             Kw::LBrace => {
                 let l = self.list(false)?;
                 self.expect_kw(Kw::RBrace)?;
-                K::Group(Box::new(l))
+                K::Group(l)
             }
             Kw::Cond => {
                 let c = self.cond_or()?;
@@ -471,25 +479,25 @@ impl<'a> P<'a> {
                 }
                 let b = self.command()?;
                 cmd.kind = K::Coproc(Rc::new((name, b)));
-                return Ok(cmd);
+                return Ok(Rc::new(cmd));
             }
             _ => { self.i = start; return self.unexpected(); }
         };
         self.redirs(cmd)
     }
-    fn redirs(&mut self, mut cmd: Cmd) -> R<Cmd> {
+    fn redirs(&mut self, mut cmd: Command) -> R<Cmd> {
         loop {
             self.blanks();
-            match self.redir()? { Some(r) => cmd.redirs.push(r), None => return Ok(cmd) }
+            match self.redir()? { Some(r) => cmd.redirs.push(r), None => return Ok(Rc::new(cmd)) }
         }
     }
-    fn func(&mut self, name: B, mut cmd: Cmd) -> R<Cmd> {
+    fn func(&mut self, name: B, mut cmd: Command) -> R<Cmd> {
         self.newlines()?;
         let ok = self.c() == b'(' || matches!(self.peek_kw(), Some(Kw::LBrace | Kw::If | Kw::While | Kw::Until | Kw::For | Kw::Case | Kw::Cond | Kw::Select));
         if !ok { return self.unexpected(); }
         let body = self.command()?;
         cmd.kind = K::Func(Rc::new(FuncDef { name: Rc::new(name), body }));
-        Ok(cmd)
+        Ok(Rc::new(cmd))
     }
     fn do_body(&mut self) -> R<Cmd> {
         self.newlines()?;
@@ -721,7 +729,7 @@ impl<'a> P<'a> {
         Ok((d, q))
     }
 
-    fn simple(&mut self, mut cmd: Cmd) -> R<Cmd> {
+    fn simple(&mut self, mut cmd: Command) -> R<Cmd> {
         let mut sc = Simple { assigns: vec![], words: vec![] };
         let mut alias_ok = self.alias.is_some();
         let (mut decl, mut lax) = (false, false);
@@ -751,7 +759,7 @@ impl<'a> P<'a> {
                     Some(()) => {
                         // An alias ending in a blank lets the next word be an alias, even a reserved word.
                         loop { let more = self.alias_continues(); self.blanks(); if !(more && self.try_alias().is_some()) { break; } }
-                        if sc.words.is_empty() && sc.assigns.is_empty() && cmd.redirs.is_empty() { return if self.eof() || self.c() == b'\n' { Ok(cmd) } else { self.command() }; }
+                        if sc.words.is_empty() && sc.assigns.is_empty() && cmd.redirs.is_empty() { return if self.eof() || self.c() == b'\n' { Ok(Rc::new(cmd)) } else { self.command() }; }
                         alias_ok = true;
                         continue;
                     }
@@ -778,8 +786,8 @@ impl<'a> P<'a> {
             sc.words.push(Arg::W(w));
         }
         if sc.words.is_empty() && sc.assigns.is_empty() && cmd.redirs.is_empty() { return self.unexpected(); }
-        cmd.kind = K::Simple(Box::new(sc));
-        Ok(cmd)
+        cmd.kind = K::Simple(sc);
+        Ok(Rc::new(cmd))
     }
     /// After a word that ended an alias expansion with a trailing blank, the next word is alias-checked too.
     fn alias_continues(&self) -> bool {
@@ -795,12 +803,13 @@ impl<'a> P<'a> {
             e += 1;
         }
         if e == self.i { return None; }
-        let name = self.s[self.i..e].to_vec();
+        let name = &self.s[self.i..e];
         let len = self.s.len();
         let pos = self.i;
         self.active.retain(|(_, rem)| pos < len - rem);
-        if self.active.iter().any(|(n, _)| *n == name) { return None; }
-        let v = self.alias.unwrap()(&name)?;
+        if self.active.iter().any(|(n, _)| n == name) { return None; }
+        let v = self.alias?.get(intern(name).0 as usize)?.alias.as_ref()?;
+        let name = name.to_vec();
         self.line();
         if self.quiet && self.orig.is_none() { self.orig = Some(self.s.clone()); }
         let i = self.i;
@@ -1390,14 +1399,14 @@ pub fn cond_op(o: &[u8]) -> Option<COp> {
         _ => return None,
     })
 }
-fn nop(line: u32) -> Cmd { Cmd { kind: K::Nop, redirs: vec![], line } }
+fn nop(line: u32) -> Cmd { Rc::new(Command { kind: K::Nop, redirs: vec![], line }) }
 fn seq(mut v: Vec<Cmd>) -> Cmd {
     if v.len() == 1 { return v.pop().unwrap(); }
     if v.is_empty() { return nop(0); }
     v.shrink_to_fit();
-    Cmd { line: v[0].line, kind: K::Seq(v), redirs: vec![] }
+    Rc::new(Command { line: v[0].line, kind: K::Seq(v), redirs: vec![] })
 }
-fn bg(c: Cmd) -> Cmd { Cmd { line: c.line, kind: K::Bg(Rc::new(c)), redirs: vec![] } }
+fn bg(c: Cmd) -> Cmd { Rc::new(Command { line: c.line, kind: K::Bg(c), redirs: vec![] }) }
 fn is_decl(w: &Word) -> bool {
     let n: Option<B> = match &w.parts[..] {
         [Part::Lit(l)] => Some(l.to_vec()),

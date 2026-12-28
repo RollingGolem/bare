@@ -21,6 +21,11 @@ fn id(s: &[u8]) -> Option<u32> { number(field(s, 2)?) }
 fn by_name<'a>(data: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     lines(data).find(|l| l.starts_with(name) && l.get(name.len()) == Some(&b':') && id(l).is_some())
 }
+fn account(line: &[u8]) -> Option<Account<'_>> {
+    let mut fields = line.split(|&c| c == b':');
+    Some(Account { name: fields.next()?, uid: number(fields.nth(1)?)?, gid: number(fields.next()?)?,
+        gecos: fields.next()?, home: fields.next()?, shell: fields.next()? })
+}
 impl File {
     fn load(&mut self, path: &[u8]) -> &[u8] { self.data.get_or_insert_with(|| sys::read_file(path).unwrap_or_default()) }
     fn find(&mut self, path: &[u8], n: u32) -> Option<Range<usize>> {
@@ -69,9 +74,13 @@ impl Names {
             let n = number(s).filter(|_| allow_id)?;
             lines(data).find(|l| id(l) == Some(n))
         })?;
-        let mut fields = line.split(|&c| c == b':');
-        Some(Account { name: fields.next()?, uid: number(fields.nth(1)?)?, gid: number(fields.next()?)?,
-            gecos: fields.next()?, home: fields.next()?, shell: fields.next()? })
+        account(line)
+    }
+    pub fn accounts(&mut self) -> impl Iterator<Item = Account<'_>> {
+        lines(self.users.load(PASSWD)).filter_map(account)
+    }
+    pub fn uid(&mut self, uid: u32) -> Option<Account<'_>> {
+        account(lines(self.users.load(PASSWD)).find(|l| id(l) == Some(uid))?)
     }
     pub fn memberships(&mut self, name: &[u8], groups: &mut Vec<u32>) {
         for l in lines(self.groups.load(GROUP)) {

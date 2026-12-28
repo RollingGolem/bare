@@ -339,7 +339,7 @@ fn compgen(sh: &mut Shell, a: &[B]) -> i32 {
             }
             b"file" => { l.extend(files(sh, a, false)) }
             b"directory" => { l.extend(files(sh, a, true)) }
-            b"user" => unsafe { loop { let p = sys::getpwent(); if p.is_null() { break; } l.push(sys::from_c((*p).name)); } },
+            b"user" => l.extend(bare::ids::Names::default().accounts().map(|a| a.name.to_vec())),
             _ => {}
         }
         i += 1;

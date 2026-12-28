@@ -19,7 +19,7 @@ bare::program!(main);
 #[allow(unused_imports)] use bare::{locale, num, pattern, prelude, regex, sys, time};
 use prelude::*;
 
-use ast::{Cmd, B, K};
+use ast::{Command, B, K};
 use parse::{is_name, P};
 use shell::*;
 use alloc::rc::Rc;
@@ -37,9 +37,9 @@ fn new_shell(name: B) -> Shell {
         ifs: B::new(), ifs_t: [0; 256], utf8: false, tmp: B::new(), holes: Vec::new(), hole_base: 0, arith_depth: 0,
         env: Vec::new(), env_dirty: true, out: B::new(), out_fd: 1, capture: false, defer: 0, age: 0, out_err: false,
         rd: builtins::ReadBuf::new(), rep: Reports::default(), traps: vec![None; 68], in_trap: false, trap_show: false,
-        psub_fds: Vec::new(), cur_cmd: core::ptr::null(), timed: core::ptr::null(), src: Rc::from(&b"environment"[..]), dirs: Vec::new(), seed: 0, last_rand: 0, t0: sys::now(1), sec_base: 0,
+        psub_fds: Vec::new(), cur_cmd: None, timed: None, src: Rc::from(&b"environment"[..]), dirs: Vec::new(), seed: 0, last_rand: 0, t0: sys::now(1), sec_base: 0,
         getopt_pos: 0, exit_code: 0, cstring: false, stack0: 0, main_file: false, sourced: 0, stdin_set: 0, params_set: false, last_func: None, trap_on: 0, bg_ign: false, slash_func: false, hole_txt: Vec::new(), trap_st: 0, coproc: None, dup_text: B::new(),
-        loc: [b"C".to_vec(), b"C".to_vec(), b"C".to_vec()], any_dbg: false, reg: Vec::new(), evaldepth: 0, shown: Vec::new(), old_jobs: Vec::new(),
+        any_dbg: false, reg: Vec::new(), evaldepth: 0, shown: Vec::new(), old_jobs: Vec::new(),
     };
     sh.ensure(s::_HOOK_END);
     for i in 0..s::_DYN_END.0 { sh.vars[i as usize].at = DYN; }
@@ -49,28 +49,24 @@ fn new_shell(name: B) -> Shell {
     sh.seed = (n.nsec as u32) ^ (pid as u32) << 8 | 1;
     sh
 }
-fn import_env(sh: &mut Shell, mut envp: *const *const u8) {
-    unsafe {
-        while !(*envp).is_null() {
-            let e = core::slice::from_raw_parts(*envp, sys::strlen(*envp));
-            envp = envp.add(1);
-            let Some(n) = sys::find_byte(e, b'=') else { continue };
-            let (k, v) = (&e[..n], &e[n + 1..]);
-            if let Some(f) = k.strip_prefix(b"BASH_FUNC_").and_then(|f| f.strip_suffix(b"%%")) {
-                // Only a function definition and nothing after it; the text is never executed.
-                let mut p = P::new([f, b" ", v].concat());
-                let def = if v.starts_with(b"() {") && !f.iter().any(|c| matches!(c, b'/' | b'=' | b'$' | b'`' | b'(' | b'<' | b'>')) { p.next().ok().flatten() } else { None };
-                if let (Some(Cmd { kind: K::Func(_), .. }), Ok(true)) = (&def, p.at_end()) {
-                    sh.run(def.as_ref().unwrap());
-                    if let Some(x) = sh.func(intern(f)).cloned() { sh.slot(intern(f)).func = Some(Rc::new(Func { def: x.def.clone(), src: x.src.clone(), export: true, trace: false, ro: false })); }
-                }
-                continue;
+fn import_env(sh: &mut Shell) {
+    for e in bare::rt::env() {
+        let Some(n) = sys::find_byte(e, b'=') else { continue };
+        let (k, v) = (&e[..n], &e[n + 1..]);
+        if let Some(f) = k.strip_prefix(b"BASH_FUNC_").and_then(|f| f.strip_suffix(b"%%")) {
+            // Only a function definition and nothing after it; the text is never executed.
+            let mut p = P::new([f, b" ", v].concat());
+            let def = if v.starts_with(b"() {") && !f.iter().any(|c| matches!(c, b'/' | b'=' | b'$' | b'`' | b'(' | b'<' | b'>')) { p.next().ok().flatten() } else { None };
+            if let (Some(Command { kind: K::Func(_), .. }), Ok(true)) = (def.as_deref(), p.at_end()) {
+                sh.run(def.as_ref().unwrap());
+                if let Some(x) = sh.func(intern(f)).cloned() { sh.slot(intern(f)).func = Some(Rc::new(Func { def: x.def.clone(), src: x.src.clone(), export: true, trace: false, ro: false })); }
             }
-            if !is_name(k) { continue; }
-            let y = intern(k);
-            if y.is_dynamic() { if y == s::SHELLOPTS { for o in v.split(|&c| c == b':') { sh.set_opt(o, true); } } if y != s::RANDOM { continue; } }
-            *sh.var(y) = Var { val: Val::Str(v.to_vec()), at: if k == b"_" { 0 } else { EXPORT } };
+            continue;
         }
+        if !is_name(k) { continue; }
+        let y = intern(k);
+        if y.is_dynamic() { if y == s::SHELLOPTS { for o in v.split(|&c| c == b':') { sh.set_opt(o, true); } } if y != s::RANDOM { continue; } }
+        *sh.var(y) = Var { val: Val::Str(v.to_vec()), at: if k == b"_" { 0 } else { EXPORT } };
     }
     sh.status = 0;
     sh.seq = 0;
@@ -121,8 +117,6 @@ fn run_stdin(sh: &mut Shell) {
     sh.evaldepth = 1;
     let mut text = B::new();
     let mut line = 1u32;
-    let me = sh as *mut Shell;
-    let look = move |n: &[u8]| -> Option<B> { unsafe { (*me).slot(intern(n)).alias.clone() } };
     loop {
         sh.sync_read();
         let more = read_line(&mut text);
@@ -131,9 +125,8 @@ fn run_stdin(sh: &mut Shell) {
         p.quiet = true;
         parse::POSIX.store(sh.o.posix, core::sync::atomic::Ordering::Relaxed);
         p.extglob = sh.so[so::extglob];
-        p.alias = if sh.so[so::expand_aliases] { Some(&look) } else { None };
         // An open here-document or construct needs more lines.
-        let r = p.next();
+        let r = p.next_in(sh);
         let slash = p.s.ends_with(b"\n") && p.s[..p.s.len() - 1].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1;
         let open = matches!(&r, Err(e) if e.eof) || p.open_heredoc || slash;
         if open && more { text = p.orig.take().unwrap_or(core::mem::take(&mut p.s)); continue; }
@@ -147,7 +140,7 @@ fn run_stdin(sh: &mut Shell) {
                 Ok(None) => break,
                 Err(e) => { sh.line = e.line; sh.err(&e.msg); sh.status = if e.code == 127 || sh.o.noexec { 2 } else { e.code }; if e.code != 1 || sh.o.noexec { return; } p.skip_line(); }
             }
-            r = p.next();
+            r = p.next_in(sh);
         }
         if !more { return; }
     }
@@ -168,12 +161,12 @@ fn read_line(t: &mut B) -> bool {
     }
 }
 
-pub unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
+pub unsafe fn main(argc: i32, argv: *const *const u8, _envp: *const *const u8) -> i32 {
     let args: Vec<B> = (0..argc as usize).map(|i| sys::from_c(*argv.add(i))).collect();
     let here = 0u8;
     let mut sh = new_shell(args.first().cloned().unwrap_or(b"agentsh".to_vec()));
     sh.stack0 = &here as *const u8 as usize;
-    import_env(&mut sh, envp);
+    import_env(&mut sh);
     setup_reports(&mut sh);
     let (mut i, mut command, mut login, mut stdin) = (1, false, false, false);
     while i < args.len() && args[i].len() > 1 && matches!(args[i][0], b'-' | b'+') {
@@ -254,15 +247,12 @@ fn run_text(sh: &mut Shell, t: B) { run_text_n(sh, t, true) }
 /// Top-level text: an aborted command only skips the rest of its line.
 fn run_text_n(sh: &mut Shell, t: B, tail: bool) {
     let mut p = P::new(t);
-    let me = sh as *mut Shell;
-    let look = move |n: &[u8]| -> Option<B> { unsafe { (*me).slot(intern(n)).alias.clone() } };
     sh.evaldepth = 1;
     loop {
         let from = p.i;
         parse::POSIX.store(sh.o.posix, core::sync::atomic::Ordering::Relaxed);
         p.extglob = sh.so[so::extglob];
-        p.alias = if sh.so[so::expand_aliases] { Some(&look) } else { None };
-        match p.next() {
+        match p.next_in(sh) {
             Ok(None) => return,
             Ok(Some(c)) => {
                 if sh.o.verbose { let _ = sys::write_all(2, &p.s[from.min(p.i)..p.i]); }

@@ -154,14 +154,12 @@ fn glob_sort(r: &mut [B], how: &[u8], sh: &Shell) -> bool {
     true
 }
 pub fn sort_names(r: &mut [B], sh: &Shell) {
-    if let Some(h) = sh.scalar(s::GLOBSORT) { if !h.is_empty() && glob_sort(r, &h.to_vec(), sh) { return; } }
+    if let Some(h) = sh.scalar(s::GLOBSORT) { if !h.is_empty() && glob_sort(r, h, sh) { return; } }
     by_name(r, sh)
 }
 fn by_name(r: &mut [B], sh: &Shell) {
     if r.len() < 2 { return; }
-    // Locale tables are process-global state in libc, so this is safe to reach through a shared reference.
-    #[allow(invalid_reference_casting)]
-    let coll = unsafe { (*(sh as *const Shell as *mut Shell)).use_locale(1) };
+    let coll = sh.use_locale(1);
     if !coll { r.sort_unstable(); return; }
     let l = loc::cur(1);
     if !l.iso { r.sort_unstable(); return; }
@@ -302,12 +300,12 @@ impl Shell {
     fn tilde(&mut self, n: &[u8]) -> Option<B> {
         match n {
             b"" => { if let Some(h) = self.get_var(s::HOME) { return Some(h.to_vec()); }
-                unsafe { let p = sys::getpwuid(sys::getuid()); if p.is_null() { None } else { Some(sys::from_c((*p).dir)) } } }
+                bare::ids::Names::default().uid(sys::getuid()).map(|a| a.home.to_vec()) }
             b"+" => self.get_var(s::PWD).map(|s| s.to_vec()),
             b"-" => self.get_var(s::OLDPWD).map(|s| s.to_vec()),
             _ => {
                 if let Some(i) = atoi(n) { let l = self.dirs.len() as i64; let k = if n[0] == b'-' { l + i } else { i }; return if k == 0 { self.get_var(s::PWD).map(|s| s.to_vec()) } else { self.dirs.get(k as usize - 1).cloned() }; }
-                unsafe { let p = sys::getpwnam(sys::cstr(n).as_ptr()); if p.is_null() { None } else { Some(sys::from_c((*p).dir)) } }
+                bare::ids::Names::default().account(n, false).map(|a| a.home.to_vec())
             }
         }
     }
@@ -631,7 +629,7 @@ impl Shell {
             if s[i] != b'\\' || i + 1 >= s.len() { o.push(s[i]); i += 1; continue; }
             i += 2;
             match s[i - 1] {
-                b'u' => unsafe { let p = sys::getpwuid(sys::geteuid()); if !p.is_null() { o.extend(sys::from_c((*p).name)); } },
+                b'u' => if let Some(a) = bare::ids::Names::default().uid(sys::geteuid()) { o.extend(a.name); },
                 b'h' | b'H' => { let mut buf = [0; 65]; let h = sys::hostname(&mut buf); let e = if s[i - 1] == b'h' { sys::find_byte(h, b'.').unwrap_or(h.len()) } else { h.len() }; o.extend(&h[..e]); }
                 b'w' | b'W' => { let p = self.get_str(s::PWD); let h = self.get_str(s::HOME);
                     let t = if !h.is_empty() && p.starts_with(&h) && matches!(p.get(h.len()), None | Some(b'/')) { [b"~", &p[h.len()..]].concat() } else { p };

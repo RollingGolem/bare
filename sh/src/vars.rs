@@ -6,7 +6,9 @@ use crate::ast::B;
 pub struct Sym(pub u32);
 
 struct Interner { names: Vec<&'static [u8]>, table: Vec<u32>, mask: usize }
-static mut INTERN: Interner = Interner { names: Vec::new(), table: Vec::new(), mask: 0 };
+use bare::thread::Lock;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+static INTERN: Lock<Interner> = Lock::new(Interner { names: Vec::new(), table: Vec::new(), mask: 0 });
 
 macro_rules! syms { ($($n:ident)*) => {
     #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
@@ -25,14 +27,26 @@ fn hash(s: &[u8]) -> u32 {
     for &c in s { h = h.wrapping_mul(16777619) ^ c as u32; }
     h
 }
-#[allow(static_mut_refs)]
+fn predefined(n: &'static str) -> &'static [u8] { if n == "UNDERSCORE_" { b"_" } else { n.as_bytes() } }
 pub fn intern(s: &[u8]) -> Sym {
-    unsafe {
-        let t = &mut INTERN;
+    // Single-letter variables and ':' recur in tight loops. IDs never change.
+    static SHORT: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+    if let [c] = s {
+        let slot = &SHORT[*c as usize];
+        let n = slot.load(Relaxed);
+        if n != 0 { return Sym(n - 1); }
+        let id = lookup(s);
+        slot.store(id.0 + 1, Relaxed);
+        return id;
+    }
+    lookup(s)
+}
+fn lookup(s: &[u8]) -> Sym {
+    INTERN.with(|t| {
         if t.names.is_empty() {
             t.table = vec![0; 2048];
             t.mask = 2047;
-            for n in PRE { add(t, if *n == "UNDERSCORE_" { b"_" } else { n.as_bytes() }); }
+            for n in PRE { add(t, predefined(n)); }
         }
         let mut i = hash(s) as usize & t.mask;
         while t.table[i] != 0 {
@@ -41,7 +55,7 @@ pub fn intern(s: &[u8]) -> Sym {
             i = (i + 1) & t.mask;
         }
         add(t, Box::leak(s.to_vec().into_boxed_slice()))
-    }
+    })
 }
 fn add(t: &mut Interner, s: &'static [u8]) -> Sym {
     if t.names.len() * 2 > t.mask {
@@ -59,11 +73,12 @@ fn add(t: &mut Interner, s: &'static [u8]) -> Sym {
     t.table[i] = t.names.len() as u32;
     Sym(t.names.len() as u32 - 1)
 }
-#[allow(static_mut_refs)]
-pub fn sym_count() -> usize { unsafe { INTERN.names.len() } }
+pub fn sym_count() -> usize { INTERN.with(|t| t.names.len()) }
 impl Sym {
-    #[allow(static_mut_refs)]
-    pub fn name(self) -> &'static [u8] { unsafe { INTERN.names[self.0 as usize] } }
+    pub fn name(self) -> &'static [u8] {
+        if let Some(n) = PRE.get(self.0 as usize) { return predefined(n); }
+        INTERN.with(|t| t.names[self.0 as usize])
+    }
     pub fn is_dynamic(self) -> bool { self.0 < s::_DYN_END.0 }
     pub fn is_hooked(self) -> bool { self.0 < s::_HOOK_END.0 }
 }

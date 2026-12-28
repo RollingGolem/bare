@@ -1,43 +1,7 @@
-// Name lookups: /etc/passwd, /etc/hosts, /etc/services and DNS, and connecting sockets for /dev/tcp and /dev/udp.
+// Host and service resolution and socket connections for /dev/tcp and /dev/udp.
 use crate::prelude::*;
 use crate::rt::{call, ret};
-use crate::sys::{self, read_file, strerr, Passwd};
-
-static mut USERS: Option<Vec<u8>> = None;
-static mut POS: usize = 0;
-static mut PW: Passwd = Passwd { name: core::ptr::null(), passwd: core::ptr::null(), uid: 0, gid: 0, gecos: core::ptr::null(), dir: core::ptr::null(), shell: core::ptr::null() };
-/// The next passwd entry at or after POS, or null.
-pub unsafe fn next_user() -> *const Passwd {
-    let u = &mut *core::ptr::addr_of_mut!(USERS);
-    if u.is_none() || POS == 0 {
-        let mut b = read_file(b"/etc/passwd").unwrap_or_default();
-        for c in b.iter_mut() { match *c { b':' => *c = 1, b'\n' => *c = 0, _ => {} } }
-        b.push(0);
-        *u = Some(b);
-    }
-    // Fields now end in 1 and lines in 0; make each field a C string as its line is reached.
-    let b = u.as_mut().unwrap();
-    while POS < b.len() {
-        let st = POS;
-        let e = st + b[st..].iter().position(|&c| c == 0).unwrap();
-        let mut f = [0usize; 7];
-        let (mut n, mut i) = (1, st);
-        f[0] = st;
-        while i < e { if b[i] == 1 { b[i] = 0; if n < 7 { f[n] = i + 1; } n += 1; } i += 1; }
-        POS = e + 1;
-        if n != 7 { continue; }
-        let p = b.as_ptr();
-        let num = |k: usize| sys::from_c(p.add(k)).iter().fold(0u32, |n, &c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32));
-        PW = Passwd { name: p.add(f[0]), passwd: p.add(f[1]), uid: num(f[2]), gid: num(f[3]), gecos: p.add(f[4]), dir: p.add(f[5]), shell: p.add(f[6]) };
-        return core::ptr::addr_of!(PW);
-    }
-    POS = 0;
-    core::ptr::null()
-}
-pub unsafe fn find_user(hit: impl Fn(&Passwd) -> bool) -> *const Passwd {
-    POS = 0;
-    loop { let p = next_user(); if p.is_null() || hit(&*p) { POS = 0; return p; } }
-}
+use crate::sys::{self, read_file, strerr};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Ip { V4([u8; 4]), V6([u8; 16], u32) }

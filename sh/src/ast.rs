@@ -97,8 +97,10 @@ pub struct Redir { pub fd: RFd, pub op: ROp, pub word: Word, pub here: Option<Rc
 #[derive(Debug)]
 pub struct HereDoc { pub delim: B, pub quoted: bool, pub raw: RefCell<B>, pub body: OnceCell<Word> }
 
+/// Traps and jobs can outlive the parser or function that supplied the command.
+pub type Cmd = Rc<Command>;
 #[derive(Clone, Debug)]
-pub struct Cmd { pub kind: K, pub redirs: Vec<Redir>, pub line: u32 }
+pub struct Command { pub kind: K, pub redirs: Vec<Redir>, pub line: u32 }
 
 #[derive(Clone, Debug)]
 pub struct Simple { pub assigns: Vec<Assign>, pub words: Vec<Arg> }
@@ -107,9 +109,9 @@ pub enum Arg { W(Word), A(Box<Assign>, Bytes) }
 
 #[derive(Clone, Debug)]
 pub enum K {
-    Simple(Box<Simple>),
-    Subshell(Rc<Cmd>),
-    Group(Box<Cmd>),
+    Simple(Simple),
+    Subshell(Cmd),
+    Group(Cmd),
     If(Box<(Vec<(Cmd, Cmd)>, Option<Cmd>)>),
     While(bool, Box<(Cmd, Cmd)>), // true: until
     For(Box<(Sym, Option<Vec<Word>>, Cmd, bool)>), // true: select
@@ -120,12 +122,12 @@ pub enum K {
     Cond(Box<Cond>),
     Coproc(Rc<(B, Cmd)>),
     Pipe(Vec<Cmd>),
-    Not(Box<Cmd>),
-    Time(bool, Box<Cmd>),
+    Not(Cmd),
+    Time(bool, Cmd),
     And(Box<(Cmd, Cmd)>),
     Or(Box<(Cmd, Cmd)>),
     Seq(Vec<Cmd>),
-    Bg(Rc<Cmd>),
+    Bg(Cmd),
     Nop,
 }
 #[derive(Clone, Debug)]

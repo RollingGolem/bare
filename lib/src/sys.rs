@@ -1,6 +1,6 @@
 // The system interface (x86-64 Linux), named after the C functions it stands in for, and thin helpers.
 use crate::prelude::*;
-use crate::{locale, net, rt, time};
+use crate::{rt, time};
 pub use crate::net::connect_to;
 pub use crate::rt::strlen;
 use core::ffi::{c_void, CStr};
@@ -26,8 +26,6 @@ pub struct Rusage { pub utime: Timeval, pub stime: Timeval, _r: [i64; 14] }
 pub struct Sigaction { pub handler: usize, pub flags: u64, pub restorer: usize, pub mask: u64 }
 #[derive(Clone)]
 pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, pub isdst: i32, pub gmtoff: i64, pub zone: time::Name }
-#[repr(C)]
-pub struct Passwd { pub name: CStr0, pub passwd: CStr0, pub uid: u32, pub gid: u32, pub gecos: CStr0, pub dir: CStr0, pub shell: CStr0 }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Pollfd { pub fd: i32, pub events: i16, pub revents: i16 }
@@ -103,7 +101,6 @@ pub fn unlink_at(dir: i32, p: &[u8], folder: bool) -> i32 {
     unsafe { rt::call(263, dir as usize, terminated(p).as_ptr() as usize, if folder { 0x200 } else { 0 }, 0, 0, 0) as i32 }
 }
 pub unsafe fn clone(f: extern "C" fn(*mut c_void) -> i32, stack: *mut c_void, flags: i32, arg: *mut c_void) -> i32 { rt::ret(rt::rt_clone(f, stack, flags, arg)) as i32 }
-pub unsafe fn getcwd(b: *mut u8, n: usize) -> *mut u8 { if sc!(79, b, n) < 0 { core::ptr::null_mut() } else { b } }
 /// Let the kernel resolve a path to an existing file.
 pub fn realpath(p: &[u8]) -> Result<Vec<u8>, i32> {
     let fd = crate::fs::open(crate::fs::CWD, p, crate::fs::PATH, 0)?;
@@ -133,12 +130,6 @@ pub fn current_umask() -> u32 {
     umask(old);
     old
 }
-pub unsafe fn getpwent() -> *const Passwd { net::next_user() }
-pub unsafe fn getpwuid(u: u32) -> *const Passwd { net::find_user(|p| p.uid == u) }
-pub unsafe fn getpwnam(n: CStr0) -> *const Passwd { let n = from_c(n); net::find_user(|p| from_c(p.name) == n) }
-/// Categories as in C: 0 ctype, 2 time, 3 collate. Null if there is no such locale.
-pub unsafe fn setlocale(cat: i32, l: CStr0) -> *mut u8 { if locale::set(match cat { 3 => 1, 2 => 2, _ => 0 }, &from_c(l)) { l as *mut u8 } else { core::ptr::null_mut() } }
-
 pub const O_RDONLY: i32 = 0;
 pub const O_WRONLY: i32 = 1;
 pub const O_RDWR: i32 = 2;
@@ -339,10 +330,9 @@ pub fn now(clock: i32) -> Timespec {
     t
 }
 pub fn cwd() -> Option<Vec<u8>> {
-    let mut b = [0u8; 4097];
-    unsafe {
-        if getcwd(b.as_mut_ptr(), 4096).is_null() { None } else { Some(from_c(b.as_ptr())) }
-    }
+    let mut buf = [0; 4096];
+    let n = unsafe { sc!(79, buf.as_mut_ptr(), buf.len()) };
+    (n > 0).then(|| buf[..n as usize - 1].to_vec())
 }
 pub fn getdents(fd: i32, buf: &mut [u8]) -> Result<usize, i32> {
     crate::fs::check(unsafe { rt::call(217, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) })

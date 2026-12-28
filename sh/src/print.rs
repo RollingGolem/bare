@@ -13,9 +13,10 @@ pub fn cmd_line(c: &Cmd) -> B {
 }
 /// $BASH_COMMAND: like cmd_line, but only the head of a loop or case.
 pub fn command_text(c: &Cmd) -> B {
-    let t = cmd_line(c);
+    let mut t = cmd_line(c);
     let n = match c.kind { K::For(_) => crate::sys::find(&t, b"; do"), K::Case(_) => crate::sys::find(&t, b" in ").map(|n| n + 4), _ => None };
-    t[..n.unwrap_or(t.len())].to_vec()
+    if let Some(end) = n { t.truncate(end); }
+    t
 }
 /// Report text: whitespace runs collapsed, cut at 100 bytes.
 pub fn report_text(c: &Cmd) -> B {
@@ -96,7 +97,7 @@ impl Pr {
         self.s(b"{ ");
         self.ind += 4;
         if self.func { self.nl(); }
-        let (inner, redirs) = match &body.kind { K::Group(g) => (&**g, &body.redirs[..]), _ => (body, &[][..]) };
+        let (inner, redirs) = match &body.kind { K::Group(g) => (g, &body.redirs[..]), _ => (body, &[][..]) };
         self.cmd(inner);
         self.heredocs();
         self.ind -= 4;
