@@ -49,6 +49,7 @@ egrep -c ^warn: text
 expand tabs
 expr 123 + 456
 false
+fd -tf -e png
 ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 sound.wav
 ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of json test.png
 fgrep -c warn: text

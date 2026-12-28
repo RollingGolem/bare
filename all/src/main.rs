@@ -48,6 +48,7 @@ static TOOLS: &[Tool] = &[
     ("expand", "coreutils", files::expand::main),
     ("expr", "coreutils", files::values::main),
     ("false", "coreutils", files::values::main),
+    ("fd", "fd-find", fd::main),
     ("ffprobe", "ffmpeg", media::main),
     ("fgrep", "bundled", grep::main),
     ("file", "file", files::file::main),

@@ -19,6 +19,7 @@ dependencies = [
  "bc",
  "curl",
  "diff",
+ "fd",
  "files",
  "find",
  "git",
@@ -73,6 +74,13 @@ dependencies = [
 
 [[package]]
 name = "diff"
+version = "0.7.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
+name = "fd"
 version = "0.7.0"
 dependencies = [
  "bare",
