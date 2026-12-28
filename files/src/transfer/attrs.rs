@@ -28,15 +28,19 @@ fn get(fd: i32, key: &[u8], buf: &mut Vec<u8>) -> Io<()> {
         if key.is_empty() { call!(194, proc_fd(fd).as_ptr(), p, n) } else { call!(191, proc_fd(fd).as_ptr(), key.as_ptr(), p, n) }
     })
 }
-fn known(key: &[u8]) -> bool {
-    key.starts_with(b"user.") || matches!(key, LABEL | ACL | DEFAULT_ACL | b"security.evm\0")
-}
-pub fn supported(src: &Path, follow: bool) -> bool {
-    let mut keys = Vec::with_capacity(512);
-    match read_attr(&mut keys, |p, n| call!(465, src.dir, src.ptr(), if follow { 0 } else { 0x100 }, p, n)) {
-        Ok(()) => keys.split_inclusive(|c| *c == 0).all(known),
-        Err(e) => e == 95,
+pub type Policy = Vec<(bare::pattern::Pat, bool)>;
+pub fn policy() -> Option<Policy> {
+    let conf = sys::read_file(b"/etc/xattr.conf").ok()?;
+    let mut rules = vec![];
+    for line in conf.split(|&c| c == b'\n') {
+        let data = line.split(|&c| c == b'#').next()?;
+        let mut fields = data.split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
+        let Some(pattern) = fields.next() else { continue };
+        let mode = match fields.next()? { b"skip" => false, b"permissions" => true, _ => return None };
+        if fields.next().is_some() || pattern.contains(&0) || pattern.contains(&b'\\') { return None; }
+        rules.push((bare::pattern::Pat::name(pattern, false), mode));
     }
+    Some(rules)
 }
 fn set(fd: &Fd, key: &[u8], value: &[u8]) -> Io<()> {
     let r = call!(190, fd.0, key.as_ptr(), value.as_ptr(), value.len(), 0);
@@ -46,7 +50,7 @@ fn clear_acl(fd: &Fd) -> Io<()> {
     let r = call!(199, fd.0, ACL.as_ptr());
     match check(if r == -9 { call!(197, proc_fd(fd.0).as_ptr(), ACL.as_ptr()) } else { r }) { Err(61 | 95) => Ok(()), r => r }
 }
-fn attributes(input: &Fd, output: &Fd, dst: &Path, f: &Flags) -> Done {
+fn attributes(input: &Fd, output: &Fd, dst: &Path, f: &Flags, rules: &Policy) -> Done {
     let mut keys = Vec::with_capacity(512);
     let mut value = Vec::with_capacity(512);
     match get(input.0, b"", &mut keys) {
@@ -57,11 +61,15 @@ fn attributes(input: &Fd, output: &Fd, dst: &Path, f: &Flags) -> Done {
     let mut result = Ok(());
     // Ordinary attributes need write permission. An ACL can take it away.
     if f.has(XATTR) { for key in keys.split_inclusive(|c| *c == 0) {
-        if !known(key) && f.require_xattr { return Err(dst.err(b"preserving extended attributes for", 95)); }
-        if !(key.starts_with(b"user.") || key == LABEL && !f.has(CONTEXT)) || key.starts_with(b"user.Beagle.") { continue; }
+        if matches!(key, ACL | DEFAULT_ACL) && f.has(MODE) || key == LABEL && f.has(CONTEXT) { continue; }
+        let name = &key[..key.len()-1];
+        if let Some((_, mode)) = rules.iter().find(|(pat, _)| pat.matches(name)) {
+            if !mode || !f.has(MODE) { continue; }
+        }
         if let Err(e) = get(input.0, key, &mut value).and_then(|_| set(output, key, &value)) {
             if f.require_xattr || (!f.archive || f.attrs_only) && e != 95 {
-                let name = named(&key[..key.len()-1]);
+                // GNU libattr quotes both fields through the same buffer.
+                let name = named(name);
                 say(&[b"setting attribute ", &name, b" for ", &name, b": ", &sys::strerr(e)]);
             }
             if f.require_xattr { result = Err(()); }
@@ -159,7 +167,7 @@ impl Run {
         let perms = |e| dst.err(b"preserving permissions for", e);
         let added_write = new && f.has(XATTR) && kind(s) == REG && mode & 0o200 == 0;
         if added_write && self.mask & 0o200 != 0 { out.chmod(0o200).map_err(perms)?; }
-        let attrs = if let Some(input) = input.filter(|_| f.has(MODE | XATTR)) { attributes(input, out, dst, f) } else { Ok(()) };
+        let attrs = if let Some(input) = input.filter(|_| f.has(MODE | XATTR)) { attributes(input, out, dst, f, &self.rules) } else { Ok(()) };
         if f.has(MODE) { out.chmod(mode).map_err(perms)?; }
         else if new && f.no_mode {
             clear_acl(out).map_err(perms)?;

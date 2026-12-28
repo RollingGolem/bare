@@ -26,7 +26,7 @@ use fs::*;
 type Done = Result<(), ()>;
 fn fail<T>(m: &[&[u8]]) -> Result<T, ()> { say(m); Err(()) }
 struct Run {
-    f: Flags, mask: u32, out: cli::Out, label: Vec<u8>,
+    f: Flags, mask: u32, out: cli::Out, label: Vec<u8>, rules: attrs::Policy,
     ancestors: BTreeSet<Id>, root: Option<(Id, u64)>, links: BTreeMap<Id, (Vec<u8>, Id)>,
     sources: BTreeSet<(Id, Id, Vec<u8>)>, written: BTreeSet<(Id, Vec<u8>)>,
     many: bool, tty: bool, parent_new: bool,
@@ -93,11 +93,12 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         }
         if backups.iter().any(|v| seen.contains(v)) { cli::original(args); }
     }
+    let rules = if f.has(XATTR) { attrs::policy().unwrap_or_else(|| cli::original(args)) } else { vec![] };
     let mask = if f.install { unsafe { sys::umask(0) } }
         else if f.recurse || f.parents || f.has(OWNER | XATTR) || f.no_mode {
             unsafe { let mask = sys::umask(0); sys::umask(mask); mask }
         } else { 0 };
-    let mut run = Run { f, mask, tty, out: cli::Out::new(), label: vec![], ancestors: BTreeSet::new(), root: None,
+    let mut run = Run { f, mask, tty, rules, out: cli::Out::new(), label: vec![], ancestors: BTreeSet::new(), root: None,
         links: BTreeMap::new(), sources: BTreeSet::new(), written: BTreeSet::new(), many: files.len() > 1, parent_new: false };
     let mut failed = false;
     if run.f.dirs {
@@ -146,7 +147,6 @@ fn supported(f: &Flags, src: &Path, dst: &Path, mount: &mut Option<Id>) -> bool 
     let Ok(s) = src.stat(f.follows(true)) else { return true };
     if f.backup != Backup::Off && !backup::safe(f, src, &s, dst) { return false; }
     if f.mv { return true; }
-    if f.has(XATTR) && !attrs::supported(src, f.follows(true)) { return false; }
     if f.has(MODE) && (f.attrs_only || !f.has(OWNER)) && (kind(&s) == REG && s.mode & 0o6000 != 0 || isdir(&s) && f.recurse) { return false; }
     if !copyable(f, &s) { return false; }
     if isdir(&s) && f.recurse {
@@ -182,7 +182,7 @@ fn supported(f: &Flags, src: &Path, dst: &Path, mount: &mut Option<Id>) -> bool 
 fn null_file(s: &Stat) -> bool { kind(s) == 0o020000 && s.rdev == 0x103 }
 fn copyable(f: &Flags, s: &Stat) -> bool {
     f.hard || f.symbolic || matches!(kind(s), REG | DIR | SYM)
-        || if f.recurse { matches!(kind(s), sys::S_IFIFO | 0o140000) } else { null_file(s) }
+        || if f.recurse { matches!(kind(s), sys::S_IFIFO | 0o020000 | 0o060000 | 0o140000) } else { null_file(s) }
 }
 
 impl Run {

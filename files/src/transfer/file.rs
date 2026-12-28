@@ -85,7 +85,7 @@ impl Run {
                 r.map_err(|e| dst.err(b"cannot create symbolic link", e))?;
             } else {
                 let mode = s.mode & if self.f.has(OWNER) { !0o077 } else { !0 };
-                dst.mknod(mode).map_err(|e| dst.err(if kind(s) == sys::S_IFIFO { b"cannot create fifo" } else { b"cannot create special file" }, e))?;
+                dst.mknod(mode, s.rdev).map_err(|e| dst.err(if kind(s) == sys::S_IFIFO { b"cannot create fifo" } else { b"cannot create special file" }, e))?;
             }
             if self.f.has(OWNER | TIMES | MODE | XATTR) || self.f.no_mode {
                 let out = dst.open(PATH | NOFOLLOW, 0).map_err(|e| dst.err(b"cannot stat", e))?;

@@ -98,7 +98,7 @@ impl Path {
         unsafe { t.set_len(n as usize); }
         Ok(t)
     }
-    pub fn mknod(&self, m: u32) -> Io<()> { check(call!(259, self.dir, self.ptr(), m, 0)) }
+    pub fn mknod(&self, mode: u32, dev: u64) -> Io<()> { check(call!(259, self.dir, self.ptr(), mode, dev)) }
     pub fn parent(&self) -> Self { let mut p = Self::new(parent(self.rel())); p.dir = self.dir; p }
     pub fn in_cwd(&self) -> bool {
         !matches!((Path::new(b".").stat(true), self.parent().stat(true)), (Ok(a), Ok(b)) if id(&a) != id(&b))
