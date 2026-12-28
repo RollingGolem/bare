@@ -152,14 +152,14 @@ fn default_kernel(complex: bool, zoom: bool) -> Kernel {
     if complex || zoom { Kernel::Mitchell } else { Kernel::Lanczos }
 }
 
-pub fn apply(image: &mut transform::Image, geo: &[u8], indexed: bool, wide: bool) -> Option<()> {
+pub fn apply(image: &mut transform::Image, geo: &[u8], indexed: bool) -> Option<()> {
     let (w,h) = Geometry::parse(geo)?.dimensions(image.w,image.h);
     if (w,h) == (image.w,image.h) { return Some(()); }
     image.time = true;
     let mut pixels = transform::allocate(w,h,[0;4])?;
     let kernel = default_kernel(image.alpha || indexed,w*h > image.w*image.h);
     pass(Source::Input(&image.pixels),(image.w,image.h),(w,h),kernel,image.alpha,|x,y,v| {
-        pixels[y*w+x] = if wide { v.map(quantum) }
+        pixels[y*w+x] = if image.wide { v.map(quantum) }
             else { v.map(|x| (x as f64/257.0+0.5) as u8 as u16*257) };
     })?;
     image.w = w;

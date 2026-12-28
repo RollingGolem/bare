@@ -79,5 +79,5 @@ pub fn render(args: Args, crc: crc::Mode) -> Option<Image> {
             }
         }
     }
-    Some(Image { w,h,pixels, alpha: bg[3] != 65535, bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, time: false, strip: false })
+    Some(Image { w,h,pixels, alpha: bg[3] != 65535, bg, chrm: true, page: [w,h,0,0], phys: None, dates: None, wide: true, time: false, strip: false })
 }

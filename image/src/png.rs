@@ -5,7 +5,7 @@ pub const CHRM: [u32; 8] = [31270, 32900, 64000, 33000, 30000, 60000, 15000, 600
 
 pub struct Png {
     pub w: usize, pub h: usize, pub bits: u8, pub kind: u8,
-    pub page: [usize; 4], pub file: sys::Stat, pub bg: Option<Pixel>,
+    pub page: [usize; 4], pub file: sys::Stat, pub bg: Pixel,
     pub phys: Option<[u8; 9]>, pub chrm: bool, pub time: bool,
     pub palette: Vec<Pixel>, pub alpha: bool,
     key: Option<Pixel>, data: Vec<u8>,
@@ -15,6 +15,59 @@ pub fn channels(kind: u8) -> usize { [1,0,3,1,2,0,4][kind as usize] }
 fn be(b: &[u8]) -> usize { u32::from_be_bytes(b[..4].try_into().unwrap()) as usize }
 fn word(b: &[u8]) -> u16 { u16::from_be_bytes([b[0], b[1]]) }
 fn rgb(c: &[u8]) -> Pixel { [c[0] as u16 * 257, c[1] as u16 * 257, c[2] as u16 * 257, 65535] }
+
+// Expand four 8-bit pixels with one shuffle. The last group can be shorter.
+#[target_feature(enable = "avx2")]
+fn expand(mut src: &[u8], dst: &mut [Pixel], alpha: bool) -> usize {
+    use core::arch::x86_64::*;
+    let map = _mm256_setr_epi8(0,0,1,1,2,2,-1,-1,3,3,4,4,5,5,-1,-1,
+                               6,6,7,7,8,8,-1,-1,9,9,10,10,11,11,-1,-1);
+    let mut at = 0;
+    let n = if alpha { 4 } else { 3 };
+    while at+4 <= dst.len() && src.len() >= 16 {
+        let raw = unsafe { _mm_loadu_si128(src.as_ptr().cast()) };
+        let v = if alpha {
+            let p = _mm256_cvtepu8_epi16(raw);
+            _mm256_or_si256(p,_mm256_slli_epi16::<8>(p))
+        } else {
+            let p = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(raw),map);
+            _mm256_or_si256(p,_mm256_set1_epi64x(-1<<48))
+        };
+        unsafe { _mm256_storeu_si256(dst[at..].as_mut_ptr().cast(),v); }
+        at += 4;
+        src = &src[4*n..];
+    }
+    at
+}
+
+#[target_feature(enable = "avx2")]
+fn sub(row: &mut [u8], n: usize) -> usize {
+    use core::arch::x86_64::*;
+    let tail = _mm_setr_epi8(12,13,14,12,13,14,12,13,14,12,13,14,12,13,14,-1);
+    let mut carry = _mm_setzero_si128();
+    let mut i = 0;
+    while i+16 <= row.len() {
+        let p = row[i..].as_mut_ptr().cast();
+        let raw = unsafe { _mm_loadu_si128(p) };
+        let v = if n == 4 {
+            let a = _mm_add_epi8(raw,_mm_slli_si128::<4>(raw));
+            let b = _mm_add_epi8(a,_mm_slli_si128::<8>(a));
+            let v = _mm_add_epi8(b,carry);
+            carry = _mm_shuffle_epi32::<255>(v);
+            v
+        } else {
+            let a = _mm_add_epi8(raw,_mm_slli_si128::<3>(raw));
+            let b = _mm_add_epi8(a,_mm_slli_si128::<6>(a));
+            let c = _mm_add_epi8(b,_mm_slli_si128::<12>(b));
+            let v = _mm_add_epi8(c,carry);
+            carry = _mm_shuffle_epi8(v,tail);
+            _mm_blendv_epi8(v,raw,_mm_set_epi64x(-1<<56,0))
+        };
+        unsafe { _mm_storeu_si128(p,v); }
+        i += if n == 4 { 16 } else { 15 };
+    }
+    i.max(n)
+}
 
 impl Png {
     pub fn indexed(&self) -> bool { self.kind == 3 || self.kind == 0 && self.bits < 16 }
@@ -52,7 +105,7 @@ impl Png {
         if !(1..=32768).contains(&w) || !(1..=32768).contains(&h) || w*h > MAX_PIXELS ||
             !matches!((kind, bits), (0 | 3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16) | (0,16)) { return None; }
         let mut png = Self {
-            w,h,bits,kind, file, page: [w,h,0,0], bg: Some(WHITE), phys: None, chrm: false, time: false,
+            w,h,bits,kind, file, page: [w,h,0,0], bg: WHITE, phys: None, chrm: false, time: false,
             palette: Vec::new(), alpha: kind & 4 != 0, key: None, data: Vec::new(),
         };
         let (mut pos, mut len, mut seen) = (33, 0, 0u32);
@@ -91,9 +144,12 @@ impl Png {
                     png.bg = if kind == 3 {
                         if size != 1 { return None; }
                         let mut px = *png.palette.get(d[0] as usize)?;
+                        // Fedora scales palette background samples using the index depth.
+                        let scale = 65535 / ((1u32<<bits)-1);
+                        for v in &mut px[..3] { *v = (*v as u8 as u32*scale) as u16; }
                         px[3] = 65535;
-                        (bits == 8).then_some(px)
-                    } else { Some(png.samples(d)?) };
+                        px
+                    } else { png.samples(d)? };
                     4
                 }
                 b"cHRM" if seen & 7 == 0 && size == 32 && d.as_chunks::<4>().0.iter().zip(CHRM).all(|(b,v)| be(b) == v as usize) => {
@@ -148,8 +204,16 @@ impl Png {
                     *p = [v,v,v,65535];
                 }
             }
-            (2, 8) => for (p,c) in dst.iter_mut().zip(row[3*x..].as_chunks::<3>().0) { *p = rgb(c); },
-            (6, 8) => for (p,c) in dst.iter_mut().zip(row[4*x..].as_chunks::<4>().0) { *p = rgb(c); p[3] = c[3] as u16 * 257; },
+            (2 | 6, 8) => {
+                let alpha = self.kind == 6;
+                let n = if alpha { 4 } else { 3 };
+                let src = &row[x*n..];
+                let at = if rt::has(1) { unsafe { expand(src,dst,alpha) } } else { 0 };
+                for (p,c) in dst[at..].iter_mut().zip(src[at*n..].chunks_exact(n)) {
+                    *p = rgb(c);
+                    if alpha { p[3] = c[3] as u16 * 257; }
+                }
+            }
             (4, 8) => for (p,c) in dst.iter_mut().zip(row[2*x..].as_chunks::<2>().0) {
                 let v = c[0] as u16 * 257;
                 *p = [v,v,v,c[1] as u16 * 257];
@@ -214,15 +278,19 @@ impl Png {
 
 #[inline]
 pub fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let (x,y) = (a as i16-c as i16, b as i16-c as i16);
-    if y.abs() <= x.abs() && y.abs() <= (x+y).abs() { a } else if x.abs() <= (x+y).abs() { b } else { c }
+    let (lo,hi) = (a.min(b),a.max(b));
+    let t = c as i16*3-a as i16-b as i16;
+    if t <= lo as i16 { hi } else if t >= hi as i16 { lo } else { c }
 }
 
 fn unfilter(row: &mut [u8], prev: &[u8], n: usize) {
     let (&mut kind, row) = row.split_first_mut().unwrap();
     match kind {
         0 => {}
-        1 => for i in n..row.len() { row[i] = row[i].wrapping_add(row[i-n]); },
+        1 => {
+            let at = if matches!(n,3|4) && rt::has(1) { unsafe { sub(row,n) } } else { n };
+            for i in at..row.len() { row[i] = row[i].wrapping_add(row[i-n]); }
+        }
         2 => for (v,&b) in row.iter_mut().zip(prev) { *v = v.wrapping_add(b); },
         3 => for i in 0..row.len() {
             let a = if i < n { 0 } else { row[i-n] };
@@ -230,9 +298,19 @@ fn unfilter(row: &mut [u8], prev: &[u8], n: usize) {
         }
         _ => {
             for i in 0..n { row[i] = row[i].wrapping_add(prev[i]); }
-            for i in n..row.len() {
-                let p = paeth(row[i-n], prev[i], prev[i-n]);
-                row[i] = row[i].wrapping_add(p);
+            let mut i = n;
+            while i < row.len() {
+                if i+16 <= row.len() && row[i..i+16] == [0;16] && row[i-n..i] == prev[i-n..i] {
+                    row[i..i+16].copy_from_slice(&prev[i..i+16]);
+                    i += 16;
+                } else {
+                    let end = row.len().min(i+16);
+                    while i < end {
+                        let p = paeth(row[i-n],prev[i],prev[i-n]);
+                        row[i] = row[i].wrapping_add(p);
+                        i += 1;
+                    }
+                }
             }
         }
     }

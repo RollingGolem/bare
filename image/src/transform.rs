@@ -6,7 +6,7 @@ pub struct Image {
     pub w: usize, pub h: usize, pub pixels: Vec<Pixel>,
     pub alpha: bool, pub bg: Pixel, pub chrm: bool,
     pub page: [usize; 4], pub phys: Option<[u8;9]>, pub dates: Option<(i64,i64)>,
-    pub time: bool, pub strip: bool,
+    pub wide: bool, pub time: bool, pub strip: bool,
 }
 
 pub fn number(s: &[u8]) -> Option<usize> {
@@ -72,7 +72,7 @@ pub fn read(files: Args, crc: crc::Mode) -> Option<Vec<Png>> {
     Some(inputs)
 }
 
-fn render(mut args: Args, jpeg: bool, crc: crc::Mode) -> Option<Image> {
+fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
     let strip = args.last().copied() == Some(b"-strip");
     if strip { args = &args[..args.len()-1]; }
     let reset = args.last().copied() == Some(b"+repage");
@@ -112,21 +112,22 @@ fn render(mut args: Args, jpeg: bool, crc: crc::Mode) -> Option<Image> {
         page = [first.w,first.h,x,y];
     }
     if reset || resize.is_some() { page = [w,h,0,0]; }
-    let bg = if jpeg && files.len() == 1 { WHITE } else { color.or(first.bg)? };
+    let bg = color.unwrap_or(first.bg);
+    let wide = inputs.iter().any(|p| p.bits == 16);
+    let fill = if wide { bg } else { bg.map(|v| encode::scale(v) as u16*257) };
     let mut image = Image {
-        w,h, pixels: allocate(w,h,bg)?, alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
+        w,h, pixels: allocate(w,h,fill)?, alpha: bg[3] != 65535 || inputs.iter().any(|p| p.alpha),
         bg, chrm: first.chrm || !encode::gray(&bg) || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
-        dates: Some((first.file.ctime,first.file.mtime)), time: first.time || rect.is_some() || files.len()>1, strip,
+        dates: Some((first.file.ctime,first.file.mtime)), wide, time: first.time || rect.is_some() || files.len()>1, strip,
     };
     let indexed = first.indexed();
-    let wide = first.bits == 16;
     let mut at = 0;
     for p in inputs {
         let area = if let Some([x,y,_,_]) = rect { [x,y,w,h] } else { [0,0,p.w,p.h] };
         p.decode(area, &mut image.pixels[at..], w)?;
         at += if side { p.w } else { p.h*w };
     }
-    if let Some(geo) = resize { resize::apply(&mut image,geo,indexed,wide)?; }
+    if let Some(geo) = resize { resize::apply(&mut image,geo,indexed)?; }
     Some(image)
 }
 
@@ -147,7 +148,7 @@ pub fn run(words: Args, montage: bool, crc: crc::Mode) -> Option<()> {
     let base = fs::root(&[if dir.starts_with(b"/") { b"/" } else { b"." }]).ok()?;
     let dir = if matches!(dir,b"/" | b".") { base } else { base.source_dir(dir.strip_prefix(b"/").unwrap_or(dir),fs::PATH).ok()? };
     if !matches!(sys::stat_at(dir.0,&sys::cstr(leaf),false), Err(sys::ENOENT)) { return None; }
-    let mut image = if montage { montage::render(args,crc)? } else { render(args,jpeg,crc)? };
+    let mut image = if montage { montage::render(args,crc)? } else { render(args,crc)? };
     let data = if jpeg { jpeg::encode(image,quality)? } else { encode::png(&mut image,crc)? };
     if !limits(1, data.len() as u64) { return None; }
     let tmp = fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_RDWR, 0o666).ok()?;

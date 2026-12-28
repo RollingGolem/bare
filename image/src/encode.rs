@@ -33,7 +33,7 @@ impl Palette {
     }
 }
 
-fn scale(c: u16) -> u8 { ((c as u32 + 128)/257) as u8 }
+pub fn scale(c: u16) -> u8 { ((c as u32 + 128)/257) as u8 }
 pub fn gray(p: &Pixel) -> bool { p[0] == p[1] && p[0] == p[2] }
 fn small(p: &Pixel) -> bool { p[..3].iter().all(|v| v % 257 == 0) }
 
@@ -47,7 +47,7 @@ impl Mode {
         let mut palette = Palette::new(pixels);
         let colors = palette.as_ref().map_or(&pixels[..], |p| &p.colors[..]);
         let monochrome = colors.iter().all(gray);
-        let mut bits = if colors.iter().all(small) { 8 } else { 16 };
+        let mut bits = if (!image.wide || small(&image.bg)) && colors.iter().all(small) { 8 } else { 16 };
         if bits == 8 && image.alpha && colors.iter().any(|p| p[3] % 257 != 0) {
             for p in pixels.iter_mut() { p[3] = scale(p[3]) as u16 * 257; }
             palette = Palette::new(pixels);
@@ -80,7 +80,10 @@ impl Mode {
     }
     fn samples(&self, p: Pixel) -> Vec<u8> {
         let n = if self.kind & 2 == 0 { 1 } else { 3 };
-        p[..n].iter().flat_map(|c| (c / (65535 / ((1u32 << self.bits)-1)) as u16).to_be_bytes()).collect()
+        p[..n].iter().flat_map(|&c| {
+            let v = if self.bits == 8 { c & 255 } else { c / (65535 / ((1u32 << self.bits)-1)) as u16 };
+            v.to_be_bytes()
+        }).collect()
     }
     fn pack(&self, row: &mut [u8], pixels: &[Pixel]) {
         if self.bits < 8 || self.kind == 3 {
@@ -217,6 +220,7 @@ pub fn png(image: &mut Image, crc: crc::Mode) -> Option<Vec<u8>> {
         if let Some(key) = m.key { out.chunk(b"tRNS",&m.samples(key)); }
         if !image.strip {
             if m.kind & 2 == 0 && !gray(&image.bg) { return None; }
+            if m.bits < 8 && !image.bg[0].is_multiple_of(65535 / ((1<<m.bits)-1)) { return None; }
             out.chunk(b"bKGD",&m.samples(image.bg));
         }
     }
