@@ -124,7 +124,61 @@ fn users() -> usize {
     sys::read_file(b"/var/run/utmp").map_or(0, |t| t.as_chunks::<384>().0.iter().filter(|r| r[..2] == [7, 0] && r[44] != 0).count())
 }
 
-const SECOND: u64 = 1_000_000_000;
+// /proc/uptime, in hundredths of a second.
+pub(super) fn upticks() -> Option<u64> {
+    let s = sys::read_file(b"/proc/uptime").ok()?;
+    let mut it = words(&s).next()?.split(|&b| b == b'.');
+    let secs = number(it.next()?)?;
+    let frac = match it.next() {
+        None => 0, Some([v]) => number(&[*v])? * 10, Some(a) => number(a.get(..2)?)?,
+    };
+    Some(secs * HZ + frac)
+}
+
+pub(super) const SECOND: u64 = 1_000_000_000;
+pub(super) fn uptime_ns(container: bool) -> u64 {
+    if container {
+        let boot = sys::now(7);
+        let start = sys::read_file(b"/proc/1/stat").ok().and_then(|s| number(words(stat_parts(&s)?.1).nth(19)?))
+            .unwrap_or_else(|| die(1, &[b"Cannot get container uptime: ", &sys::strerr(sys::errno())]));
+        (boot.sec as u64 * SECOND + boot.nsec as u64).saturating_sub(start * (SECOND/HZ))
+    } else {
+        upticks().unwrap_or_else(|| die(1, &[b"Cannot get system uptime: ", &sys::strerr(sys::errno())])) * (SECOND/HZ)
+    }
+}
+
+pub(super) fn summary(out: &mut Vec<u8>, now: i64, ns: u64, mode: u8) -> Result<(), i32> {
+    if mode == b'r' {
+        num(out, now as u64);
+        out.push(b' ');
+        num(out, ns / SECOND);
+        out.push(b'.');
+        two(out, ns % SECOND / (SECOND/HZ));
+        out.extend(b"0000 ");
+    } else {
+        if mode != b'p' { time::strftime(b" %T ", &time::local(now), false, out); }
+        out.extend(b"up ");
+        duration(out, ns, mode == b'p');
+    }
+    if mode != b'p' {
+        let n = users();
+        if mode != b'r' { out.extend(b", "); if n < 10 { out.push(b' '); } }
+        num(out, n as u64);
+        if mode != b'r' {
+            out.extend(b" user");
+            if n != 1 { out.push(b's'); }
+            out.extend(b",  load average:");
+        }
+        let loads = sys::read_file(b"/proc/loadavg")?;
+        for (i, avg) in words(&loads).take(3).enumerate() {
+            if mode != b'r' && i != 0 { out.push(b','); }
+            out.push(b' ');
+            out.extend(avg);
+        }
+    }
+    Ok(())
+}
+
 fn duration(out: &mut Vec<u8>, mut ns: u64, pretty: bool) {
     let mut comma = false;
     let mut take = |seconds| {
@@ -188,48 +242,12 @@ pub(super) fn uptime(args: Args) -> i32 {
     if !matches!(mode, b'r' | b's') && !opts.free.is_empty() { up_usage(); }
     let now = sys::now(0);
     let mut out = Vec::with_capacity(100);
-    let ns = if container && mode != b'r' {
-        let boot = sys::now(7);
-        let start = sys::read_file(b"/proc/1/stat").ok().and_then(|s| number(words(stat_parts(&s)?.1).nth(19)?))
-            .unwrap_or_else(|| die(1, &[b"Cannot get container uptime: ", &sys::strerr(sys::errno())]));
-        (boot.sec as u64 * SECOND + boot.nsec as u64).saturating_sub(start * (SECOND/HZ))
-    } else {
-        let s = sys::read_file(b"/proc/uptime").unwrap_or_else(|e| die(1, &[b"Cannot get system uptime: ", &sys::strerr(e)]));
-        let mut pair = s.split(|&b| b == b'.' || b == b' ');
-        pair.next().and_then(number).unwrap_or(0) * SECOND + pair.next().and_then(number).unwrap_or(0) * (SECOND/HZ)
-    };
+    let ns = uptime_ns(container && mode != b'r');
     if mode == b's' {
         let boot = now.sec - (ns / SECOND) as i64 - i64::from(now.nsec < (ns % SECOND) as i64);
         time::strftime(b"%F %T", &time::local(boot), false, &mut out);
     } else {
-        if mode == b'r' {
-            num(&mut out, now.sec as u64);
-            out.push(b' ');
-            num(&mut out, ns / SECOND);
-            out.push(b'.');
-            two(&mut out, ns % SECOND / (SECOND/HZ));
-            out.extend(b"0000 ");
-        } else {
-            if mode != b'p' { time::strftime(b" %T ", &time::local(now.sec), false, &mut out); }
-            out.extend(b"up ");
-            duration(&mut out, ns, mode == b'p');
-        }
-        if mode != b'p' {
-            let n = users();
-            if mode != b'r' { out.extend(b", "); if n < 10 { out.push(b' '); } }
-            num(&mut out, n as u64);
-            if mode != b'r' {
-                out.extend(b" user");
-                if n != 1 { out.push(b's'); }
-                out.extend(b",  load average:");
-            }
-            let loads = sys::read_file(b"/proc/loadavg").unwrap_or_else(|e| die(1, &[b"procps_loadavg: ", &sys::strerr(e)]));
-            for (i, avg) in words(&loads).take(3).enumerate() {
-                if mode != b'r' && i != 0 { out.push(b','); }
-                out.push(b' ');
-                out.extend(avg);
-            }
-        }
+        summary(&mut out, now.sec, ns, mode).unwrap_or_else(|e| die(1, &[b"procps_loadavg: ", &sys::strerr(e)]));
     }
     out.push(b'\n');
     cli::write(&out);

@@ -5,6 +5,8 @@ use crate::{die, say, Buf};
 mod host;
 mod pgrep;
 mod ps;
+mod top;
+mod vmstat;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
@@ -16,6 +18,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"uptime" => host::uptime(args),
         b"pgrep" | b"pkill" | b"pidwait" => pgrep::run(args),
         b"ps" => ps::run(args),
+        b"top" => top::run(args),
+        b"vmstat" => vmstat::run(args),
         _ => 127,
     }
 }

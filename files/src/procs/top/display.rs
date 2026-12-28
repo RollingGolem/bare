@@ -11,47 +11,10 @@ fn fixed(out: &mut Vec<u8>, f: f32, tenth: bool) {
     else { num(out, n); }
 }
 
-fn users() -> usize {
-    let dir = b"/run/systemd/sessions";
-    if let Some(entries) = directory(dir) {
-        let (mut seen, mut n) = (false, 0);
-        for (_, kind, file) in sys::entries(&entries) {
-            if kind != 8 || file[0] == b'.' { continue; }
-            seen = true;
-            if let Ok(session) = sys::read_file(&[&dir[..], b"/", file].concat()) {
-                if field(&session, b"CLASS=").is_some_and(|v| v.starts_with(b"user")) { n += 1; }
-            }
-        }
-        if seen { return n; }
-    }
-    sys::read_file(b"/var/run/utmp").map_or(0, |t| t.as_chunks::<384>().0.iter().filter(|r| r[..2] == [7, 0] && r[44] != 0).count())
-}
-
 fn load(out: &mut Vec<u8>) {
-    time::strftime(b"top - %T up ", &time::local(sys::now(0).sec), false, out);
-    let mut left = vmstat::uptime().unwrap_or(0);
-    let mut take = |seconds: u64| {
-        let unit = seconds * HZ;
-        let n = if left > unit { left / unit } else { 0 };
-        left -= n * unit;
-        n
-    };
-    let (d, h, m) = (take(86400), take(3600), take(60));
-    if d != 0 { num(out, d); out.extend(if d == 1 { &b" day, "[..] } else { b" days, " }); }
-    if h == 0 { num(out, m); out.extend(b" min"); }
-    else { right(out, 2, decimal(h, &mut [0; 20])); out.push(b':'); two(out, m); }
-    let n = users();
-    out.extend(b", ");
-    right(out, 2, decimal(n as u64, &mut [0; 20]));
-    out.extend(b" user");
-    if n != 1 { out.push(b's'); }
-    out.extend(b",  load average: ");
-    if let Ok(data) = sys::read_file(b"/proc/loadavg") {
-        for (i, v) in words(&data).take(3).enumerate() {
-            if i > 0 { out.extend(b", "); }
-            out.extend(v);
-        }
-    }
+    out.extend(b"top -");
+    let ns = host::upticks().unwrap_or(0) * (host::SECOND / HZ);
+    let _ = host::summary(out, sys::now(0).sec, ns, 0);
 }
 
 fn task_time(out: &mut Vec<u8>, ticks: u64) {

@@ -45,17 +45,6 @@ pub(super) fn wait(t: sys::Timespec) {
     unsafe { rt::call(35, &t as *const _ as usize, 0, 0, 0, 0, 0); }
 }
 
-// /proc/uptime, in hundredths of a second.
-pub(super) fn uptime() -> Option<u64> {
-    let s = sys::read_file(b"/proc/uptime").ok()?;
-    let mut it = words(&s).next()?.split(|&b| b == b'.');
-    let secs = number(it.next()?)?;
-    let frac = match it.next() {
-        None => 0, Some([v]) => number(&[*v])? * 10, Some(a) => number(a.get(..2)?)?,
-    };
-    Some(secs * HZ + frac)
-}
-
 #[derive(Default)]
 pub(super) struct Memory {
     pub total: u64, pub free: u64, pub available: u64, pub buffers: u64, pub cache: u64,
@@ -229,7 +218,7 @@ impl Report {
             let m = Memory::read().unwrap_or_else(|| die(1, &[b"Unable to create meminfo structure"]));
             if self.mode == b's' { self.summary(out, &m, &s); write(out); return; }
             let up = if i == 0 {
-                match uptime().unwrap_or_else(|| die(1, &[b"Unable to get uptime: ", &sys::strerr(sys::errno())])) { 0 => HZ, n => n }
+                match host::upticks().unwrap_or_else(|| die(1, &[b"Unable to get uptime: ", &sys::strerr(sys::errno())])) { 0 => HZ, n => n }
             } else { 0 };
             if i == 0 || self.repeat(i as usize) { self.header(out, title, &labels, &widths); }
             if i != 0 || !self.skip {
