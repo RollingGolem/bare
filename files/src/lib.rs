@@ -19,6 +19,7 @@ pub mod file;
 pub mod head;
 pub mod identity;
 pub mod join;
+pub mod journal;
 pub mod lines;
 pub mod ls;
 pub mod lscpu;
