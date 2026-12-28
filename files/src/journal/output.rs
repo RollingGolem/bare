@@ -158,6 +158,14 @@ impl Clock {
     }
 }
 
+type Fields = [Option<core::ops::Range<usize>>; Source as usize];
+
+#[inline(never)]
+fn display_field<'a>(data: &'a [u8], fields: &Fields, key: file::Field) -> Option<&'a [u8]> {
+    let value = &data[fields[key as usize].clone()?];
+    (key == Message || value.len() < 300 && printable(value)).then_some(value)
+}
+
 #[derive(Default)]
 pub(super) struct Printer {
     pub out: Vec<u8>, pub count: usize, boot: u128, clock: Clock, scratch: Vec<u8>, cleaned: Vec<u8>,
@@ -172,7 +180,7 @@ impl Printer {
         self.boot = e.boot;
         let data = &mut self.scratch;
         data.clear();
-        let mut fields: [Option<core::ops::Range<usize>>; Source as usize] = Default::default();
+        let mut fields: Fields = Default::default();
         let mut real = e.realtime;
         file.fields(e, |key, value| {
             if key == Source {
@@ -191,8 +199,8 @@ impl Printer {
             data.extend(value);
             Some(())
         })?;
-        let field = |i: file::Field| fields[i as usize].clone().map(|r| &data[r]);
-        let msg = field(Message);
+        let visible = |i| display_field(data, &fields, i);
+        let msg = visible(Message);
         if let Some(re) = &mut q.grep {
             let Some(m) = msg else { return Some(()); };
             if !re.matches(m)? { return Some(()); }
@@ -208,7 +216,6 @@ impl Printer {
         let t = if q.format == Format::Monotonic { (e.mono+real).saturating_sub(e.realtime) } else { real };
         if t >= 1 << 55 { return None; }
         self.clock.put(q.format, t, out);
-        let visible = |i| field(i).filter(|p| p.len() < 300 && printable(p));
         if !q.no_host {
             if let Some(host) = visible(Host) { out.push(b' '); out.extend(host); }
         }

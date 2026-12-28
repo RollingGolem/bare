@@ -3,8 +3,23 @@ use super::*;
 
 pub(super) struct Grep {
     fold: bool,
-    fast: Option<Box<Automaton>>,
+    engine: Engine,
     nodes: Vec<Node>, cuts: Vec<Vec<u16>>,
+}
+
+enum Engine {
+    Ordered,
+    Bits(Box<Automaton>),
+    Literal { prefix: Vec<(u8, u16)>, start: bool, end: bool },
+}
+
+// Reuse the longest matching prefix when a literal mismatches.
+fn advance(prefix: &[(u8, u16)], mut n: usize, b: u8) -> usize {
+    loop {
+        if prefix[n].0 == b { return n+1; }
+        if n == 0 { return 0; }
+        n = prefix[n-1].1 as usize;
+    }
 }
 
 const MISS: u16 = u16::MAX;
@@ -47,7 +62,7 @@ enum Op {
 use Op::*;
 struct Node { op: Op, hit: Hit, next: Hit, required: Option<u8>, min: u16 }
 
-struct Automaton { mask: [u64; 258], follow: [u64; 64], starts: u64, ends: u64 }
+struct Automaton { mask: [u64; 258], follow: [u64; 64], starts: u64, ends: u64, budget: u32 }
 impl Automaton {
     // Assign one bit to each byte or assertion. A group records the possible
     // first and last positions, so concatenation and loops only add edges.
@@ -55,7 +70,8 @@ impl Automaton {
         #[derive(Clone, Copy)]
         struct Set { first: u64, last: u64, empty: bool }
         let mut sets: Vec<Set> = Vec::with_capacity(re.nodes.len());
-        let mut machine = Box::new(Self { mask: [0; 258], follow: [0; 64], starts: 0, ends: 0 });
+        let mut machine = Box::new(Self { mask: [0; 258], follow: [0; 64], starts: 0, ends: 0, budget: 0 });
+        let mut choices = 0;
         let mut count = 0;
         let mut dots = 0;
         for n in &re.nodes {
@@ -72,6 +88,7 @@ impl Automaton {
             let set = match n.op {
                 Empty => Set { first: 0, last: 0, empty: true },
                 Alt(a, b) => {
+                    choices += 1;
                     let (x, y) = (prior(a), prior(b));
                     if re.node(a).min == 0 && re.node(b).min == 0 { return None; }
                     Set { first: x.first | y.first, last: x.last | y.last, empty: x.empty || y.empty }
@@ -86,7 +103,10 @@ impl Automaton {
                 Repeat(a, q, ..) => {
                     let mut x = prior(a);
                     if re.node(a).min == 0 { return None; }
-                    if q != b'?' { connect(x.last, x.first); }
+                    if q == b'?' { choices += 1; } else {
+                        choices = WORK.ilog2();
+                        connect(x.last, x.first);
+                    }
                     x.empty = q != b'+';
                     x
                 }
@@ -114,6 +134,9 @@ impl Automaton {
         let root = sets.last()?;
         machine.starts = root.first;
         machine.ends = if root.empty { 0 } else { root.last };
+        // With no loops, a match can explore at most 2^choices paths.
+        let allowance = WORK.ilog2() - (usize::BITS - re.nodes.len().leading_zeros());
+        machine.budget = if choices <= allowance { u32::MAX } else { allowance };
         Some(machine)
     }
 
@@ -133,9 +156,8 @@ impl Automaton {
         Some(hit || assertion && *active & mask & self.ends != 0)
     }
 
-    fn scan(&self, s: &[u8], nodes: usize) -> Option<bool> {
-        let visits = (s.len()+1) * nodes;
-        let mut left = WORK.ilog2().saturating_sub(usize::BITS - visits.leading_zeros());
+    fn scan(&self, s: &[u8]) -> Option<bool> {
+        let mut left = self.budget.saturating_sub(usize::BITS - (s.len()+1).leading_zeros());
         let mut active = 0;
         let end = self.mask[257];
         let before_lf = s.ends_with(b"\n");
@@ -156,13 +178,34 @@ impl Grep {
     pub fn new(p: &[u8], case: Option<bool>) -> Option<Self> {
         if p.len() > 512 || !p.is_ascii() || p.iter().any(|c| b"{}[]".contains(c)) { return None; }
         let mut body = p.strip_prefix(b"(?i)").unwrap_or(p);
-        if body.windows(2).any(|s| s == b"(?" || s == b"(*" || s[0] == b'\\' && s[1].is_ascii_alphanumeric()) { return None; }
         let fold = body.len() != p.len() || !case.unwrap_or_else(|| p.iter().any(u8::is_ascii_uppercase));
-        let mut re = Self { fold, fast: None, nodes: Vec::with_capacity(2*body.len()+1), cuts: vec![] };
+        let mut re = Self { fold, engine: Engine::Ordered, nodes: Vec::with_capacity(2*body.len()+1), cuts: vec![] };
         re.expr(&mut body, 0)?;
         if !body.is_empty() { return None; }
-        if re.cuts.is_empty() { re.fast = Automaton::compile(&re); }
+        if re.cuts.is_empty() {
+            if let Some(engine) = re.literal() { re.engine = engine; }
+            else if let Some(bits) = Automaton::compile(&re) { re.engine = Engine::Bits(bits); }
+        }
         Some(re)
+    }
+
+    fn literal(&self) -> Option<Engine> {
+        let (mut start, mut end) = (false, false);
+        let mut prefix = vec![];
+        let mut n = 0;
+        for node in &self.nodes {
+            match node.op {
+                Byte(b) if !end => {
+                    if !prefix.is_empty() { n = advance(&prefix, n, b); }
+                    prefix.push((b, n as u16));
+                }
+                Start if prefix.is_empty() => start = true,
+                End => end = true,
+                Cat(..)|Empty => (),
+                _ => return None,
+            }
+        }
+        if prefix.is_empty() { None } else { Some(Engine::Literal { prefix, start, end }) }
     }
 
     fn push(&mut self, op: Op) -> usize {
@@ -250,7 +293,12 @@ impl Grep {
                     b'^' => self.push(Start), b'$' => self.push(End), b'.' => self.push(Dot),
                     b'*'|b'+'|b'?' => return None,
                     _ => {
-                        let b = if c == b'\\' { let (&b, rest) = p.split_first()?; *p = rest; b } else { c };
+                        let b = if c == b'\\' {
+                            let (&b, rest) = p.split_first()?;
+                            if b.is_ascii_alphanumeric() { return None; }
+                            *p = rest;
+                            b
+                        } else { c };
                         self.push(Byte(if self.fold { b.to_ascii_lowercase() } else { b }))
                     }
                 };
@@ -332,6 +380,7 @@ impl Grep {
         Some(false)
     }
 
+    #[inline(never)]
     pub fn matches(&mut self, s: &[u8]) -> Option<bool> {
         // Leave room for both sentinels above the last message offset.
         if s.len() + b"MESSAGE=".len() > 64 << 10 { return None; }
@@ -343,11 +392,24 @@ impl Grep {
             let Some(i) = at else { return Some(false); };
             i.min(max_start)
         } else { max_start };
-        if let Some(fast) = &self.fast {
-            if let Some(hit) = fast.scan(s, self.nodes.len()) { return Some(hit); }
+        match &self.engine {
+            Engine::Bits(fast) => if let Some(hit) = fast.scan(s) { return Some(hit); },
+            Engine::Literal { prefix, start, end } => {
+                let mut n = 0;
+                for (i, &c) in s.iter().enumerate() {
+                    n = advance(prefix, n, if self.fold { c.to_ascii_lowercase() } else { c });
+                    if n == prefix.len() {
+                        if !end || Self::at_end(s, i+1) { return Some(true); }
+                        n = prefix[n-1].1 as usize;
+                    }
+                    if *start && i+1 != n { break; }
+                }
+                return Some(false);
+            }
+            Engine::Ordered => (),
         }
-        // Bound recursive first-path probes independently of pattern depth.
-        if self.nodes.len() <= 128 {
+        // Bound recursive probes independently of the number of input bytes.
+        if self.nodes.len() <= 256 {
             if let Some(hit) = self.try_first(s, last) { return Some(hit); }
         }
         self.search(s, last)
