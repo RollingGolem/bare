@@ -1,0 +1,14 @@
+tar --version
+tar --show-defaults
+tar --sort=name --numeric-owner --mtime=@0 -cf - dir
+tar -cvf - -C dir run.sh -C sub deep/z.c
+!tar --sort=name -cf a.tar dir odd && tar tvf a.tar --exclude='*.h' --wildcards 'dir/*' 'odd/*'
+!tar --format=ustar -cf a.tar dir/sub dir/run.sh && tar -tf - --show-transformed-names --strip-components=1 < a.tar
+!tar -cf a.tar t empty bin nonl && tar -xOv -f a.tar bin nonl
+!tar -cf a.tar t && tar -tf a.tar t absent
+!tar --sort=name -cf a.tar -C dir . && mkdir out && tar xvf a.tar -C out --strip-components=1 && test out/a.c -ef out/hard && test -p out/pipe && test -L out/tosub
+!tar -cf a.tar dir/run.sh dir/sub/deep/z.c && mkdir out && umask 027 && tar -xvvf a.tar -C out --strip-components=1 && test ! out/run.sh -nt dir/run.sh
+!tar -cf a.tar t nonl && mkdir out && printf keep > out/t && tar -xkf a.tar -C out
+!tar -cf a.tar -C dir a.c run.sh && mkdir out && printf keep > out/run.sh && tar -xvf a.tar --skip-old-files -C out
+!tar -cf a.tar dir/sub long && zstd -q -T1 a.tar && mkdir out && tar --zstd -xf a.tar.zst -C out && tar tf a.tar.zst
+!name=$(printf '%0110d' 1) && cp -p bin "$name" && tar -czf a.tgz "$name" dir/run.sh && mkdir out && tar -xzf a.tgz -C out && cmp bin "out/$name" && tar -tf a.tgz

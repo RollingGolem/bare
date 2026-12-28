@@ -1,0 +1,224 @@
+// One independent RFC 8878 frame. Keep enough history for matches plus a complete tar read.
+use super::*;
+mod checksum;
+mod entropy;
+use entropy::{Bits, Fse, Huffman};
+
+pub const MAGIC: &[u8] = b"\x28\xb5\x2f\xfd";
+
+fn take<'a>(src: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (part, rest) = src.split_at_checked(n)?;
+    *src = rest;
+    Some(part)
+}
+fn byte(src: &mut &[u8]) -> Option<u8> { let (&b, rest) = src.split_first()?; *src = rest; Some(b) }
+fn little(src: &mut &[u8], n: usize) -> Option<usize> {
+    let mut b = [0; 8];
+    b[..n].copy_from_slice(take(src, n)?);
+    Some(usize::from_le_bytes(b))
+}
+
+pub struct Decoder {
+    first: usize, end: usize, window: usize, size: Option<usize>, check: bool,
+    pos: usize, block: Vec<u8>, last: bool, state: Tables, hash: [u64; 4],
+    base: usize, data: Vec<u8>,
+}
+impl Decoder {
+    pub fn new(start: usize, len: usize, mut header: &[u8], extract: bool) -> Option<Box<Self>> {
+        let end = start.checked_add(len)?;
+        let available = header.len();
+        if take(&mut header, 4)? != MAGIC { return None; }
+        let flags = byte(&mut header)?;
+        if flags & 0x1b != 0 { return None; } // reserved bits or dictionary
+        let single = flags & 32 != 0;
+        let desc = if single { 0 } else { byte(&mut header)? };
+        let width = [single as usize, 2, 4, 8][(flags >> 6) as usize];
+        let size = if width == 0 { None } else {
+            let n = little(&mut header, width)? + if width == 2 { 256 } else { 0 };
+            if n > MAX_FRAME { return None; }
+            Some(n)
+        };
+        let window = if single { size? } else { (8 + (desc & 7) as usize) << (7 + (desc >> 3)) };
+        if window == 0 || window > 8 << 20 { return None; }
+        let first = start + (available - header.len());
+        // Retain small frames for extraction so a verified payload never needs a second decode.
+        let capacity = match size {
+            Some(n) if extract && n <= CACHE => n,
+            _ => (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(MAX_FRAME)),
+        };
+        Some(Box::new(Self {
+            first, end, window, size, check: flags & 4 != 0, pos: first, last: false,
+            state: Tables::new(), hash: checksum::SEED, block: Vec::new(), base: 0,
+            data: Vec::with_capacity(capacity),
+        }))
+    }
+    pub fn bytes(&mut self, fd: i32, pos: usize, n: usize) -> Option<&[u8]> {
+        if n > BUFFER { return None; }
+        let end = pos.checked_add(n)?;
+        if pos < self.base {
+            self.pos = self.first;
+            self.last = false;
+            self.base = 0;
+            self.data.clear();
+            self.state = Tables::new();
+            self.hash = checksum::SEED;
+        }
+        while end > self.base + self.data.len() { self.more(fd)?; }
+        self.data.get(pos.checked_sub(self.base)?..end - self.base)
+    }
+    pub fn verify(&mut self, fd: i32) -> Option<()> {
+        while !self.last { self.more(fd)?; }
+        Some(())
+    }
+    fn more(&mut self, fd: i32) -> Option<()> {
+        if self.last || self.end - self.pos < 3 { return None; }
+        let mut head = [0; 4];
+        pread(fd, self.pos, &mut head[..3]).ok()?;
+        self.pos += 3;
+        let h = u32::from_le_bytes(head) as usize;
+        let (k, size) = ((h >> 1) & 3, h >> 3);
+        let max = BUFFER.min(self.window);
+        let packed = if k == 1 { 1 } else { size };
+        if k == 3 || size > max || packed > self.end - self.pos { return None; }
+        self.block.resize(packed, 0);
+        pread(fd, self.pos, &mut self.block).ok()?;
+        self.pos += packed;
+        let total = self.base + self.data.len();
+        let limit = self.size.unwrap_or(MAX_FRAME);
+        let space = (limit - total).min(max);
+        let keep = self.window.max(BUFFER);
+        if self.data.len() + space > self.data.capacity() && self.data.len() > keep {
+            let discard = self.data.len() - keep;
+            self.data.copy_within(discard.., 0);
+            self.data.truncate(keep);
+            self.base += discard;
+        }
+        let start = self.data.len();
+        match k {
+            0 if size <= space => self.data.extend_from_slice(&self.block),
+            1 if size <= space => self.data.resize(start + size, self.block[0]),
+            2 => self.state.decode(&self.block, &mut self.data, start + space, self.window)?,
+            _ => return None,
+        }
+        if self.check { checksum::update(&mut self.hash, &self.data[start - total % 32..]); }
+        self.last = h & 1 != 0;
+        if self.last {
+            let n = self.base + self.data.len();
+            if self.size.is_some_and(|s| n != s) || self.end - self.pos != 4 * self.check as usize { return None; }
+            if self.check {
+                let tail = &self.data[self.data.len() - n % 32..];
+                pread(fd, self.pos, &mut head).ok()?;
+                if u32::from_le_bytes(head) != checksum::finish(self.hash, n, tail) { return None; }
+            }
+        }
+        Some(())
+    }
+}
+
+const LL: &[i16] = &[4,3,2,2,2,2,2,2,2,2,2,2,2,1,1,1,2,2,2,2,2,2,2,2,2,3,2,1,1,1,1,1,-1,-1,-1,-1];
+const ML: &[i16] = &[1,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1];
+const OF: &[i16] = &[1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1];
+
+struct Tables { ll: Fse, ml: Fse, off: Fse, huff: Huffman, recent: [usize; 3] }
+impl Tables {
+    fn new() -> Self {
+        Self { ll: Fse::default(), ml: Fse::default(), off: Fse::default(), huff: Huffman::default(), recent: [1, 4, 8] }
+    }
+    fn decode<'a>(&'a mut self, mut src: &'a [u8], out: &mut Vec<u8>, limit: usize, window: usize) -> Option<()> {
+        let mut literals = self.huff.literals(&mut src, limit - out.len())?;
+        let count = match byte(&mut src)? {
+            0 => {
+                if !src.is_empty() { return None; }
+                out.extend_from_slice(literals);
+                return Some(());
+            }
+            n @ 1..=127 => n as usize,
+            255 => little(&mut src, 2)? + 0x7f00,
+            n => ((n as usize - 128) << 8) + byte(&mut src)? as usize,
+        };
+        let mode = byte(&mut src)?;
+        if mode & 3 != 0 || count == 0 || count > (limit - out.len()) / 3 { return None; }
+        self.ll.set(&mut src, mode >> 6, LL, &LITERAL, 9)?;
+        self.off.set(&mut src, mode >> 4 & 3, OF, &OFFSET, 8)?;
+        self.ml.set(&mut src, mode >> 2 & 3, ML, &MATCH, 9)?;
+        let mut bits = Bits::new(src)?;
+        let mut ls = bits.take(self.ll.log)?;
+        let mut os = bits.take(self.off.log)?;
+        let mut ms = bits.take(self.ml.log)?;
+        let mut at = out.len();
+        out.resize(limit, 0);
+        for i in 0..count {
+            let l = *self.ll.table.get(ls)?;
+            let o = *self.off.table.get(os)?;
+            let m = *self.ml.table.get(ms)?;
+            if o.extra > 23 { return None; } // a larger offset exceeds the supported window
+            let ([x, y, z], [u, v, w]) = bits.sequence(o, m, l, i + 1 < count)?;
+            let code = o.value as usize + x;
+            let len = m.value as usize + y;
+            let lit = l.value as usize + z;
+            ls = l.base as usize + u;
+            ms = m.base as usize + v;
+            os = o.base as usize + w;
+            let [a, b, c] = self.recent;
+            self.recent = if code > 3 { [code - 3, a, b] } else {
+                match code + (lit == 0) as usize {
+                    1 => [a, b, c], 2 => [b, a, c], 3 => [c, a, b], _ => [a.checked_sub(1)?, a, b],
+                }
+            };
+            let offset = self.recent[0];
+            if offset == 0 || offset > window || lit + len > limit - at || lit > literals.len() { return None; }
+            if lit != 0 {
+                if lit <= 16 && literals.len() >= 16 && at + 16 <= limit {
+                    out[at..at + 16].copy_from_slice(&literals[..16]);
+                } else { out[at..at + lit].copy_from_slice(&literals[..lit]); }
+                literals = &literals[lit..];
+                at += lit;
+            }
+            let from = at.checked_sub(offset)?;
+            if len <= 16 && offset >= 16 && at + 16 <= limit { out.copy_within(from..from + 16, at); }
+            else if len <= offset { out.copy_within(from..from + len, at); }
+            else if offset == 1 { let b = out[from]; out[at..at + len].fill(b); }
+            else {
+                let mut to = at;
+                while to < at + len {
+                    let n = (at + len - to).min(to - from);
+                    out.copy_within(from..from + n, to);
+                    to += n;
+                }
+            }
+            at += len;
+        }
+        if bits.left != 0 || literals.len() > limit - at { return None; }
+        out.truncate(at);
+        out.extend_from_slice(literals);
+        Some(())
+    }
+}
+const OFFSET: [(u32, u8); 32] = {
+    let mut table = [(0, 0); 32];
+    let mut i = 0;
+    while i < 32 { table[i] = (1 << i, i as u8); i += 1; }
+    table
+};
+const LITERAL: [(u32, u8); 36] = lengths(false);
+const MATCH: [(u32, u8); 53] = lengths(true);
+const fn lengths<const N: usize>(matched: bool) -> [(u32, u8); N] {
+    let mut table = [(0, 0); N];
+    let (direct, bias) = if matched { (32, 3) } else { (16, 0) };
+    let mut code = 0;
+    while code < N {
+        table[code] = if code < direct { ((code + bias) as u32, 0) }
+        else if code < if matched { 43 } else { 25 } {
+            let i = code - direct;
+            let extra = [1,1,1,1,2,2,3,3,4,4,5][i];
+            let start = [0,2,4,6,8,12,16,24,32,48,64][i];
+            ((direct + bias + start) as u32, extra)
+        } else {
+            let n = code - if matched { 36 } else { 19 };
+            ((1 << n) + bias as u32, n as u8)
+        };
+        code += 1;
+    }
+    table
+}

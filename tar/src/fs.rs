@@ -1,0 +1,141 @@
+// All paths derived from archive bytes are relative to an open directory.
+use super::*;
+
+pub const CWD: i32 = -100;
+pub const DIRECTORY: i32 = 0o200000;
+pub const PATH: i32 = 0o10000000;
+pub const SYM: u32 = 0o120000;
+const REGULAR: u64 = 1 << 32; // OPENAT2_REGULAR, rejects devices and pipes at open
+const BENEATH: u64 = 0x0d; // RESOLVE_BENEATH | NO_SYMLINKS | NO_XDEV
+const AT_EMPTY: usize = 0x1000;
+pub type Io<T> = Result<T, i32>;
+pub type Id = (u64, u64);
+pub fn id(s: &Stat) -> Id { (s.dev, s.ino) }
+pub fn kind(s: &Stat) -> u32 { s.mode & sys::S_IFMT }
+pub fn check(r: isize) -> Io<usize> { if r < 0 { Err(-r as i32) } else { Ok(r as usize) } }
+
+pub fn privileged() -> bool {
+    let mut h = [0x20080522u32, 0];
+    let mut cap = [0u32; 6];
+    unsafe {
+        sys::geteuid() == 0 || sys::geteuid() != sys::getuid() || sys::getegid() != sys::getgid()
+            || rt::call(125, h.as_mut_ptr() as usize, cap.as_mut_ptr() as usize, 0, 0, 0, 0) != 0
+            || cap[0] | cap[1] | cap[3] | cap[4] != 0
+    }
+}
+
+pub struct Fd(pub i32);
+impl Drop for Fd {
+    fn drop(&mut self) { if self.0 >= 0 { unsafe { sys::close(self.0); } } }
+}
+
+pub fn open(dir: i32, path: &[u8], flags: i32, mode: u32) -> Io<Fd> {
+    let p = sys::cstr(path);
+    check(unsafe { rt::call(257, dir as usize, p.as_ptr() as usize, (flags | sys::O_CLOEXEC) as usize, mode as usize, 0, 0) }).map(|n| Fd(n as i32))
+}
+fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
+    let how = [flags | sys::O_CLOEXEC as u64, mode as u64, resolve];
+    let p = sys::cstr(path);
+    check(unsafe { rt::call(437, dir as usize, p.as_ptr() as usize, how.as_ptr() as usize, 24, 0, 0) }).map(|n| Fd(n as i32))
+}
+pub fn regular(dir: i32, path: &[u8], confined: bool) -> Io<Fd> {
+    open2(dir, path, REGULAR, 0, if confined { 0x0c } else { 0 })
+}
+pub fn root(dirs: &[Arg]) -> Io<Fd> {
+    let mut base = Fd(CWD);
+    for path in dirs { base = open(base.0, path, DIRECTORY | PATH, 0)?; }
+    if base.0 == CWD { open(CWD, b".", DIRECTORY | PATH, 0) } else { Ok(base) }
+}
+
+impl Fd {
+    pub fn finish(mut self) -> Io<()> {
+        if unsafe { sys::close(core::mem::replace(&mut self.0, -1)) } == 0 { Ok(()) } else { Err(sys::errno()) }
+    }
+    pub fn stat(&self) -> Io<Stat> { sys::do_fstat(self.0).ok_or_else(sys::errno) }
+    pub fn beneath(&self, name: &[u8], flags: i32, mode: u32) -> Io<Fd> {
+        open2(self.0, name, flags as u64, mode, BENEATH)
+    }
+    pub fn source_dir(&self, name: &[u8], flags: i32) -> Io<Fd> {
+        open2(self.0, name, (DIRECTORY | flags) as u64, 0, 0x0c)
+    }
+    pub fn dir(&self, name: &[u8]) -> Io<Fd> { self.beneath(name, PATH | DIRECTORY, 0) }
+    pub fn plain(&self) -> Option<()> {
+        if unsafe { sys::faccessat(self.0, c"".as_ptr().cast(), 3, AT_EMPTY as i32 | 0x200) } != 0 { return None; }
+        let dir = open(self.0, b".", DIRECTORY, 0).ok()?;
+        for key in [b"system.posix_acl_default\0".as_slice(), b"system.posix_acl_access\0"] {
+            let r = unsafe { rt::call(193, dir.0 as usize, key.as_ptr() as usize, 0, 0, 0, 0) };
+            if !matches!(r, -61 | -95) { return None; }
+        }
+        Some(())
+    }
+    pub fn entries(&self, limit: usize) -> Option<Vec<u8>> {
+        let mut data = Vec::<u8>::with_capacity(limit.min(8192));
+        loop {
+            let at = data.len();
+            if data.capacity() - at < 512 {
+                if limit - at < 512 { return None; }
+                data.reserve_exact(limit.min(data.capacity() * 2) - at);
+            }
+            let n = unsafe { rt::call(217, self.0 as usize, data.as_mut_ptr().add(at) as usize, data.capacity().min(limit) - at, 0, 0, 0) };
+            if n == 0 { return Some(data); }
+            if n < 0 { return None; }
+            unsafe { data.set_len(at + n as usize); }
+        }
+    }
+    pub fn mkdir(&self, leaf: &[u8], mode: u32) -> Io<()> {
+        let p = sys::cstr(leaf);
+        check(unsafe { rt::call(258, self.0 as usize, p.as_ptr() as usize, mode as usize, 0, 0, 0) }).map(drop)
+    }
+    pub fn link(&self, parent: &Fd, leaf: &[u8]) -> Io<()> {
+        let p = sys::cstr(leaf);
+        check(unsafe { rt::call(265, self.0 as usize, c"".as_ptr() as usize, parent.0 as usize, p.as_ptr() as usize, AT_EMPTY, 0) }).map(drop)
+    }
+    pub fn fifo(&self, leaf: &[u8], mode: u32) -> Io<()> {
+        let p = sys::cstr(leaf);
+        check(unsafe { rt::call(259, self.0 as usize, p.as_ptr() as usize, (mode | sys::S_IFIFO) as usize, 0, 0, 0) }).map(drop)
+    }
+    pub fn symlink(&self, target: &[u8], leaf: &[u8]) -> Io<()> {
+        let (t, p) = (sys::cstr(target), sys::cstr(leaf));
+        check(unsafe { rt::call(266, t.as_ptr() as usize, self.0 as usize, p.as_ptr() as usize, 0, 0, 0) }).map(drop)
+    }
+    pub fn readlink(&self, leaf: &[u8]) -> Io<Vec<u8>> {
+        let mut v = Vec::<u8>::with_capacity(4096);
+        let p = sys::cstr(leaf);
+        let n = check(unsafe { rt::call(267, self.0 as usize, p.as_ptr() as usize, v.as_mut_ptr() as usize, v.capacity(), 0, 0) })?;
+        if n == v.capacity() { return Err(36); }
+        unsafe { v.set_len(n); }
+        Ok(v)
+    }
+    pub fn chmod(&self, mode: u32) -> Io<()> {
+        check(unsafe { rt::call(452, self.0 as usize, c"".as_ptr() as usize, mode as usize, AT_EMPTY, 0, 0) }).map(drop)
+    }
+    pub fn mtime(&self, t: sys::Timespec) -> Io<()> {
+        let pair = [0, 0x3ffffffe, t.sec, t.nsec]; // UTIME_OMIT for atime
+        check(unsafe { rt::call(280, self.0 as usize, c"".as_ptr() as usize, pair.as_ptr() as usize, AT_EMPTY | 0x100, 0, 0) }).map(drop)
+    }
+}
+
+pub fn pread(fd: i32, mut offset: usize, mut buf: &mut [u8]) -> Io<()> {
+    while !buf.is_empty() {
+        let n = unsafe { rt::call(17, fd as usize, buf.as_mut_ptr() as usize, buf.len(), offset, 0, 0) };
+        if n == -4 { continue; }
+        let n = check(n)?;
+        if n == 0 { return Err(5); }
+        buf = &mut buf[n..];
+        offset += n;
+    }
+    Ok(())
+}
+
+/// Return the prefix sent in-kernel. The caller copies the rest on unsupported filesystems.
+pub fn send(src: i32, dst: i32, mut offset: usize, size: usize) -> Io<usize> {
+    let mut done = 0;
+    while done < size {
+        let n = unsafe { rt::call(40, dst as usize, src as usize, &mut offset as *mut _ as usize, (size - done).min(1 << 30), 0, 0) };
+        if n == -4 { continue; }
+        if matches!(n, -22 | -38 | -95) { break; }
+        if n == 0 { return Err(5); }
+        done += check(n)?;
+    }
+    Ok(done)
+}
