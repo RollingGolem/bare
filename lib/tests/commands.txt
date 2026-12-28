@@ -122,6 +122,8 @@ nproc
 numfmt --to=iec <numbers
 nvidia-smi -L
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits
+objdump -pTR /usr/lib64/libz.so.1
+objdump -WN -d -Mintel ORIG/objdump
 od -Ax -tx1 small
 paste text other
 patch -s --dry-run -i change.diff

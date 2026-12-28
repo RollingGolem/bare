@@ -252,7 +252,8 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut bzip_ready = false;
     let zstd = sys::cstr(format!("{reference}/zstd").as_bytes());
     for case in include_str!("commands.txt").lines() {
-        let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
+        let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string())
+            .replace("ORIG/", &format!("{reference}/")).replace("WORKDIR", &dir);
         let words: Vec<_> = if case.starts_with("sqlite3 ") { expanded.splitn(3, ' ').collect() }
             else { expanded.split_ascii_whitespace().collect() };
         let tool = words[0];

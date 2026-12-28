@@ -28,6 +28,7 @@ pub mod mode;
 pub mod mounts;
 pub mod names;
 pub mod nvidia;
+pub mod objdump;
 pub mod objects;
 pub mod pager;
 pub mod paste;

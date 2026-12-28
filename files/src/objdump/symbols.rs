@@ -1,7 +1,7 @@
 use super::*;
 
 const ABS: u16 = 0xfff1;
-const COMMON: u16 = 0xfff2;
+pub(super) const COMMON: u16 = 0xfff2;
 const RELOC_HEADER: &[u8] = b"OFFSET           TYPE              VALUE\n";
 
 #[derive(Clone, Copy, Default)]
@@ -54,12 +54,13 @@ impl<'a> Table<'a> {
         if !self.versions.indices.is_empty() {
             let v = half(&self.versions.indices, i*2);
             let id = (v & 0x7fff) as usize;
+            name.hidden = v & 0x8000 != 0;
             if id == 1 { name.version = b"Base"; }
             if id > 1 {
                 let &(version, import) = self.versions.names.get(id)?;
                 if version.is_empty() { return None; }
                 name.version = version;
-                name.hidden = import || v & 0x8000 != 0;
+                name.hidden |= import;
             }
         }
         Some((sym, section, name))
@@ -90,7 +91,7 @@ impl<'a> Table<'a> {
                 let start = out.buf.len();
                 if !name.version.is_empty() {
                     out.byte(if name.hidden { b'(' } else { b' ' }); out.put(name.version);
-                    out.byte(if name.hidden { b')' } else { b' ' });
+                    if name.hidden { out.byte(b')'); }
                 }
                 let used = out.buf.len()-start;
                 pad(&mut out.buf, 12, used, b' ');

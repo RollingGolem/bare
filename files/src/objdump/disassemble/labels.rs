@@ -28,8 +28,9 @@ impl<'a> Labels<'a> {
         let mut total = 0;
         for i in 1..tab.len() {
             let (sym, _, name) = tab.symbol(img, i)?;
-            if name.base.is_empty() || matches!(sym.sec, 0 | 0xff00..) || matches!(sym.info & 15, 4 | 6)
-                || sym.info & 15 == 3 && !img.elf.sections[sym.sec as usize].code() { continue; }
+            // Absolute version symbols can precede the first address in a shared object.
+            if name.base.is_empty() || matches!(sym.sec, 0 | symbols::COMMON) || matches!(sym.info & 15, 4 | 6)
+                || sym.info & 15 == 3 && !img.elf.sections.get(sym.sec as usize).is_some_and(Section::code) { continue; }
             total += name.base.len();
             if total > LIMIT { return None; }
             labels.list.push(Label { name, sec: sym.sec as usize, addr: sym.value, size: sym.size, info: sym.info });
