@@ -1,0 +1,6 @@
+lscpu -p
+lscpu -a -y -J -e=CPU,NODE,SOCKET,CORE,CACHE,ONLINE,MODELNAME
+lscpu --caches --output-all --bytes --json
+lscpu --extended=CPU,CORE,unknown
+lscpu -b -c -e
+lscpu --sysroot=void
