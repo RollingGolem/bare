@@ -9,11 +9,23 @@ fn image(path: &Path) -> (u64, u64) {
     assert_eq!(word(16), 3, "{} must be PIE", path.display());
     let mut relro = None;
     let mut stack = false;
+    let mut dynamic = None;
     for n in 0..word(56) {
         let at = addr(32) as usize + n * word(54);
         let flags = word(at + 4);
         match addr(at) as u32 {
             1 => assert_ne!(flags & 3, 3, "writable executable segment"),
+            2 => {
+                let off = addr(at + 8) as usize;
+                let size = addr(at + 32) as usize;
+                let now = (off..off + size).step_by(16).any(|i| match addr(i) {
+                    30 => addr(i + 8) & 8 != 0,         // DF_BIND_NOW
+                    0x6ffffffb => addr(i + 8) & 1 != 0, // DF_1_NOW
+                    _ => false,
+                });
+                assert!(now, "missing BIND_NOW on {}", path.display());
+                dynamic = Some((addr(at + 16), addr(at + 40)));
+            }
             3 => panic!("unexpected ELF interpreter"),
             0x6474e551 => stack = flags & 1 == 0,
             0x6474e552 => relro = Some((addr(at + 16), addr(at + 40))),
@@ -21,7 +33,10 @@ fn image(path: &Path) -> (u64, u64) {
         }
     }
     assert!(stack);
-    relro.filter(|&(_, len)| len != 0).expect("missing RELRO")
+    let (start, len) = relro.expect("missing RELRO");
+    let (at, size) = dynamic.expect("missing dynamic section");
+    assert!(start <= at && at + size <= start + len, "dynamic section outside RELRO");
+    (start, len)
 }
 
 #[test]
@@ -30,6 +45,7 @@ fn static_pie_protects_relocations_before_dispatch() {
     let separate = Command::new(bin.join("bare")).args(["--list", "separate"]).output().unwrap();
     assert!(separate.status.success());
     for tool in std::str::from_utf8(&separate.stdout).unwrap().lines() { image(&bin.join(tool)); }
+    if bin.join("agentsh").exists() { image(&bin.join("agentsh")); }
     let exe = bin.join("bare").canonicalize().unwrap();
     let (at, len) = image(&exe);
     let mut child = Command::new(bin.join("cat")).env("BARE_ONLY", "1")
@@ -38,6 +54,11 @@ fn static_pie_protects_relocations_before_dispatch() {
     child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
     let maps = fs::read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
     assert!(child.wait().unwrap().success());
+    for line in maps.lines() {
+        let mode = line.split_ascii_whitespace().nth(1).unwrap();
+        assert!(!mode.contains("wx"), "{line}");
+        if line.ends_with("[stack]") { assert!(!mode.contains('x'), "{line}"); }
+    }
     let ranges: Vec<_> = maps.lines().filter(|line| line.ends_with(exe.to_str().unwrap())).map(|line| {
         let mut fields = line.split_ascii_whitespace();
         let (a,b) = fields.next().unwrap().split_once('-').unwrap();
