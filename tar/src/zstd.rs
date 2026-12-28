@@ -49,7 +49,7 @@ impl Decoder {
         Some(Box::new(Self {
             first, end, window, size, check: flags & 4 != 0, pos: first, last: false,
             state: Tables::new(), hash: checksum::SEED, block: Vec::new(), base: 0,
-            data: Vec::with_capacity(capacity),
+            data: Vec::with_capacity(capacity + 16),
         }))
     }
     pub fn bytes(&mut self, fd: i32, pos: usize, n: usize) -> Option<&[u8]> {
@@ -87,7 +87,7 @@ impl Decoder {
         let limit = self.size.unwrap_or(MAX_FRAME);
         let space = (limit - total).min(max);
         let keep = self.window.max(BUFFER);
-        if self.data.len() + space > self.data.capacity() && self.data.len() > keep {
+        if self.data.len() + space + 16 > self.data.capacity() && self.data.len() > keep {
             let discard = self.data.len() - keep;
             self.data.copy_within(discard.., 0);
             self.data.truncate(keep);
@@ -126,7 +126,7 @@ impl Tables {
         Self { ll: Fse::default(), ml: Fse::default(), off: Fse::default(), huff: Huffman::default(), recent: [1, 4, 8] }
     }
     fn decode<'a>(&'a mut self, mut src: &'a [u8], out: &mut Vec<u8>, limit: usize, window: usize) -> Option<()> {
-        let mut literals = self.huff.literals(&mut src, limit - out.len())?;
+        let literals = self.huff.literals(&mut src, limit - out.len())?;
         let count = match byte(&mut src)? {
             0 => {
                 if !src.is_empty() { return None; }
@@ -142,16 +142,36 @@ impl Tables {
         self.ll.set(&mut src, mode >> 6, LL, &LITERAL, 9)?;
         self.off.set(&mut src, mode >> 4 & 3, OF, &OFFSET, 8)?;
         self.ml.set(&mut src, mode >> 2 & 3, ML, &MATCH, 9)?;
+        let seq = Sequences { tables: [&self.ll, &self.ml, &self.off], src, literals, count, limit, window };
+        if rt::cpu().seven_b & (1 << 8) != 0 {
+            unsafe { seq.bmi2(&mut self.recent, out) }
+        } else { seq.expand(&mut self.recent, out) }
+    }
+}
+
+struct Sequences<'a> {
+    tables: [&'a Fse; 3], src: &'a [u8], literals: &'a [u8], count: usize, limit: usize, window: usize,
+}
+impl Sequences<'_> {
+    #[target_feature(enable = "bmi2")]
+    unsafe fn bmi2(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
+        self.expand(recent, out)
+    }
+    #[inline(always)]
+    fn expand(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
+        let Self { tables: [ll, ml, off], src, mut literals, count, limit, window } = self;
         let mut bits = Bits::new(src)?;
-        let mut ls = bits.take(self.ll.log)?;
-        let mut os = bits.take(self.off.log)?;
-        let mut ms = bits.take(self.ml.log)?;
+        let mut ls = bits.take(ll.log)?;
+        let mut os = bits.take(off.log)?;
+        let mut ms = bits.take(ml.log)?;
         let mut at = out.len();
-        out.resize(limit, 0);
+        // Up to 16 initialized bytes beyond the logical block permit fixed-width short copies.
+        out.resize(limit + 16, 0);
+        let mut offsets = *recent;
         for i in 0..count {
-            let l = *self.ll.table.get(ls)?;
-            let o = *self.off.table.get(os)?;
-            let m = *self.ml.table.get(ms)?;
+            let l = *ll.table.get(ls)?;
+            let o = *off.table.get(os)?;
+            let m = *ml.table.get(ms)?;
             if o.extra > 23 { return None; } // a larger offset exceeds the supported window
             let ([x, y, z], [u, v, w]) = bits.sequence(o, m, l, i + 1 < count)?;
             let code = o.value as usize + x;
@@ -160,24 +180,28 @@ impl Tables {
             ls = l.base as usize + u;
             ms = m.base as usize + v;
             os = o.base as usize + w;
-            let [a, b, c] = self.recent;
-            self.recent = if code > 3 { [code - 3, a, b] } else {
+            let [a, b, c] = offsets;
+            offsets = if code > 3 { [code - 3, a, b] } else {
                 match code + (lit == 0) as usize {
                     1 => [a, b, c], 2 => [b, a, c], 3 => [c, a, b], _ => [a.checked_sub(1)?, a, b],
                 }
             };
-            let offset = self.recent[0];
+            let offset = offsets[0];
             if offset == 0 || offset > window || lit + len > limit - at || lit > literals.len() { return None; }
             if lit != 0 {
-                if lit <= 16 && literals.len() >= 16 && at + 16 <= limit {
-                    out[at..at + 16].copy_from_slice(&literals[..16]);
+                if (lit <= 16) & (literals.len() >= 16) {
+                    unsafe { core::ptr::copy_nonoverlapping(literals.as_ptr(), out.as_mut_ptr().add(at), 16); }
                 } else { out[at..at + lit].copy_from_slice(&literals[..lit]); }
                 literals = &literals[lit..];
                 at += lit;
             }
             let from = at.checked_sub(offset)?;
-            if len <= 16 && offset >= 16 && at + 16 <= limit { out.copy_within(from..from + 16, at); }
-            else if len <= offset { out.copy_within(from..from + len, at); }
+            if (len <= 16) & (offset >= 16) {
+                unsafe {
+                    let p = out.as_mut_ptr();
+                    core::ptr::copy_nonoverlapping(p.add(from), p.add(at), 16);
+                }
+            } else if len <= offset { out.copy_within(from..from + len, at); }
             else if offset == 1 { let b = out[from]; out[at..at + len].fill(b); }
             else {
                 let mut to = at;
@@ -189,6 +213,7 @@ impl Tables {
             }
             at += len;
         }
+        *recent = offsets;
         if bits.left != 0 || literals.len() > limit - at { return None; }
         out.truncate(at);
         out.extend_from_slice(literals);

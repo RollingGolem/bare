@@ -16,16 +16,32 @@ impl<'a> Bits<'a> {
         if n < 8 { self.head.wrapping_shl((64 - self.left) as u32) }
         else { u64::from_le_bytes(self.bytes[n - 8..n].try_into().unwrap()) << (8 * n - self.left) }
     }
+    // Called with at least 57 bits remaining, so the ending byte has seven predecessors.
+    #[inline(always)]
+    unsafe fn word(&self) -> usize {
+        self.bytes.as_ptr().add(self.left.div_ceil(8) - 8).cast::<usize>().read_unaligned()
+    }
+    #[inline(always)]
+    unsafe fn marked(&self) -> usize { (self.word() << (self.left.wrapping_neg() & 7)) | 1 }
     #[inline(always)]
     pub fn sequence(&mut self, o: Step, m: Step, l: Step, more: bool) -> Option<([usize; 3], [usize; 3])> {
         let added = o.extra + m.extra + l.extra;
         let states = if more { l.bits + m.bits + o.bits } else { 0 };
-        let (v, w) = if added + states <= 56 {
-            let all = self.take(added + states)?;
+        let total = added + states;
+        let (v, w) = if total <= 56 && self.left >= 57 {
+            let n = self.left.div_ceil(8);
+            let word = unsafe { self.word() };
+            self.left -= total as usize;
+            let all = word.wrapping_shr((self.left + 64 - 8 * n) as u32) & ((1 << total) - 1);
             (all >> states, all & ((1 << states) - 1))
-        } else { (self.take(added)?, self.take(states)?) };
+        } else { self.long_sequence(added, states)? };
         let split = |v: usize, a: u8, b: u8| [v >> (a+b), (v >> b) & ((1 << a) - 1), v & ((1 << b) - 1)];
-        Some((split(v, m.extra, l.extra), split(w, m.bits, o.bits)))
+        let xyz = if m.extra | l.extra == 0 { [v, 0, 0] } else { split(v, m.extra, l.extra) };
+        Some((xyz, split(w, m.bits, o.bits)))
+    }
+    #[cold]
+    fn long_sequence(&mut self, added: u8, states: u8) -> Option<(usize, usize)> {
+        Some((self.take(added)?, self.take(states)?))
     }
     #[inline(always)]
     pub fn take(&mut self, n: u8) -> Option<usize> {
@@ -208,6 +224,27 @@ impl Huffman {
         }
         (bits.left == 0).then_some(())
     }
+    // At depth five every eleven-bit prefix yields two symbols.
+    #[target_feature(enable = "bmi2")]
+    unsafe fn doubles(table: &[u32; 2048], bits: &mut [Bits; 4], dst: &mut [u8], part: usize) -> usize {
+        let mut pos = 0;
+        while pos + 10 <= dst.len() - part * 3 &&
+              bits[0].left >= 57 && bits[1].left >= 57 && bits[2].left >= 57 && bits[3].left >= 57 {
+            // A marker in bit zero tracks the number of bits consumed by five lookups.
+            let mut words = [bits[0].marked(), bits[1].marked(), bits[2].marked(), bits[3].marked()];
+            macro_rules! emit {
+                ($i:literal) => {{
+                    let x = table[(words[$i] >> 53) as usize];
+                    dst.as_mut_ptr().add(pos + $i * part).cast::<u16>().write_unaligned((x >> 8) as u16);
+                    words[$i] <<= x as u8;
+                }};
+            }
+            macro_rules! round { () => { emit!(0); emit!(1); emit!(2); emit!(3); pos += 2; }; }
+            round!(); round!(); round!(); round!(); round!();
+            for i in 0..4 { bits[i].left -= words[i].trailing_zeros() as usize; }
+        }
+        pos
+    }
     // The front eleven bits often identify two symbols. Four independent streams hide lookup latency.
     fn four(&mut self, mut block: &[u8], n: usize) -> Option<()> {
         let part = n.div_ceil(4);
@@ -226,26 +263,32 @@ impl Huffman {
                     let a = self.codes[i >> shift] as u32;
                     let b = self.codes[((i << (a >> 8)) & 2047) >> shift] as u32;
                     let both = (a >> 8) + (b >> 8);
-                    *pair = if both <= 11 { (a & 255) | (b & 255) << 8 | both << 16 | 2 << 24 }
-                        else { (a & 255) | (a >> 8) << 16 | 1 << 24 };
+                    *pair = if both <= 11 { (a & 255) << 8 | (b & 255) << 16 | both | 2 << 24 }
+                        else { (a & 255) << 8 | (a >> 8) | 1 << 24 };
                 }
             }
             let table: &[u32; 2048] = self.pairs.as_slice().try_into().unwrap();
-            while (0..4).all(|i| bits[i].left >= 55 && at[i] + 10 <= end[i]) {
-                let mut words = [bits[0].top(), bits[1].top(), bits[2].top(), bits[3].top()];
+            if self.shift >= 59 && rt::cpu().seven_b & (1 << 8) != 0 {
+                let count = unsafe { Self::doubles(table, &mut bits, &mut self.literals, part) };
+                for i in 0..4 { at[i] += count; }
+            }
+            while (0..4).all(|i| bits[i].left >= 57 && at[i] + 10 <= end[i]) {
+                // The low bit records how many of the upper 55 bits we used.
+                let mut words = unsafe { [bits[0].marked(), bits[1].marked(), bits[2].marked(), bits[3].marked()] };
                 for _ in 0..5 {
                     macro_rules! emit {
                         ($i:literal) => {{
                             let x = table[(words[$i] >> 53) as usize];
-                            self.literals[at[$i]..at[$i] + 2].copy_from_slice(&(x as u16).to_le_bytes());
+                            // Ten bytes of room per stream, five writes advancing by one or two.
+                            unsafe { self.literals.as_mut_ptr().add(at[$i]).cast::<u16>().write_unaligned((x >> 8) as u16); }
                             at[$i] += (x >> 24) as usize;
-                            let width = (x >> 16) as u8;
+                            let width = x as u8;
                             words[$i] <<= width;
-                            bits[$i].left -= width as usize;
                         }};
                     }
                     emit!(0); emit!(1); emit!(2); emit!(3);
                 }
+                for i in 0..4 { bits[i].left -= words[i].trailing_zeros() as usize; }
             }
         }
         for i in 0..4 {
