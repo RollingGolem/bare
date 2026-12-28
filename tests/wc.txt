@@ -1,0 +1,13 @@
+wc t nonl empty bin utf
+wc -c t nonl missing dir
+wc -lmwLc t zero bin utf nonl
+wc -w --total=only t t empty
+wc --total=never -L num long
+wc -l --total=always /dev/null
+printf 't\0nonl\0empty\0' | wc -lm --files0-from=-
+printf 't\0-\0\0missing\0' | wc --files0-from=-
+wc --total=a
+wc --files0-from=t t
+wc -c - - < t
+printf 'a\tb\r\f\v\xC2\xA0一\xFF\xC2' | wc -cmwlL
+(printf '%063d' 0; printf '街\tA\xF4\x90\x80\x80\n'; cat long) | wc -lcwmL

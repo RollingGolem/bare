@@ -7,6 +7,7 @@ pub mod du;
 pub mod head;
 pub mod ls;
 pub mod tail;
+pub mod wc;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 
