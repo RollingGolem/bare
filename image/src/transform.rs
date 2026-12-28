@@ -1,0 +1,94 @@
+use super::*;
+use png::Png;
+use bare::path;
+
+pub struct Image {
+    pub w: usize, pub h: usize, pub pixels: Vec<Pixel>,
+    pub alpha: bool, pub bg: Pixel, pub chrm: bool,
+    pub page: [usize; 4], pub phys: Option<[u8;9]>, pub dates: Option<(i64,i64)>,
+    pub strip: bool,
+}
+
+fn number(s: &[u8]) -> Option<usize> {
+    if s.is_empty() || s.len() > 5 || !s.iter().all(u8::is_ascii_digit) { return None; }
+    let n = s.iter().fold(0, |n,&c| n*10 + (c-b'0') as usize);
+    (n <= 32768).then_some(n)
+}
+
+fn crop(geo: &[u8]) -> Option<[usize;4]> {
+    let mut words = geo.split(|&c| c == b'+');
+    let size = words.next()?;
+    let i = rt::memchr(size, b'x')?;
+    let (w,h) = (number(&size[..i])?,number(&size[i+1..])?);
+    let (x,y) = (number(words.next()?)?,number(words.next()?)?);
+    (words.next().is_none() && w > 0 && h > 0).then_some([x,y,w,h])
+}
+
+fn allocate(w: usize, h: usize, bg: Pixel) -> Option<Vec<Pixel>> {
+    let len = w.checked_mul(h)?;
+    if len == 0 || len > MAX_PIXELS || w > 32768 || h > 32768 { return None; }
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(len).ok()?;
+    pixels.resize(len, bg);
+    Some(pixels)
+}
+
+fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
+    let strip = args.last().copied() == Some(b"-strip");
+    if strip { args = &args[..args.len()-1]; }
+    let reset = args.last().copied() == Some(b"+repage");
+    if reset { args = &args[..args.len()-1]; }
+    let (files, rect, side) = match args {
+        [path, b"-crop", geo] if filename(path) => (&args[..1], Some(crop(geo)?), false),
+        [files @ .., op @ (b"+append" | b"-append")] if files.len() >= 2 => (files, None, op == b"+append"),
+        _ => return None,
+    };
+    let (mut w,mut h,mut total,mut size) = (0,0,0,0);
+    let mut inputs = Vec::new();
+    for &path in files {
+        let p = Png::read(path, false, crc)?;
+        total += p.w * p.h;
+        size += p.file.size;
+        if size > 96 << 20 || total > MAX_PIXELS || p.page != [p.w,p.h,0,0] { return None; }
+        if side { w += p.w; h = h.max(p.h); } else { w = w.max(p.w); h += p.h; }
+        inputs.push(p);
+    }
+    let first = &inputs[0];
+    let mut page = first.page;
+    if let Some([x,y,cw,ch]) = rect {
+        w = cw.min(w.checked_sub(x)?);
+        h = ch.min(h.checked_sub(y)?);
+        page = [first.w,first.h,x,y];
+    }
+    if reset { page = [w,h,0,0]; }
+    let mut image = Image {
+        w,h, pixels: allocate(w,h,first.bg?)?, alpha: inputs.iter().any(|p| p.alpha),
+        bg: first.bg?, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
+        dates: Some((first.file.ctime,first.file.mtime)), strip,
+    };
+    let mut at = 0;
+    for p in inputs {
+        let area = if let Some([x,y,_,_]) = rect { [x,y,w,h] } else { [0,0,p.w,p.h] };
+        p.decode(area, &mut image.pixels[at..], w)?;
+        at += if side { p.w } else { p.h*w };
+    }
+    Some(image)
+}
+
+// Keep output unnamed until the complete operation succeeds. Never replace a name.
+pub fn run(words: Args, crc: crc::Mode) -> Option<()> {
+    let (&dest,args) = words.split_last()?;
+    if !filename(dest) || !dest[dest.len().checked_sub(4)?..].eq_ignore_ascii_case(b".png") { return None; }
+    let (dir,leaf) = (path::dir(dest),cli::base(dest));
+    let base = fs::root(&[if dir.starts_with(b"/") { b"/" } else { b"." }]).ok()?;
+    let dir = if matches!(dir,b"/" | b".") { base } else { base.source_dir(dir.strip_prefix(b"/").unwrap_or(dir),fs::PATH).ok()? };
+    if !matches!(sys::stat_at(dir.0,&sys::cstr(leaf),false), Err(sys::ENOENT)) { return None; }
+    let mut image = render(args,crc)?;
+    let data = encode::png(&mut image,crc)?;
+    if !limits(1, data.len() as u64) { return None; }
+    let tmp = fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_RDWR, 0o666).ok()?;
+    sys::write_all(tmp.0,&data).ok()?;
+    tmp.link(&dir,leaf).ok()?;
+    if let Err(e) = tmp.finish() { cli::write_error(e); }
+    Some(())
+}
