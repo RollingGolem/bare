@@ -118,6 +118,8 @@ rm work/f
 rmdir work/dir
 rpm2archive -nfcpio core.rpm
 rpm2cpio core.rpm
+rsync -ai text work/copy
+rsync -anic text other
 sdiff -s text other
 seq 1000000
 setsid -w /bin/sh -c :

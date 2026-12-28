@@ -32,6 +32,7 @@ pub mod paths;
 pub mod procs;
 pub mod psmisc;
 pub mod readelf;
+pub mod rsync;
 pub mod sessions;
 pub mod sleep;
 pub mod sockets;

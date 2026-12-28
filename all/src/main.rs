@@ -115,6 +115,7 @@ static TOOLS: &[Tool] = &[
     ("rmdir", "coreutils", files::paths::main),
     ("rpm2archive", "rpm", archive::main),
     ("rpm2cpio", "alias", archive::main),
+    ("rsync", "rsync", files::rsync::main),
     ("sdiff", "diffutils", diff::main),
     ("sed", "bundled", sed::main),
     ("seq", "coreutils", files::values::main),
