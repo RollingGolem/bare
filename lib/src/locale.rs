@@ -130,64 +130,76 @@ pub fn is(k: u8, c: u32) -> bool {
 }
 
 // ---- collation ----
-struct Pat { more: Vec<i32>, l2: Vec<u32>, l3: Vec<u32> }
-/// (character, first level-1 weight, level-4 weight, pattern), by character.
-struct Table { pats: Vec<Pat>, e: Vec<(u32, u32, u32, u16)> }
-/// Unpacked the first time a non-ASCII character is collated. If threads race for it, one's work is kept.
-fn table() -> &'static Table {
-    static T: AtomicPtr<Table> = AtomicPtr::new(null_mut());
-    let t = T.load(Acquire);
-    if !t.is_null() { return unsafe { &*t }; }
-    let new = Box::into_raw(Box::new(unpack()));
-    match T.compare_exchange(null_mut(), new, AcqRel, Acquire) { Ok(_) => unsafe { &*new }, Err(t) => unsafe { drop(Box::from_raw(new)); &*t } }
-}
-fn unpack() -> Table {
-    let mut i = t::COLL;
-    let n = varint(&mut i);
-    let mut pats = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let (a, b, c) = (BLOB[i], BLOB[i + 1], BLOB[i + 2]);
-        i += 3;
-        pats.push(Pat { more: (0..a).map(|_| unzig(varint(&mut i))).collect(), l2: (0..b).map(|_| varint(&mut i)).collect(), l3: (0..c).map(|_| varint(&mut i)).collect() });
+#[derive(Clone, Copy, Default)]
+struct Weight { first: u16, rank: u16, pattern: u16 }
+impl Weight {
+    fn parts(self) -> (&'static [u8], &'static [u8], &'static [u8]) {
+        let i = t::COLL + self.pattern as usize;
+        let (primary, other) = BLOB[i+1..].split_at((BLOB[i] >> 4) as usize * 2);
+        let len = (BLOB[i] & 15) as usize;
+        (primary, &other[..len], &other[len..len*2])
     }
-    let n = varint(&mut i) as usize;
-    let mut e = Vec::with_capacity(n);
-    let (mut c, mut w1, mut w4) = (0i32, 0i32, 0u32);
-    while e.len() < n {
+}
+
+type Page = [Weight; 256];
+fn unpack(k: usize) -> Box<Page> {
+    let mut page = Box::new([Weight::default(); 256]);
+    let mut i = t::WEIGHTS + t::STARTS[k] as usize;
+    let (mut pos, mut w1, mut w4) = (0usize, 0i32, 0i32);
+    while i < t::WEIGHTS + t::STARTS[k+1] as usize {
         let b = BLOB[i];
         i += 1;
-        let dc = if b & 1 != 0 { 1 } else { unzig(varint(&mut i)) };
-        let d1 = match b >> 1 & 3 { 2 => unzig(varint(&mut i)), x => x as i32 };
-        let p = match b >> 3 & 7 { 7 => varint(&mut i), x => x as u32 };
-        let d4 = if b & 64 != 0 { varint(&mut i) } else { 1 };
+        let dc = if b & 1 != 0 { 1 } else { varint(&mut i) as usize };
+        let code = b >> 1 & 3;
+        let d1 = match code { 2 => unzig(varint(&mut i)), 3 => 0, x => x as i32 };
+        let p = match b >> 3 & 7 { 7 => varint(&mut i) as u16, x => t::COMMON[x as usize] };
+        let d4 = if b & 64 != 0 { unzig(varint(&mut i)) } else { 1 };
         let run = if b & 128 != 0 { varint(&mut i) } else { 1 };
         for _ in 0..run {
-            c += dc;
-            w4 += d4;
+            pos += dc;
             w1 += d1;
-            e.push((c as u32, if pats[p as usize].l2.is_empty() { 0 } else { w1 as u32 }, w4, p as u16));
+            w4 += d4;
+            let first = if code == 3 { 0 } else { w1 as u16 };
+            page[pos-1] = Weight { first, rank: w4 as u16, pattern: p };
         }
     }
-    e.sort_unstable();
-    Table { pats, e }
+    page
 }
-fn entry(c: u32) -> Option<&'static (u32, u32, u32, u16)> { let t = table(); t.e.binary_search_by_key(&c, |e| e.0).ok().map(|k| &t.e[k]) }
+/// Each Unicode page is decoded at most once per racing thread. Keep the winner.
+fn entry(c: u32) -> Option<Weight> {
+    static PAGES: [AtomicPtr<Page>; t::STARTS.len()-1] = [const { AtomicPtr::new(null_mut()) }; t::STARTS.len()-1];
+    if c >= 0x110000 { return None; }
+    let c = c as usize;
+    let top = BLOB[t::COLL_TOP + (c >> 12)] as usize;
+    let k = (BLOB[t::COLL_PAGES + 16 * top + (c >> 8 & 15)] as usize).checked_sub(1)?;
+    let slot = &PAGES[k];
+    let mut ptr = slot.load(Acquire);
+    if ptr.is_null() {
+        ptr = Box::into_raw(unpack(k));
+        if let Err(other) = slot.compare_exchange(null_mut(), ptr, AcqRel, Acquire) {
+            unsafe { drop(Box::from_raw(ptr)); }
+            ptr = other;
+        }
+    }
+    let w = unsafe { (*ptr)[c & 255] };
+    (w.rank != 0).then_some(w)
+}
 /// Position in the order that regex ranges use; None if the locale doesn't place the character.
 pub fn rank(c: u32, o: Coll) -> Option<u32> {
     if o == Coll::Code { return Some(c); }
     if c < 128 { return Some(t::ASCII[c as usize].2 as u32); }
     if (0x4E00..=0x9FA5).contains(&c) { return Some(c + (1 << 20)); }
-    entry(c).map(|e| e.2)
+    entry(c).map(|e| e.rank as u32)
 }
 pub fn same_primary(a: u32, b: u32, o: Coll) -> bool {
     if a == b { return true; }
     if o == Coll::Code { return false; }
-    let w = |c: u32| -> Vec<u32> {
-        if c < 128 { let w = t::ASCII[c as usize].0 as u32; return if w == 0 { vec![] } else { vec![w] }; }
-        match entry(c) { Some(e) if e.1 != 0 => { let mut v = vec![e.1]; v.extend(table().pats[e.3 as usize].more.iter().map(|m| (e.1 as i32 + m) as u32)); v } _ => vec![] }
+    let primary = |c: u32| -> Option<(u16, &[u8])> {
+        if c < 128 { return Some((t::ASCII[c as usize].0, &[])); }
+        let w = entry(c)?;
+        Some((w.first, w.parts().0))
     };
-    let x = w(a);
-    !x.is_empty() && x == w(b)
+    primary(a).is_some_and(|x| x.0 != 0 && Some(x) == primary(b))
 }
 /// Order-preserving variable-length encoding (UTF-8's, extended to any value used here).
 fn put(o: &mut Vec<u8>, c: u32) {
@@ -199,12 +211,12 @@ fn put(o: &mut Vec<u8>, c: u32) {
 fn swaps(a: u32, b: u32) -> bool { (0xE40..=0xE44).contains(&a) && (0xE01..=0xE2E).contains(&b) || (0xEC0..=0xEC4).contains(&a) && (0xE81..=0xEAE).contains(&b) && entry(b).is_some() }
 /// Level 2, where runs of digits, punctuation and marks (everything that sorts before letters) go backwards.
 /// glibc's strcoll loses the last but one of a run when a letter follows, and that is the order everybody knows.
-struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]>, coll: bool, skipped: usize }
-impl<'a> Second<'a> {
-    fn add(&mut self, first: u32, w: &'a [u32]) {
+struct Second { o: Vec<u8>, back: Vec<&'static [u8]>, coll: bool, skipped: usize }
+impl Second {
+    fn add(&mut self, first: u32, w: &'static [u8]) {
         if first < 0x51 { self.back.push(w); return; }
         self.next();
-        for &x in w { put(&mut self.o, x); }
+        for &x in w { put(&mut self.o, x as u32); }
     }
     fn ideograph(&mut self) {
         if self.back.is_empty() { self.skipped += 1; } else { self.next(); }
@@ -213,9 +225,9 @@ impl<'a> Second<'a> {
     fn turn(&mut self, followed: bool) {
         // strcoll walks back from the previous weight, including any intervening weightless ideographs.
         if let Some(last) = self.back.pop() {
-            for &x in last { put(&mut self.o, x); }
+            for &x in last { put(&mut self.o, x as u32); }
             if self.coll { self.back.truncate(self.back.len().saturating_sub(self.skipped + followed as usize)); }
-            while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } }
+            while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x as u32); } }
         }
         self.skipped = 0;
     }
@@ -232,11 +244,14 @@ fn transform(s: &[u8], l: Loc, o: &mut Vec<u8>, coll: bool) {
     let one = |c: u32, o: &mut Vec<u8>, l2: &mut Second, l3: &mut Vec<u8>| {
         if c < 128 { let w = t::ASCII[c as usize]; if w.0 != 0 { put(o, w.0 as u32); l2.add(w.0 as u32, &[2]); l3.push(w.1); } else { l2.add(0, &[]); } return w.2 as u32; }
         let Some(e) = entry(c) else { return 0 };
-        let p = &table().pats[e.3 as usize];
-        if e.1 != 0 { put(o, e.1); for m in &p.more { put(o, (e.1 as i32 + m) as u32); } }
-        l2.add(e.1, &p.l2);
-        for &x in &p.l3 { put(l3, x); }
-        e.2
+        let (more, second, third) = e.parts();
+        if e.first != 0 {
+            put(o, e.first as u32);
+            for d in more.chunks_exact(2) { put(o, e.first.wrapping_add_signed(i16::from_le_bytes([d[0], d[1]])) as u32); }
+        }
+        l2.add(e.first as u32, second);
+        l3.extend_from_slice(third);
+        e.rank as u32
     };
     while i < s.len() {
         let (c, n) = if s[i] < 128 { (s[i] as u32, 1) } else { decode(s, i, l.utf8) };
