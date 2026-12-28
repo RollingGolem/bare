@@ -50,8 +50,7 @@ fn date(mode: Format, sec: u64, out: &mut Vec<u8>) -> i64 {
     out.extend(&[d1,d2, if iso { b'T' } else { b' ' }, h1,h2,b':',m1,m2,b':',s1,s2]);
     if full {
         push(out, b' ');
-        // local returns a NUL-terminated name owned by the current time zone.
-        out.extend(unsafe { core::ffi::CStr::from_ptr(t.zone as *const _).to_bytes() });
+        out.extend(t.zone.bytes());
     }
     t.gmtoff
 }

@@ -649,15 +649,10 @@ impl Shell {
     }
     pub fn strftime(&mut self, f: &[u8], t: i64) -> B {
         self.use_locale(2);
-        unsafe {
-            let mut tm: sys::Tm = core::mem::zeroed();
-            sys::tzset();
-            sys::localtime_r(&t, &mut tm);
-            let mut b = vec![0u8; 512 + f.len() * 8];
-            let n = sys::strftime(b.as_mut_ptr(), b.len(), sys::cstr(f).as_ptr(), &tm);
-            b.truncate(n);
-            b
-        }
+        let mut b = B::new();
+        bare::time::strftime(f, &bare::time::local(t), bare::locale::cur(2).iso, &mut b);
+        if b.len() >= 512 + f.len() * 8 { b.clear(); }
+        b
     }
 }
 fn param_name(raw: &[u8]) -> B {

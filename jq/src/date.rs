@@ -50,7 +50,7 @@ fn gmtime(sec:i64) -> Option<sys::Tm> {
     Some(sys::Tm {
         year, mon:(m-1) as i32, mday:(day-start+1) as i32, yday:yday as i32,
         hour:(s/3600) as i32, min:(s/60%60) as i32, sec:(s%60) as i32,
-        wday:(day+4).rem_euclid(7) as i32, isdst:0, _p:0, gmtoff:0, zone:c"GMT".as_ptr() as usize,
+        wday:(day+4).rem_euclid(7) as i32, isdst:0, gmtoff:0, zone:bare::time::Name::new(b"GMT"),
     })
 }
 

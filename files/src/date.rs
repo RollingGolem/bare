@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options, Out}, sys::Timespec, time};
 
@@ -76,28 +77,25 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     let f = format.unwrap_or(if resolution { b"%s.%N" } else { loc.default });
     if !time::bounded_format(f) { cli::original(args); }
-    if utc { time::set_tz(Some(b"UTC0".to_vec())); }
-    if let Some(path) = file { return batch(path, f, loc); }
+    let zone = time::Zone::system(utc);
+    if let Some(path) = file { return batch(&zone, path, f, loc); }
     let t = if let Some(path) = reference {
         let Some(s) = sys::do_stat(path, true) else { die(1, &[&prefix(path), b": ", &sys::strerr(sys::errno())]); };
         Timespec { sec: s.mtime, nsec: s.mtimensec }
     } else if resolution {
-        let mut t = Timespec::default();
-        let r = unsafe { rt::call(229, 0, &mut t as *mut _ as usize, 0, 0, 0, 0) }; // clock_getres
-        if r < 0 { die(1, &[b"cannot get time resolution: ", &sys::strerr(-r as i32)]); }
-        t
+        sys::resolution(0).unwrap_or_else(|e| die(1, &[b"cannot get time resolution: ", &sys::strerr(e)]))
     } else if let Some(d) = date {
-        bare::date::parse(d, None).unwrap_or_else(|| die(1, &[b"invalid date ", &quoted(d)]))
+        bare::date::parse_in(d, None, Some(&zone)).unwrap_or_else(|| die(1, &[b"invalid date ", &quoted(d)]))
     } else { sys::now(0) };
     if debug { say(&[b"output format: ", &quoted(f)]); }
     let mut out = Vec::with_capacity(64);
-    let status = show(f, t, loc, &mut out);
+    let status = show(&zone, f, t, loc, &mut out);
     cli::write(&out);
     status
 }
 
-fn show(f: &[u8], t: Timespec, loc: &time::Formats, out: &mut Vec<u8>) -> i32 {
-    let Some(tm) = time::checked_local(t.sec) else {
+fn show(zone: &time::Zone, f: &[u8], t: Timespec, loc: &time::Formats, out: &mut Vec<u8>) -> i32 {
+    let Some(tm) = zone.checked_local(t.sec) else {
         say(&[b"time ", &quoted(t.sec.to_string().as_bytes()), b" is out of range"]);
         out.push(b'\n');
         return 1;
@@ -107,7 +105,7 @@ fn show(f: &[u8], t: Timespec, loc: &time::Formats, out: &mut Vec<u8>) -> i32 {
     0
 }
 
-fn batch(path: &[u8], f: &[u8], loc: &time::Formats) -> i32 {
+fn batch(zone: &time::Zone, path: &[u8], f: &[u8], loc: &time::Formats) -> i32 {
     let fd = open(path).unwrap_or_else(|e| die(1, &[&prefix(path), b": ", &sys::strerr(e)]));
     let mut buf = Buf::new(64 << 10);
     let mut partial = vec![];
@@ -123,8 +121,8 @@ fn batch(path: &[u8], f: &[u8], loc: &time::Formats) -> i32 {
             } else { partial.extend_from_slice(bytes); break; };
             let line = if partial.is_empty() { line } else { partial.extend_from_slice(line); &partial };
             let line = &line[..sys::find_byte(line, 0).unwrap_or(line.len())];
-            if let Some(t) = bare::date::parse(line, None) {
-                status |= show(f, t, loc, &mut out.buf);
+            if let Some(t) = bare::date::parse_in(line, None, Some(zone)) {
+                status |= show(zone, f, t, loc, &mut out.buf);
                 if tty || out.buf.len() >= 64 << 10 { out.flush(); }
             } else { out.flush(); say(&[b"invalid date ", &quoted(line)]); status = 1; }
             partial.clear();

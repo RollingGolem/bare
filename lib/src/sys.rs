@@ -24,9 +24,8 @@ pub struct Timespec { pub sec: i64, pub nsec: i64 }
 pub struct Rusage { pub utime: Timeval, pub stime: Timeval, _r: [i64; 14] }
 #[repr(C)]
 pub struct Sigaction { pub handler: usize, pub flags: u64, pub restorer: usize, pub mask: u64 }
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, pub isdst: i32, pub _p: i32, pub gmtoff: i64, pub zone: usize }
+#[derive(Clone)]
+pub struct Tm { pub sec: i32, pub min: i32, pub hour: i32, pub mday: i32, pub mon: i32, pub year: i32, pub wday: i32, pub yday: i32, pub isdst: i32, pub gmtoff: i64, pub zone: time::Name }
 #[repr(C)]
 pub struct Passwd { pub name: CStr0, pub passwd: CStr0, pub uid: u32, pub gid: u32, pub gecos: CStr0, pub dir: CStr0, pub shell: CStr0 }
 #[repr(C)]
@@ -122,18 +121,6 @@ pub fn current_umask() -> u32 {
     let old = umask(0o777);
     umask(old);
     old
-}
-/// Only TZ matters to this library: programs get their environment from the shell's own variables.
-pub unsafe fn setenv(_tz: CStr0, v: CStr0, _o: i32) -> i32 { time::set_tz(Some(from_c(v))); 0 }
-pub unsafe fn unsetenv(_tz: CStr0) -> i32 { time::set_tz(None); 0 }
-pub unsafe fn tzset() {}
-pub unsafe fn localtime_r(t: *const i64, tm: *mut Tm) -> *mut Tm { *tm = time::local(*t); tm }
-pub unsafe fn strftime(b: *mut u8, n: usize, f: CStr0, tm: *const Tm) -> usize {
-    let mut o = Vec::new();
-    time::strftime(core::slice::from_raw_parts(f, strlen(f)), &*tm, locale::cur(2).iso, &mut o);
-    if o.len() >= n { return 0; }
-    core::ptr::copy_nonoverlapping(o.as_ptr(), b, o.len());
-    o.len()
 }
 pub unsafe fn getpwent() -> *const Passwd { net::next_user() }
 pub unsafe fn getpwuid(u: u32) -> *const Passwd { net::find_user(|p| p.uid == u) }
@@ -317,6 +304,11 @@ pub fn get_signal(sig: i32) -> usize {
         sigaction(sig, core::ptr::null(), &mut a);
         a.handler
     }
+}
+pub fn resolution(clock: i32) -> Result<Timespec, i32> {
+    let mut t = Timespec::default();
+    crate::fs::check(unsafe { rt::call(229, clock as usize, &mut t as *mut _ as usize, 0, 0, 0, 0) })?;
+    Ok(t)
 }
 pub fn now(clock: i32) -> Timespec {
     let mut t = Timespec::default();

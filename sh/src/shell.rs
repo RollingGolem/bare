@@ -376,10 +376,7 @@ impl Shell {
             s::RANDOM => { self.seed = self.scalar(v).and_then(atoi).unwrap_or(0) as u32; self.last_rand = 0; }
             s::SECONDS => { self.sec_base = self.scalar(v).and_then(atoi).unwrap_or(0) - 0; self.t0 = sys::now(1); }
             s::BASH_ARGV0 => { self.arg0 = self.get_raw(v); }
-            s::TZ => {
-                let c = self.scalar(v).map(sys::cstr);
-                unsafe { match c { Some(c) => sys::setenv(b"TZ\0".as_ptr(), c.as_ptr(), 1), None => sys::unsetenv(b"TZ\0".as_ptr()) }; sys::tzset(); }
-            }
+            s::TZ => bare::time::set_tz(self.scalar(v).map(<[u8]>::to_vec)),
             s::POSIXLY_CORRECT => self.o.posix = true,
             _ => {}
         }

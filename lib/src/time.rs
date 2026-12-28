@@ -1,32 +1,62 @@
 // Local time from TZif files or POSIX TZ strings, and strftime.
-use crate::prelude::*;
+#![forbid(unsafe_code)]
+use crate::{prelude::*, thread::Lock};
+use alloc::sync::Arc;
 use crate::sys::{read_file, Timespec, Tm};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 #[derive(Clone, Copy)]
 enum When { J(i64), N(i64), M(i64, i64, i64) }
 #[derive(Clone)]
-struct Rule { std: (i64, Vec<u8>), dst: Option<(i64, Vec<u8>, (When, i64), (When, i64))> }
-#[derive(Default)]
-struct Zone {
+struct Rule { std: (i64, Name), dst: Option<(i64, Name, (When, i64), (When, i64))> }
+pub struct Zone {
     leaps: Vec<(i64, i64)>, at: Vec<i64>, idx: Vec<u8>,
-    types: Vec<(i32, bool, u8)>, names: Vec<u8>, rule: Option<Rule>,
+    types: Vec<(i32, bool, Name)>, rule: Option<Rule>,
 }
-static mut TZ: Option<Option<Vec<u8>>> = None;
-static mut ZONE: Option<Zone> = None;
+/// A broken-down time can outlive a TZ change. Common names fit in one
+/// word. Long, possibly overlapping names share the original TZif table.
+#[derive(Clone)]
+pub struct Name(Abbr);
+#[derive(Clone)]
+enum Abbr { Short(u8, [u8; 8]), Table(Arc<[u8]>, u8) }
+impl Name {
+    fn short(s: &[u8]) -> Option<Self> {
+        let mut b = [0; 8];
+        let n = s.iter().take(9).position(|&x| x == 0).unwrap_or(s.len());
+        b.get_mut(..n)?.copy_from_slice(&s[..n]);
+        Some(Self(Abbr::Short(n as u8, b)))
+    }
+    pub fn new(s: &[u8]) -> Self {
+        Self::short(s).unwrap_or_else(|| Self(Abbr::Table(s.into(), 0)))
+    }
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        match &self.0 {
+            Abbr::Short(n, s) => &s[..*n as usize],
+            Abbr::Table(t, i) => {
+                let b = &t[*i as usize..];
+                &b[..crate::sys::find_byte(b, 0).unwrap_or(b.len())]
+            }
+        }
+    }
+}
+struct Cache { tz: Option<Option<Vec<u8>>>, zone: Option<Zone> }
+static CACHE: Lock<Cache> = Lock::new(Cache { tz: None, zone: None });
 // mktime reuses its last offset even when TZ changes between input lines.
 static GUESS: AtomicI64 = AtomicI64::new(0);
-/// Overrides the environment's TZ.
 pub fn set_tz(v: Option<Vec<u8>>) {
-    unsafe { if (*core::ptr::addr_of!(TZ)).as_ref() != Some(&v) { TZ = Some(v); ZONE = None; } }
+    CACHE.with(|c| if c.tz.as_ref() != Some(&v) { c.tz = Some(v); c.zone = None; });
 }
-pub fn clear_tz() { unsafe { TZ = None; ZONE = None; } }
-/// A date string's TZ applies only while parsing it, even inside date -u.
-pub(crate) fn in_zone<T>(name: &[u8], f: impl FnOnce() -> T) -> T {
-    let saved = unsafe { (*core::ptr::addr_of_mut!(ZONE)).replace(load(Some(name))) };
-    let r = f();
-    unsafe { ZONE = saved; }
-    r
+pub fn clear_tz() { CACHE.with(|c| { c.tz = None; c.zone = None; }); }
+/// An explicit TZ in a date expression belongs only to that parse.
+pub(crate) fn in_zone<T>(name: Option<&[u8]>, f: impl FnOnce(&Zone) -> T) -> T {
+    if let Some(n) = name { return f(&load(Some(n))); }
+    CACHE.with(|c| {
+        let zone = c.zone.get_or_insert_with(|| load(match &c.tz {
+            Some(v) => v.as_deref(), None => crate::rt::getenv(b"TZ"),
+        }));
+        f(zone)
+    })
 }
 
 fn days(y: i64, m: i64, d: i64) -> i64 { // days since 1970 of a proleptic Gregorian date, m from 1
@@ -68,12 +98,12 @@ impl Cur<'_> {
     fn peek(&self) -> u8 { self.s.get(self.i).copied().unwrap_or(0) }
     fn eat(&mut self, c: u8) -> bool { let r = self.peek() == c && self.i < self.s.len(); self.i += r as usize; r }
     fn num(&mut self) -> Option<i64> { let st = self.i; let mut n = 0i64; while self.peek().is_ascii_digit() { n = (n * 10 + (self.peek() - b'0') as i64).min(99999); self.i += 1; } if self.i > st { Some(n) } else { None } }
-    fn name(&mut self) -> Option<Vec<u8>> {
+    fn name(&mut self) -> Option<Name> {
         let q = self.eat(b'<');
         let st = self.i;
         while self.i < self.s.len() && (self.peek().is_ascii_alphabetic() || q && (self.peek().is_ascii_digit() || matches!(self.peek(), b'+' | b'-'))) { self.i += 1; }
-        let n = self.s[st..self.i].to_vec();
-        if n.len() < 3 || q && !self.eat(b'>') { None } else { Some([n, vec![0]].concat()) }
+        let n = &self.s[st..self.i];
+        if n.len() < 3 || q && !self.eat(b'>') { None } else { Some(Name::new(n)) }
     }
     fn time(&mut self, max: i64) -> Option<i64> {
         let neg = self.peek() == b'-';
@@ -93,7 +123,7 @@ impl Cur<'_> {
 }
 fn posix(s: &[u8]) -> Rule {
     let mut c = Cur { s, i: 0 };
-    let Some(n) = c.name() else { return Rule { std: (0, vec![0]), dst: None } };
+    let Some(n) = c.name() else { return Rule { std: (0, Name::new(b"")), dst: None } };
     let Some(off) = c.time(24) else { return Rule { std: (0, n), dst: None } };
     let std = (-off, n);
     let Some(d) = c.name() else { return Rule { std, dst: None } };
@@ -127,16 +157,18 @@ fn tzif(b: &[u8]) -> Option<Zone> {
     let names = &b[ty + types * 6..][..chars];
     if names.last() != Some(&0) { return None; }
     let mut info = Vec::with_capacity(types);
+    let mut table = None;
     for x in b[ty..][..types * 6].chunks_exact(6) {
-        if x[5] as usize >= chars { return None; }
-        info.push((i32::from_be_bytes(x[..4].try_into().unwrap()), x[4] != 0, x[5]));
+        let name = Name::short(names.get(x[5] as usize..).filter(|s| !s.is_empty())?)
+            .unwrap_or_else(|| Name(Abbr::Table(Arc::clone(table.get_or_insert_with(|| names.into())), x[5])));
+        info.push((i32::from_be_bytes(x[..4].try_into().unwrap()), x[4] != 0, name));
     }
     let foot = if w == 8 && b.get(end) == Some(&b'\n') { let f = &b[end + 1..]; &f[..f.iter().position(|&c| c == b'\n').unwrap_or(0)] } else { &[] };
-    Some(Zone { leaps, at, idx, types: info, names: names.to_vec(), rule: if foot.is_empty() { None } else { Some(posix(foot)) } })
+    Some(Zone { leaps, at, idx, types: info, rule: if foot.is_empty() { None } else { Some(posix(foot)) } })
 }
 fn load(want: Option<&[u8]>) -> Zone {
-    let plain = |r: Rule| Zone { rule: Some(r), ..Zone::default() };
-    let utc = || plain(Rule { std: (0, b"UTC\0".to_vec()), dst: None });
+    let plain = |r: Rule| Zone { leaps: vec![], at: vec![], idx: vec![], types: vec![], rule: Some(r) };
+    let utc = || plain(Rule { std: (0, Name::new(b"UTC")), dst: None });
     let Some(s) = want else { return read_file(b"/etc/localtime").ok().and_then(|b| tzif(&b)).unwrap_or_else(utc); };
     let s = s.strip_prefix(b":").unwrap_or(s);
     if s.is_empty() || s == b"UTC0" { return utc(); }
@@ -147,21 +179,11 @@ fn load(want: Option<&[u8]>) -> Zone {
     }
     plain(posix(s))
 }
-fn zone() -> &'static Zone {
-    unsafe {
-        let ptr = core::ptr::addr_of_mut!(ZONE);
-        if (*ptr).is_none() {
-            let name = match &*core::ptr::addr_of!(TZ) { Some(s) => s.as_deref(), None => crate::rt::getenv(b"TZ") };
-            *ptr = Some(load(name));
-        }
-        (*ptr).as_ref().unwrap()
-    }
-}
-/// Offset, daylight flag and name, ended by a 0 byte, in effect at t.
-fn look(z: &Zone, t: i64) -> (i64, bool, &[u8]) {
+/// Offset, daylight flag and designation in effect at t.
+fn look(z: &Zone, t: i64) -> (i64, bool, &Name) {
     let k = z.at.partition_point(|&a| a <= t);
     if k == z.at.len() { if let Some(r) = &z.rule {
-        let std = (r.std.0, false, &r.std.1[..]);
+        let std = (r.std.0, false, &r.std.1);
         let Some((off, name, a, b)) = &r.dst else { return std };
         let y = civil(t.div_euclid(86400)).0.max(1970); // glibc has no earlier rules
         // The system's recurring rules count days since 1970 in a signed int.
@@ -172,10 +194,9 @@ fn look(z: &Zone, t: i64) -> (i64, bool, &[u8]) {
     } }
     let i = if k == 0 { z.types.iter().position(|t| !t.1).unwrap_or(0) } else { z.idx[k - 1] as usize };
     let x = &z.types[i];
-    (x.0 as i64, x.1, &z.names[x.2 as usize..])
+    (x.0 as i64, x.1, &x.2)
 }
 // TZif leap records pair each change's epoch second with the accumulated correction.
-pub(crate) fn has_leaps() -> bool { !zone().leaps.is_empty() }
 fn correction(z: &Zone, t: i64) -> (i64, bool) {
     let k = z.leaps.partition_point(|&(at, _)| at <= t);
     if k == 0 { return (0, false); }
@@ -188,46 +209,53 @@ fn from_posix(z: &Zone, t: i64) -> i64 {
 }
 /// Seconds since 1970 of a date and seconds into it, by UTC's clock. Months and days may be beyond their range.
 pub fn utc(y: i64, m: i64, d: i64, s: i64) -> i64 { days(y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1, 1).saturating_add(d - 1).saturating_mul(86400).saturating_add(s) }
-/// Like mktime, start from the previous offset to resolve a repeated hour.
-pub fn epoch(y: i64, m: i64, d: i64, s: i64) -> i64 {
-    let t = utc(y, m, d, s);
-    let z = zone();
-    let at = |off| look(z, t.saturating_sub(off));
-    let a = at(GUESS.load(Relaxed));
-    let b = at(a.0);
-    // Oscillation signals a gap. Prefer the standard-time offset if one side has it.
-    let offset = if a.0 != b.0 && at(b.0).0 != b.0 && !a.1 && b.1 { a.0 } else { b.0 };
-    GUESS.store(offset, Relaxed);
-    from_posix(z, t.saturating_sub(offset))
-}
-/// The time at which the local clock would show what it does at t, if daylight saving time were on or off.
-pub fn epoch_by(t: i64, dst: bool) -> i64 {
-    let z = zone();
-    let now = look(z, t);
-    if now.1 == dst { return t; }
-    let off = (1..14).flat_map(|k| [k, -k]).map(|k| look(z, t + k * 28 * 86400)).find(|x| x.1 == dst)
-        .map_or(if dst { now.0 + 3600 } else { now.0 - 3600 }, |x| x.0);
-    GUESS.store(off, Relaxed);
-    t + now.0 - off
-}
 pub fn weekday(y: i64, m: i64, d: i64) -> i64 { (utc(y, m, d, 0).div_euclid(86400) + 4).rem_euclid(7) }
 /// Days in a month.
 pub fn month(y: i64, m: i64) -> i64 { (utc(y, m + 1, 1, 0) - utc(y, m, 1, 0)) / 86400 }
-pub fn checked_local(t: i64) -> Option<Tm> {
-    if t.unsigned_abs() > 67_760_000_000_000_000 {
-        let y = civil(t.checked_add(look(zone(), t).0 - correction(zone(), t).0)?.div_euclid(86400)).0;
-        i32::try_from(y - 1900).ok()?;
+pub fn epoch(y: i64, m: i64, d: i64, s: i64) -> i64 { in_zone(None, |z| z.epoch(y, m, d, s)) }
+pub fn epoch_by(t: i64, dst: bool) -> i64 { in_zone(None, |z| z.epoch_by(t, dst)) }
+pub fn checked_local(t: i64) -> Option<Tm> { in_zone(None, |z| z.checked_local(t)) }
+pub fn local(t: i64) -> Tm { in_zone(None, |z| z.local(t)) }
+
+impl Zone {
+    /// Read the command's zone once for a batch of dates.
+    pub fn system(utc: bool) -> Self { load(if utc { Some(b"UTC0") } else { crate::rt::getenv(b"TZ") }) }
+    pub(crate) fn has_leaps(&self) -> bool { !self.leaps.is_empty() }
+    /// Like mktime, start from the previous offset to resolve a repeated hour.
+    pub(crate) fn epoch(&self, y: i64, m: i64, d: i64, s: i64) -> i64 {
+        let t = utc(y, m, d, s);
+        let at = |off| look(self, t.saturating_sub(off));
+        let a = at(GUESS.load(Relaxed));
+        let b = at(a.0);
+        // Oscillation signals a gap. Prefer the standard-time offset if one side has it.
+        let offset = if a.0 != b.0 && at(b.0).0 != b.0 && !a.1 && b.1 { a.0 } else { b.0 };
+        GUESS.store(offset, Relaxed);
+        from_posix(self, t.saturating_sub(offset))
     }
-    Some(local(t))
-}
-pub fn local(t: i64) -> Tm {
-    let z = zone();
-    let (off, dst, name) = look(z, t);
-    let (corr, leap) = correction(z, t);
-    let l = t.saturating_add(off - corr);
-    let (d, s) = (l.div_euclid(86400), l.rem_euclid(86400));
-    let (y, m, dd) = civil(d);
-    Tm { sec: (s % 60) as i32 + leap as i32, min: (s / 60 % 60) as i32, hour: (s / 3600) as i32, mday: dd as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (d + 4).rem_euclid(7) as i32, yday: (d - days(y, 1, 1)) as i32, isdst: dst as i32, _p: 0, gmtoff: off, zone: name.as_ptr() as usize }
+    /// The time at which the local clock would show what it does at t, if daylight saving time were on or off.
+    pub(crate) fn epoch_by(&self, t: i64, dst: bool) -> i64 {
+        let now = look(self, t);
+        if now.1 == dst { return t; }
+        let off = (1..14).flat_map(|k| [k, -k]).map(|k| look(self, t + k * 28 * 86400)).find(|x| x.1 == dst)
+            .map_or(if dst { now.0 + 3600 } else { now.0 - 3600 }, |x| x.0);
+        GUESS.store(off, Relaxed);
+        t + now.0 - off
+    }
+    pub fn checked_local(&self, t: i64) -> Option<Tm> {
+        if t.unsigned_abs() > 67_760_000_000_000_000 {
+            let y = civil(t.checked_add(look(self, t).0 - correction(self, t).0)?.div_euclid(86400)).0;
+            i32::try_from(y - 1900).ok()?;
+        }
+        Some(self.local(t))
+    }
+    pub(crate) fn local(&self, t: i64) -> Tm {
+        let (off, dst, name) = look(self, t);
+        let (corr, leap) = correction(self, t);
+        let l = t.saturating_add(off - corr);
+        let (d, s) = (l.div_euclid(86400), l.rem_euclid(86400));
+        let (y, m, dd) = civil(d);
+        Tm { sec: (s % 60) as i32 + leap as i32, min: (s / 60 % 60) as i32, hour: (s / 3600) as i32, mday: dd as i32, mon: m as i32 - 1, year: (y - 1900) as i32, wday: (d + 4).rem_euclid(7) as i32, yday: (d - days(y, 1, 1)) as i32, isdst: dst as i32, gmtoff: off, zone: name.clone() }
+    }
 }
 
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -381,8 +409,7 @@ fn format(f: &[u8], t: &Tm, loc: &Formats, stamp: Option<Timespec>, o: &mut Vec<
             }
             b'Z' => {
                 let k = o.len();
-                let name = t.zone as *const u8;
-                text(if name.is_null() { b"" } else { unsafe { core::slice::from_raw_parts(name, crate::sys::strlen(name)) } }, o);
+                text(t.zone.bytes(), o);
                 if swap { o[k..].make_ascii_lowercase(); } else if up { o[k..].make_ascii_uppercase(); }
             }
             b'c' => sub(loc.full, o), b'x' => sub(loc.date, o), b'X' => sub(loc.clock, o),
@@ -431,7 +458,7 @@ fn format(f: &[u8], t: &Tm, loc: &Formats, stamp: Option<Timespec>, o: &mut Vec<
                 num(stamp.unwrap().sec, 1, b'0', o);
             }
             b'z' if gnu => {
-                let neg = t.gmtoff < 0 || t.gmtoff == 0 && t.zone != 0 && unsafe { *(t.zone as *const u8) } == b'-';
+                let neg = t.gmtoff < 0 || t.gmtoff == 0 && t.zone.bytes().first() == Some(&b'-');
                 let sign = if neg { b'-' } else { b'+' };
                 let a = t.gmtoff.unsigned_abs();
                 let (h, min, s) = (a / 3600, a / 60 % 60, a % 60);
@@ -446,7 +473,7 @@ fn format(f: &[u8], t: &Tm, loc: &Formats, stamp: Option<Timespec>, o: &mut Vec<
             }
             b's' => {
                 let sec = days(year, t.mon as i64 + 1, t.mday as i64) * 86400 + t.hour as i64 * 3600 + t.min as i64 * 60 + t.sec.min(59) as i64 - t.gmtoff;
-                text((from_posix(zone(), sec) + (t.sec == 60) as i64).to_string().as_bytes(), o);
+                text((in_zone(None, |z| from_posix(z, sec)) + (t.sec == 60) as i64).to_string().as_bytes(), o);
             }
             b'z' => { text(if t.gmtoff < 0 { b"-" } else { b"+" }, o); let a = t.gmtoff.abs() / 60; num(a / 60 * 100 + a % 60, 4, b'0', o); }
             _ => raw(o),

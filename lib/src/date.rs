@@ -1,4 +1,5 @@
 // Dates as people write them, as GNU's date -d reads them: "2026-12-27 18:05", "2 days ago", "next friday", "@1700000000".
+#![forbid(unsafe_code)]
 use crate::{prelude::*, sys::{self, Timespec, Tm}, time};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,7 +23,7 @@ const DAYLIGHT: &[(&str, i64)] = &[
     ("mesz", 4), ("eest", 6), ("msd", 8), ("nzdt", 26),
 ];
 
-fn word(w: &[u8], year: i32) -> Option<Tok> {
+fn word(tz: &time::Zone, w: &[u8], year: i32) -> Option<Tok> {
     let mut buf = [0; 32];
     let long;
     let l = if w.len() <= buf.len() {
@@ -49,9 +50,8 @@ fn word(w: &[u8], year: i32) -> Option<Tok> {
     let zone = |l: &[u8]| {
         if matches!(l, b"gmt" | b"ut" | b"utc") { return Some(Zone(0)); }
         for m in [1, 7] {
-            let t = time::local(time::utc(year as i64, m, 1, 0));
-            let p = t.zone as *const u8;
-            if unsafe { core::slice::from_raw_parts(p, sys::strlen(p)) }.eq_ignore_ascii_case(l) { return Some(Local(t.isdst > 0)); }
+            let t = tz.local(time::utc(year as i64, m, 1, 0));
+            if t.zone.bytes().eq_ignore_ascii_case(l) { return Some(Local(t.isdst > 0)); }
         }
         let offset = |zones: &[(&str, i64)]| zones.iter().find(|z| z.0.as_bytes() == l).map(|z| z.1 * 1800);
         offset(ZONES).map(Zone).or_else(|| offset(DAYLIGHT).map(Daylight))
@@ -71,7 +71,7 @@ fn integer(s: &[u8], i: &mut usize, neg: bool) -> Option<i64> {
     while let Some(d @ b'0'..=b'9') = s.get(*i) { v = v.checked_mul(10)?.checked_sub((d - b'0') as i64)?; *i += 1; }
     if neg { Some(v) } else { v.checked_neg() }
 }
-fn tokens(input: &mut &[u8], year: i32, out: &mut [Tok]) -> Option<usize> {
+fn tokens(tz: Option<&time::Zone>, input: &mut &[u8], year: i32, out: &mut [Tok]) -> Option<usize> {
     let s = *input;
     let (mut len, mut i) = (0, 0);
     while i < s.len() && len < out.len() {
@@ -87,7 +87,7 @@ fn tokens(input: &mut &[u8], year: i32, out: &mut [Tok]) -> Option<usize> {
             }
             continue;
         }
-        if c.is_ascii_alphabetic() { let st = i; while i < s.len() && (s[i].is_ascii_alphabetic() || s[i] == b'.') { i += 1; } push(word(&s[st..i], year)?); continue; }
+        if c.is_ascii_alphabetic() { let st = i; while i < s.len() && (s[i].is_ascii_alphabetic() || s[i] == b'.') { i += 1; } push(word(tz?, &s[st..i], year)?); continue; }
         let sign = matches!(c, b'+' | b'-');
         if sign || c.is_ascii_digit() {
             let mut neg = false;
@@ -137,11 +137,17 @@ fn zone(v: i64, digits: usize, min: Option<i64>) -> Option<i64> {
 /// The time that a date means, from the time it is now. None if it's no date.
 pub fn read(s: &[u8], now: Timespec) -> Option<Timespec> { parse(s, Some(now)) }
 /// Use the realtime clock only for dates that need a point of reference.
-pub fn parse(mut s: &[u8], now: Option<Timespec>) -> Option<Timespec> {
+pub fn parse(s: &[u8], now: Option<Timespec>) -> Option<Timespec> { parse_in(s, now, None) }
+pub fn parse_in(mut s: &[u8], now: Option<Timespec>, zone: Option<&time::Zone>) -> Option<Timespec> {
     while s.first().is_some_and(|c| c.is_ascii_whitespace() || *c == 11) { s = &s[1..]; }
     if let Some(mut r) = s.strip_prefix(b"@") {
+        let mut i = usize::from(matches!(r.first(), Some(b'+' | b'-')));
+        if r.get(i).is_some_and(u8::is_ascii_digit) {
+            let sec = integer(r, &mut i, r[0] == b'-')?;
+            if i == r.len() { return Some(Timespec { sec, nsec: 0 }); }
+        }
         let mut t = [Ch(0); 2];
-        return if tokens(&mut r, 1970, &mut t)? == 1 { stamp(t[0]) } else { None };
+        return if tokens(None, &mut r, 1970, &mut t)? == 1 { stamp(t[0]) } else { None };
     }
     let now = now.unwrap_or_else(|| sys::now(0));
     if let Some(r) = s.strip_prefix(b"TZ=\"") {
@@ -149,7 +155,7 @@ pub fn parse(mut s: &[u8], now: Option<Timespec>) -> Option<Timespec> {
         let mut i = 0;
         loop {
             match *r.get(i)? {
-                b'"' => return time::in_zone(&name, || date(&r[i + 1..], now)),
+                b'"' => return time::in_zone(Some(&name), |tz| date(tz, &r[i + 1..], now)),
                 b'\\' => {
                     i += 1;
                     if !matches!(r.get(i), Some(b'\\' | b'"')) { return None; }
@@ -160,14 +166,14 @@ pub fn parse(mut s: &[u8], now: Option<Timespec>) -> Option<Timespec> {
             i += 1;
         }
     }
-    date(s, now)
+    if let Some(tz) = zone { date(tz, s, now) } else { time::in_zone(None, |tz| date(tz, s, now)) }
 }
-fn date(mut s: &[u8], now: Timespec) -> Option<Timespec> {
+fn date(tz: &time::Zone, mut s: &[u8], now: Timespec) -> Option<Timespec> {
     // The longest lookahead is an ISO date followed by T and a time of day.
     let mut t = [Ch(0); 16];
-    let n: Tm = time::checked_local(now.sec)?;
+    let n: Tm = tz.checked_local(now.sec)?;
     let year = n.year.saturating_add(1900);
-    let mut len = tokens(&mut s, year, &mut t)?;
+    let mut len = tokens(Some(tz), &mut s, year, &mut t)?;
     if let [Ch(b'@'), x] = t[..len] { return stamp(x); }
     let (mut y, mut mo, mut d, mut ydigits) = (n.year as i64 + 1900, n.mon as i64 + 1, n.mday as i64, 0);
     let (mut h, mut mi, mut sec, mut ns, mut pm) = (0, 0, 0, 0, 24);
@@ -181,7 +187,7 @@ fn date(mut s: &[u8], now: Timespec) -> Option<Timespec> {
             t.copy_within(i..len, 0);
             len -= i;
             i = 0;
-            len += tokens(&mut s, year, &mut t[len..])?;
+            len += tokens(Some(tz), &mut s, year, &mut t[len..])?;
         }
         if i == len { break; }
         let start = i;
@@ -268,10 +274,10 @@ fn date(mut s: &[u8], now: Timespec) -> Option<Timespec> {
     // With a zone of its own, whether the local clock ever showed that time doesn't matter.
     let extra = (sec == 60) as i64;
     let clock = h * 3600 + mi * 60 + sec - extra;
-    if extra != 0 && (!time::has_leaps() || time::local(time::epoch(y, mo, d, clock) + 1).sec != 60) { return None; }
+    if extra != 0 && (!tz.has_leaps() || tz.local(tz.epoch(y, mo, d, clock) + 1).sec != 60) { return None; }
     let real = || {
-        let e = time::epoch(y, mo, d, clock);
-        let l = time::local(e);
+        let e = tz.epoch(y, mo, d, clock);
+        let l = tz.local(e);
         (l.mday as i64 == d && l.hour as i64 * 3600 + l.min as i64 * 60 + l.sec as i64 == clock).then_some(e)
     };
     // Given or, with nothing but amounts, as it is now.
@@ -280,8 +286,8 @@ fn date(mut s: &[u8], now: Timespec) -> Option<Timespec> {
     if start.is_none() && zones == 0 { return None; }
     let mut e = start.unwrap_or(0);
     if let Some(dst) = dst {
-        e = time::epoch_by(e, dst);
-        let t = time::local(e);
+        e = tz.epoch_by(e, dst);
+        let t = tz.local(e);
         if (t.isdst > 0) != dst || t.hour as i64 != h || t.min as i64 != mi { return None; }
     }
     if days > 0 && dates == 0 {
@@ -290,22 +296,22 @@ fn date(mut s: &[u8], now: Timespec) -> Option<Timespec> {
         d = (d + (weekday - w).rem_euclid(7)).checked_add(n.checked_mul(7)?)?;
         i32::try_from(d).ok()?;
         (y, mo, d) = time::civil(time::utc(y, mo, d, 0) / 86400);
-        if start.is_some() { e = time::epoch(y, mo, d, clock); }
+        if start.is_some() { e = tz.epoch(y, mo, d, clock); }
     }
     if ry != 0 || rm != 0 || rd != 0 {
         // Like mktime, relative dates must fit the three signed int fields of struct tm.
         y = i32::try_from((y - 1900).checked_add(ry)?).ok()? as i64 + 1900;
         mo = i32::try_from((mo - 1).checked_add(rm)?).ok()? as i64 + 1;
         d = i32::try_from(d.checked_add(rd)?).ok()? as i64;
-        if start.is_some() { e = time::epoch(y, mo, d, clock); }
+        if start.is_some() { e = tz.epoch(y, mo, d, clock); }
     }
-    if let Some(dst) = summer { e = time::epoch_by(e, dst); }
+    if let Some(dst) = summer { e = tz.epoch_by(e, dst); }
     if zones > 0 {
-        e = if start.is_none() { time::utc(y, mo, d, clock) } else { e + time::local(e).gmtoff };
+        e = if start.is_none() { time::utc(y, mo, d, clock) } else { e + tz.local(e).gmtoff };
         e -= offset;
     }
     e += extra;
-    if (ry != 0 || rm != 0 || rd != 0) && e.unsigned_abs() > 67_760_000_000_000_000 { time::checked_local(e)?; }
+    if (ry != 0 || rm != 0 || rd != 0) && e.unsigned_abs() > 67_760_000_000_000_000 { tz.checked_local(e)?; }
     let ns = ns.checked_add(rn)?;
     Some(Timespec { sec: e.checked_add(rs)?.checked_add(ns.div_euclid(1_000_000_000))?, nsec: ns.rem_euclid(1_000_000_000) })
 }
