@@ -6,7 +6,7 @@ use crate::{big::{self, Big}, err::{self, fail, kind}, files, g, iter::*, over, 
 /// In place, and without tags or a second list where there are only numbers.
 fn sort_list(l: &mut List, key: Option<&V>, back: bool) -> Py<()> {
     if matches!(key, None | Some(V::None)) {
-        if let Some(v) = l.ints() { v.sort_unstable(); if back { v.reverse(); } return Ok(()); }
+        if l.sort_ints(back) { return Ok(()); }
         if let Some(v) = l.floats() { if v.iter().any(|f| f.is_nan()) { over("ordering nan") } }
     }
     let v = sorted(l.all(), key, back)?; *l = v.into(); l.fit();
@@ -64,7 +64,7 @@ fn add(s: &mut f64, l: &mut f64, x: f64) { let n = *s + x; *l += if s.abs() >= x
 fn both(s: f64, l: f64) -> f64 { if l != 0.0 && l.is_finite() { s + l } else { s } }
 fn total(v: &V, from: V) -> Py<V> {
     if from.text().is_some() { fail!(TypeError, "sum() can't sum strings [use ''.join(seq) instead]") }
-    if let (V::List(l), V::Int(t)) = (v, &from) { let mut t = *t; if let Some(v) = l.m().ints() { if v.iter().all(|x| x.checked_add(t).is_some_and(|n| { t = n; true })) { return Ok(V::Int(t)); } } let t = if let V::Int(t) = &from { *t } else { 0 }; if let Some(v) = l.r().bools() { return Ok(V::Int(t + v.iter().map(|b| *b as i64).sum::<i64>())); } }
+    if let (V::List(l), V::Int(t)) = (v, &from) { let mut t = *t; if let Some(v) = l.r().ints() { if v.iter().all(|x| x.checked_add(t).is_some_and(|n| { t = n; true })) { return Ok(V::Int(t)); } } let t = if let V::Int(t) = &from { *t } else { 0 }; if let Some(v) = l.r().bools() { return Ok(V::Int(t + v.iter().map(|b| *b as i64).sum::<i64>())); } }
     let (mut t, mut c) = (from, V::None); if let (V::List(l), V::Int(z)) = (v, &t) { if let Some([x, v @ ..]) = l.r().floats() { let (mut s, mut c) = (*z as f64 + x, 0.0); for x in v { add(&mut s, &mut c, *x); } return Ok(V::Float(both(s, c))); } }
     each(v, &mut |x| { sum_up(&mut t, &mut c, &x)?; Ok(true) })?;
     if let (V::Float(s), V::Float(c)) = (&t, &c) { return Ok(V::Float(both(*s, *c))); } Ok(t)
@@ -130,7 +130,7 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> Py<V> {
         sum => { only(&a, 2, &kw, &[start]); total(&a[0], arg(&a, &kw, 1, start).cloned().unwrap_or(V::Int(0)))? }
         min | max => {
             only(&a, usize::MAX, &kw, &[key, default]);
-            if let ([V::List(l)], true) = (&a[..], kw.is_empty()) { if l.len() > 0 { if let Some(v) = l.m().ints() { return Ok(V::Int(*if n == min { v.iter().min() } else { v.iter().max() }.unwrap())); } if let Some(v) = l.r().floats() { let mut b = v[0]; for x in v { if if n == min { *x < b } else { *x > b } { b = *x; } } return Ok(V::Float(b)); } } }
+            if let ([V::List(l)], true) = (&a[..], kw.is_empty()) { if l.len() > 0 { if let Some(v) = l.r().ints() { return Ok(V::Int(*if n == min { v.iter().min() } else { v.iter().max() }.unwrap())); } if let Some(v) = l.r().floats() { let mut b = v[0]; for x in v { if if n == min { *x < b } else { *x > b } { b = *x; } } return Ok(V::Float(b)); } } }
             let mut v = if a.len() == 1 { if let V::Set(_) = a[0] { It::Own(any_order(&a[0])?.into_iter()) } else { It::new(&a[0])? } } else { It::Own(a.clone().into_iter()) };
             let k = named(key).filter(|k| !matches!(k, V::None)); let mut best: Option<(V, V)> = None;
             while let Some(x) = v.next()? { let y = if let Some(k) = k { crate::vm::call(k, vec![x.clone()], vec![])? } else { x.clone() }; if match &best { None => true, Some(b) => compare(if n == min { Op::Lt } else { Op::Gt }, &y, &b.0)? } { best = Some((y, x)); } }

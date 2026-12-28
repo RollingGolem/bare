@@ -166,6 +166,6 @@ pub fn unset(c: &Code, slot: u16) -> Raised {
     let Some(n) = c.names.iter().find(|n| n.1 == slot as u32) else { over("an unset name") }; let t = String::from_utf8_lossy(g().name(n.0 as usize)).into_owned();
     let has = |c: &Code| -> Vec<V> { c.names.iter().map(|n| s(g().name(n.0 as usize))).collect() }; let m = g().codes.borrow().last().copied().unwrap();
     // Names that are close to it are only known here.
-    let mut v = vec![s(&t), s("")]; if let Some(c) = g().codes.borrow().iter().find(|c| c.ops.as_ptr_range().contains(&(g().at.get() as *const Op))) { if c.def != 0 { v.extend(has(c)); } } v.extend(m.names.iter().filter(|n| !matches!(unsafe { &*g().base.add(n.1 as usize) }, V::Undef)).map(|n| s(g().name(n.0 as usize)))); g().hint.set(Some(list(v)));
+    let mut v = vec![s(&t), s("")]; if let Some(c) = g().codes.borrow().iter().find(|c| c.ops.as_ptr_range().contains(&(g().at.get() as *const Op))) { if c.def != 0 { v.extend(has(c)); } } v.extend(m.names.iter().filter(|n| g().globals()[n.1 as usize].tag() != 0).map(|n| s(g().name(n.0 as usize)))); g().hint.set(Some(list(v)));
     if c.def != 0 && !c.class { return crate::err::error!(UnboundLocalError, "cannot access local variable '{t}' where it is not associated with a value") } crate::err::error!(NameError, "name '{t}' is not defined")
 }

@@ -20,7 +20,7 @@ instructions! {
     Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot;
     /** a += b, where text and lists grow in place */ Grow, Neg,
     /** a = b */ Move, /** a = global b */ Get, /** global a = b */ Set, /** The same for a variable shared with inner functions: b is where its cell is. */ CellGet, CellSet, /** and for one of an outer function: b is which. */ FreeGet, FreeSet, /** Makes a shared one of register a. */ Share, /** Over if a isn't set. */ Check, Unset,
-    Attr, SetAttr, Item, SetItem, DelItem, /** a = b[from c on: start, end, step] */ Slice, SetSlice,
+    Attr, SetAttr, Item, SetItem, /** a[b] = a.get(b, c) + x */ Accumulate, DelItem, /** a = b[from c on: start, end, step] */ Slice, SetSlice,
     /** Of c things from b on */ List, Tuple, Dict, SetOf, Push, /** a.append(b) */ Append, PushAll, Put, PutAll, Join, Freeze,
     /** Registers a to a+2 go through b: what it is, and where. */ Iter, /** The same for range(the c numbers from b on). */ Range, /** a = the next of b, or past c. */ Next, /** Into the x registers from a on. */ NextAll, /** Lets go of an unfinished one. */ Done, /** The c things of b into the registers from a on; */ Unpack, /** or with a list in the middle: c before, x after. */ Spread,
     /** a = b(c arguments after b) */ Call, /** x: which names they have */ CallNamed, /** b(*b+1, **b+2) */ CallAll, /** a = b.x(c arguments after b); w: an iterator will do */ Method, MethodNamed,
@@ -198,7 +198,22 @@ impl<'a> C<'a> {
         if open { self.op(O::Over, 0, 0, 0); self.opx(O::Raise, 0, x | LAST, 0, 2); }
         self.patch(&done); self.set = after;
     }
+    /// A read-modify-write with no expressions to evaluate between the two lookups.
+    fn accumulate(&mut self, target: &E, e: &E) -> Option<()> {
+        let (E::Sub(d, k, _), E::Bin(B::Add, left, by, at)) = (target, e) else { return None };
+        let (E::Call(f, args, kw, _), E::Const(V::Int(by))) = (&**left, &**by) else { return None };
+        let (E::Attr(obj, name, _), [E::Name(key), E::Const(V::Int(initial))], []) = (&**f, &args[..], &kw[..]) else { return None };
+        let (E::Name(a), E::Name(b), E::Name(src)) = (&**d, &**k, &**obj) else { return None };
+        let (d, k) = (self.is_reg(*a)?, self.is_reg(*b)?);
+        if *name != N::get as u32 || d == k || self.is_reg(*src)? != d || self.is_reg(*key)? != k { return None; }
+        self.load(*src, None); self.load(*key, None);
+        let init = self.konst(V::Int(*initial)); let by = self.konst(V::Int(*by));
+        self.loc = *at;
+        self.opx(O::Accumulate, d, k, init, by as usize);
+        Some(())
+    }
     fn assign(&mut self, t: &'a [(E, P)], e: &'a E) {
+        if t.len() == 1 && self.accumulate(&t[0].0, e).is_some() { return; }
         if let (1, Some(r)) = (t.len(), if let E::Name(n) = &t[0].0 { self.is_reg(*n) } else { None }) { if self.direct(e) { let v = self.ex(e, Some(r)); if v != r { self.op(O::Move, r, v, 0); } self.set[r as usize] = true; return; } }
         // a, b = b, a needs no tuple.
         if let ([(E::Tuple(t), _)], E::Tuple(v)) = (t, e) { if t.len() == v.len() && !t.iter().chain(v).any(|e| matches!(e, E::Star(_))) { let b = self.row(v); return self.stores(t, b); } }

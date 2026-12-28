@@ -4,7 +4,8 @@
 use crate::prelude::*;
 use crate::err::{Py, Raised};
 use crate::{asm::*, code::*, g, over, val::*, vm};
-use core::{cell::{Cell, RefCell}, mem::{offset_of, transmute, MaybeUninit}, ptr};
+use core::{cell::{Cell, RefCell}, mem::{offset_of, transmute, MaybeUninit}};
+use vm::{Frame, Slot};
 
 /// How often a loop or function runs before it's worth it.
 pub const LOOPS: u8 = 60;
@@ -32,7 +33,14 @@ struct Unit { c: &'static Code, place: &'static Place, needs: Vec<(u16, u32)>, e
 /// Where the interpreter goes on, and which registers it gets back from where. Owe: values that were only borrowed.
 struct Exit { pc: usize, back: Vec<(u16, Loc, u8)>, owe: Vec<u16>, bail: bool }
 impl State {
-    #[inline(always)] pub fn ready(&self) -> Option<Native> { self.native.get() }
+    #[inline(always)]
+    #[expect(unsafe_code, reason = "native function ABI returns a tagged value in two registers")]
+    pub fn invoke(&self, r: Frame<'_>, at: usize) -> Option<Py<V>> {
+        let f = self.native.get()?;
+        // The generated return path transfers one V in RAX:RDX, including padding.
+        let v = unsafe { transmute::<Two, V>(f(r.raw(), at)) };
+        Some(if matches!(v, V::Undef) { Err(Raised) } else { Ok(v) })
+    }
     fn note(&self, pc: usize, target: impl FnOnce() -> Target) {
         let mut met = self.met.borrow_mut();
         if !met.iter().any(|y| y.0 == pc) { met.push((pc, target())); }
@@ -50,30 +58,31 @@ impl State {
     }
 }
 impl Place {
-    fn observe(&self, regs: &[V]) {
+    fn observe(&self, regs: &[Slot]) {
         for (mask, v) in self.seen.iter().zip(regs) { mask.set(mask.get() | 1 << v.tag()); }
     }
 }
 #[cold]
-pub fn called(c: &'static Code, r: *mut V) {
+pub fn called(c: &'static Code, r: Frame<'_>) {
     let n = c.jit.calls.get() + 1; c.jit.calls.set(n); if n < CALLS || c.gen || c.class || c.star.is_some() || c.kw.is_some() { return; }
     c.jit.calls.set(0);
     let p = c.jit.place(0, true, c.regs);
     if p.tries.get() >= TRIES { return; }
     p.tries.set(p.tries.get() + 1);
-    p.observe(unsafe { core::slice::from_raw_parts(r, c.params.len()) });
+    p.observe(&r[..c.params.len()]);
     if let Some((_, f)) = make(c, p) { c.jit.native.set(Some(f)); }
 }
 /// At the start of a loop that ran often: goes on in machine code, and answers where that stopped.
 #[cold]
-pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> Py<usize> {
+#[expect(unsafe_code, reason = "generated loop ABI returns a checked continuation in RAX")]
+pub fn loop_at(c: &'static Code, r: Frame<'_>, pc: usize) -> Py<usize> {
     let p = c.jit.place(pc, false, c.regs);
     for round in 0..2 {
-        let regs = unsafe { core::slice::from_raw_parts(r, c.regs) };
+        let regs = &*r;
         if let Some((u, f)) = p.unit.get() {
             if u.bails.get() < 2 && u.needs.iter().all(|(s, m)| m >> regs[*s as usize].tag() & 1 != 0) {
                 // Loop exits always return an initialized instruction index in RAX.
-                let next = unsafe { f(r, 0).0.assume_init() } as usize;
+                let next = unsafe { f(r.raw(), 0).0.assume_init() } as usize;
                 return if next == usize::MAX { Err(Raised) } else { Ok(next) };
             }
         }
@@ -85,22 +94,46 @@ pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> Py<usize> {
     c.ops[pc].t.set(0);
     Ok(pc + 1)
 }
+// Generated code can re-enter Rust only while its original Frame is live.
+// A leaf generator has private storage. Other frames are checked against the VM stack.
+#[inline(always)]
+#[expect(unsafe_code, reason = "a compiled callback borrows its suspended generator frame")]
+fn with_frame<T>(c: &'static Code, r: *mut V, f: impl FnOnce(Frame<'_>) -> T) -> T {
+    let base = r.wrapping_sub(1);
+    let stack = if c.gen && c.leaf {
+        // The suspended generator owns the function and exactly c.regs slots.
+        // The callback cannot return a reference to them.
+        unsafe { core::slice::from_raw_parts(base.cast::<Slot>(), c.regs + 1) }
+    } else { g().tail(base) };
+    f(Frame::new(c, stack))
+}
+#[expect(unsafe_code, reason = "recover native registers spilled to the active machine stack")]
 extern "C" fn stop(u: &Unit, id: usize, r: *mut V, spilled: *const u64) -> Two {
-    unsafe {
+    with_frame(u.c, r, |r| {
         let e = &u.exits[id];
-        for (s, l, tag) in &e.back { let v = match l { Loc::G(n) => g().saved[*n as usize].get(), Loc::X(n) => g().saved[16 + *n as usize].get(), Loc::S(k) => *spilled.add(*k as usize), Loc::F => continue }; ptr::write(r.add(*s as usize), match *tag { INT => V::Int(v as i64), FLOAT => V::Float(f64::from_bits(v)), _ => V::Bool(v & 1 != 0) }); }
-        for s in &e.owe { core::mem::forget((*r.add(*s as usize)).clone()); }
+        for (s, l, tag) in &e.back {
+            let v = match l {
+                Loc::G(n) => g().saved[*n as usize].get(),
+                Loc::X(n) => g().saved[16 + *n as usize].get(),
+                // Loc::S names a spill allocated on the current native stack.
+                Loc::S(k) => unsafe { *spilled.add(*k as usize) },
+                Loc::F => continue,
+            };
+            r[*s as usize].set(match *tag { INT => V::Int(v as i64), FLOAT => V::Float(f64::from_bits(v)), _ => V::Bool(v & 1 != 0) });
+        }
+        for s in &e.owe { core::mem::forget(r[*s as usize].read()); }
         let pc = e.pc; let p = u.place;
         if e.bail {
             u.bails.set(u.bails.get().saturating_add(1));
             if u.bails.get() >= 2 && p.func { u.c.jit.native.set(None); u.c.jit.calls.set(CALLS / 2); }
         }
         if !p.func { return Two(MaybeUninit::new(pc as u64), MaybeUninit::new(0)); }
-        if pc == 0 { p.observe(core::slice::from_raw_parts(r, u.c.params.len())); }
+        if pc == 0 { p.observe(&r[..u.c.params.len()]); }
         let v = vm::exec(u.c, r, pc); if v.is_ok() { g().deep.set(g().deep.get() - 1); } Two::value(v)
-    }
+    })
 }
 impl Two {
+    #[expect(unsafe_code, reason = "pass padding through the generated two-register ABI without reading it")]
     fn value(v: Py<V>) -> Self {
         // Undef is never a Python return value. Padding remains uninitialized.
         unsafe { transmute::<V, Two>(v.unwrap_or(V::Undef)) }
@@ -112,22 +145,22 @@ fn position(c: &Code, p: &Op, r: *mut V) {
 }
 extern "C" fn do_step(c: &'static Code, p: &Op, r: *mut V) -> usize {
     position(c, p, r);
-    unsafe { vm::step(c, p, r).is_err() as usize }
+    with_frame(c, r, |r| vm::step(c, p, r).is_err() as usize)
 }
 extern "C" fn do_next(c: &'static Code, p: &Op, r: *mut V) -> usize {
     position(c, p, r);
-    unsafe {
+    with_frame(c, r, |r| {
         let result = if p.o == O::Next { vm::next(r, p) } else {
             let y = vm::next_all(r, p);
-            if matches!(y, Ok(false)) { vm::clear(r.add(p.b as usize)); }
+            if matches!(y, Ok(false)) { r[p.b as usize].clear(); }
             y
         };
         result.map_or(2, |more| more as usize)
-    }
+    })
 }
 extern "C" fn do_truth(p: &V) -> usize { vm::truth(p) as usize }
-extern "C" fn do_drop(p: *mut V) { unsafe { *p = V::Undef; } }
-extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { g().at.set(at); Two::value(unsafe { vm::enter(c, r) }) }
+extern "C" fn do_drop(p: &Slot) { p.clear(); }
+extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { g().at.set(at); with_frame(c, r, |r| Two::value(vm::enter(c, r))) }
 extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { g().at.set(at); if !top.is_null() { g().top.set(top); } Two::value(vm::item(o, &V::Int(i))) }
 extern "C" fn too_many() -> ! { crate::over("too many references") }
 extern "C" fn do_new(k: &Rc<Class>) -> usize { let o = Obj::new(k.clone()); let a = o.addr(); core::mem::forget(o.clone()); core::mem::forget(o); a }
@@ -136,6 +169,7 @@ extern "C" fn too_deep(top: *mut V) { let g = g(); g.top.set(top); g.deep.set(g.
 
 // ---- memory for code ----
 /// Each unit owns whole pages. No published instruction becomes writable again.
+#[expect(unsafe_code, reason = "publishing machine code needs executable mappings and an ABI entry point")]
 fn place(b: &[u8]) -> Option<Native> {
     const MOST: usize = 8 << 20;
     let size = b.len().next_multiple_of(4096);
@@ -162,7 +196,7 @@ fn io(c: &Code, p: &Op) -> Option<(Vec<u16>, Vec<u16>)> {
     Some(match p.o {
         O::Add | O::Sub | O::Mul | O::Div | O::Floor | O::Mod | O::Pow | O::And | O::Or | O::Xor | O::Shl | O::Shr | O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge | O::In | O::NotIn | O::Is | O::IsNot | O::Item => (vec![p.b, p.c], vec![p.a]),
         O::Grow | O::Best => (vec![p.a, p.b], vec![p.a]), O::Neg | O::Move | O::CellGet | O::Attr => (vec![p.b], vec![p.a]), O::Builtin => (row(p.b, p.c), vec![p.a]), O::Get | O::FreeGet | O::Unset => (vec![], vec![p.a]), O::Set | O::FreeSet | O::Return => (vec![p.b], vec![]),
-        O::CellSet | O::SetAttr | O::Push | O::PushAll | O::Join | O::PutAll | O::Append | O::DelItem => (vec![p.a, p.b], vec![]), O::Share | O::Freeze => (vec![p.a], vec![p.a]), O::Check | O::IsFile | O::Unless | O::When => (vec![p.a], vec![]),
+        O::Accumulate | O::CellSet | O::SetAttr | O::Push | O::PushAll | O::Join | O::PutAll | O::Append | O::DelItem => (vec![p.a, p.b], vec![]), O::Share | O::Freeze => (vec![p.a], vec![p.a]), O::Check | O::IsFile | O::Unless | O::When => (vec![p.a], vec![]),
         O::SetItem | O::Put => (vec![p.a, p.b, p.c], vec![]), O::Slice => ([vec![p.b], row(p.c, 3)].concat(), vec![p.a]), O::SetSlice => ([vec![p.a, p.c], row(p.b, 3)].concat(), vec![]),
         O::List | O::Tuple | O::SetOf => (row(p.b, p.c), vec![p.a]), O::Dict => (row(p.b, p.c * 2), vec![p.a]), O::Fun => (row(p.b, p.x), vec![p.a]),
         O::Iter => (vec![p.b], vec![p.a, p.a + 1, p.a + 2]), O::Range => (row(p.b, p.c), vec![p.a, p.a + 1, p.a + 2]),
@@ -520,7 +554,7 @@ impl J<'_> {
                 O::Unset => { self.old(pc, p.a); self.a.mov8(RBP, Self::slot(p.a), 0); }
                 _ => self.shift(pc, p.b, p.a),
             },
-            Way::Get => { let at = g().base.wrapping_add(p.b as usize) as i64; let (m, sure) = self.makes(pc)[0]; self.a.imm(RCX, at); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
+            Way::Get => { let at = g().globals()[p.b as usize].raw() as i64; let (m, sure) = self.makes(pc)[0]; self.a.imm(RCX, at); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
             Way::Item(k) => {
                 let (m, sure) = self.makes(pc)[0]; self.find(pc, p.b, p.c, k);
                 match k { INT => { self.a.rx(LOAD, RAX, RCX, RAX, 3); self.finish(pc, p.b); self.put_int(pc, 0, p.a, RAX); } FLOAT => { self.a.rx(FLOAD, 0, RCX, RAX, 3); self.finish(pc, p.b); self.put_float(pc, 0, p.a, 0); } BOOL => { self.a.rx(ZERO8, RAX, RCX, RAX, 0); self.finish(pc, p.b); self.put_bool(pc, 0, p.a, RAX); }
@@ -534,8 +568,8 @@ impl J<'_> {
             Way::Push(k) => {
                 self.guard(pc, p.a, TLIST);
                 let (v, f) = match k { FLOAT => (0, self.float(pc, p.b, false, 1)), ANY => (0, 0), _ => (self.int(pc, p.b, RDX, if k == INT { TI } else { TB }), 0) }; self.a.mov(R11, v);
-                self.a.rm(LOAD, RCX, RBP, Self::slot(p.a) + 8); self.a.cmp8(RCX, Shared::offset(), k); let a = self.a.jcc(NE); self.a.rm(LOAD32, RAX, RCX, Shared::offset() + 4); self.a.rm(CMP32, RAX, RCX, Shared::offset() + 8); let b = self.a.jcc(E);
-                self.a.rm(LOAD, RDX, RCX, Shared::offset() + 16); self.a.mem32(0, RCX, Shared::offset() + 4, 1);
+                self.a.rm(LOAD, RCX, RBP, Self::slot(p.a) + 8); self.a.cmp8(RCX, Shared::offset(), k); let a = self.a.jcc(NE); self.a.rm(LOAD32, RAX, RCX, Shared::offset() + List::LEN); self.a.rm(CMP32, RAX, RCX, Shared::offset() + List::END); let b = self.a.jcc(AE);
+                self.a.rm(LOAD, RDX, RCX, Shared::offset() + List::PTR); self.a.mem32(0, RCX, Shared::offset() + List::LEN, 1);
                 match k { FLOAT => self.a.rx(FSTORE, f, RDX, RAX, 3), INT => self.a.rx(STORE, R11, RDX, RAX, 3), BOOL => self.a.rx(STORE8, R11, RDX, RAX, 0), _ => { self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RDX, RAX); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b)); self.a.rm(STORE, RAX, RDX, 0); self.a.rm(LOAD, RAX, RBP, Self::slot(p.b) + 8); self.a.rm(STORE, RAX, RDX, 8); self.a.mov8(RBP, Self::slot(p.b), 0); } }
                 self.finish(pc, p.a); self.slowly(pc, vec![a, b]);
             }
@@ -560,8 +594,8 @@ impl J<'_> {
             }
             Way::NextList(k) => {
                 let (m, sure) = self.makes(pc)[0]; self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(R11, i);
-                self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rr(CMP, R11, RDX); let end = self.a.jcc(AE);
-                if k != 4 { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); } self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16);
+                self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + List::LEN); self.a.rr(CMP, R11, RDX); let end = self.a.jcc(AE);
+                if k != 4 { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); } self.a.rm(LOAD, RCX, RCX, Shared::offset() + List::PTR);
                 match k { INT => self.a.rx(LOAD, RAX, RCX, R11, 3), FLOAT => self.a.rx(FLOAD, 0, RCX, R11, 3), BOOL => self.a.rx(ZERO8, RAX, RCX, R11, 0), _ => { self.a.mov(RAX, R11); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); if !sure { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.load(RCX, m); self.count(pc, m); } }
                 self.a.ri(0, R11, 1); self.put_int(pc, 1, p.b + 1, R11); self.stow(pc, p.a, m);
                 // At the end the list is let go of.
@@ -598,7 +632,7 @@ impl J<'_> {
                 self.enter(pc, c, p.b + 1); self.a.b.extend([0x3C, 1]); let j = self.a.jcc(NE); self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.imm(RDI, at); t.a.rm(LEA, RSI, RBP, top); t.a.go(no_result as *const ()); }));
                 self.a.rm(LOAD, RAX, RBP, f); self.a.rm(LOAD, RDX, RBP, f + 8); self.a.mov8(RBP, f, 0); self.put_two(pc, p.a);
             }
-            Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { Shared::offset() + 4 } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
+            Way::Len(list) => { let x = p.b | LAST; self.guard(pc, x, if list { TLIST } else { TTUPLE }); self.a.rm(LOAD, RCX, RBP, Self::slot(x) + 8); self.a.rm(LOAD32, RAX, RCX, if list { Shared::offset() + List::LEN } else { 4 }); self.finish(pc, x); self.put_int(pc, 0, p.a, RAX); }
             Way::Best(true, least) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); let b = self.int(pc, p.b + 1, RCX, TI); self.a.rr(CMP, b, RAX); let j = self.a.jcc(if least { GE } else { LE }); self.a.mov(RAX, b); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
             Way::Best(false, least) => { let a = self.float(pc, p.b, false, 0); self.a.fmov(0, a); let b = self.float(pc, p.b + 1, false, 1); if least { self.a.rr(FCMP, 0, b); } else { self.a.rr(FCMP, b, 0); } let j = self.a.jcc(BE); self.a.fmov(0, b); self.a.here(j); self.put_float(pc, 0, p.a, 0); }
             Way::Abs(true) => { let a = self.int(pc, p.b, RAX, TI); self.a.mov(RAX, a); self.a.rr(TEST, RAX, RAX); let j = self.a.jcc(GE); self.a.neg(RAX); self.bail(pc, OF); self.a.here(j); self.put_int(pc, 0, p.a, RAX); }
@@ -617,8 +651,8 @@ impl J<'_> {
             }
             Way::Unpack => { self.guard(pc, p.b, TTUPLE); self.a.rm(LOAD, R11, RBP, Self::slot(p.b) + 8); self.spread(pc, 0, p.a, p.c); self.finish(pc, p.b); }
             Way::NextTuple => {
-                self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rr(CMP, RAX, RDX); let end = self.a.jcc(AE);
-                self.a.cmp8(RCX, Shared::offset(), ANY); self.bail(pc, NE); self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); self.a.cmp8(RCX, 0, 10); self.bail(pc, NE); self.a.rm(LOAD, R11, RCX, 8);
+                self.guard(pc, p.b, TLIST); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.rm(LOAD, RCX, RBP, Self::slot(p.b) + 8); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + List::LEN); self.a.rr(CMP, RAX, RDX); let end = self.a.jcc(AE);
+                self.a.cmp8(RCX, Shared::offset(), ANY); self.bail(pc, NE); self.a.rm(LOAD, RCX, RCX, Shared::offset() + List::PTR); self.a.shift(4, RAX, Some(4)); self.a.rr(ADD, RCX, RAX); self.a.cmp8(RCX, 0, 10); self.bail(pc, NE); self.a.rm(LOAD, R11, RCX, 8);
                 self.spread(pc, 2, p.a, p.x); let i = self.int(pc, p.b + 1, RAX, TI); self.a.mov(RAX, i); self.a.ri(0, RAX, 1); self.put_int(pc, 0, p.b + 1, RAX);
                 let to = pc + p.c as usize; let go = self.a.jmp(); self.a.here(end); let w = self.val(pc, p.b); self.drop(pc, p.b, self.mask[w]); let j = self.a.jmp(); self.to(pc, j, to, true); self.a.here(go);
             }
@@ -681,7 +715,7 @@ impl J<'_> {
     /// rcx: the items of a list or tuple, rax: which one, checked.
     fn find(&mut self, pc: usize, o: u16, i: u16, k: u8) {
         self.guard(pc, o, if k == 9 { TTUPLE } else { TLIST }); let r = self.int(pc, i, RAX, TI); self.a.mov(RAX, r); self.a.rm(LOAD, RCX, RBP, Self::slot(o) + 8);
-        if k == 9 { self.a.rm(LOAD32, RDX, RCX, 4); self.a.ri(0, RCX, 8); } else { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + 4); self.a.rm(LOAD, RCX, RCX, Shared::offset() + 16); }
+        if k == 9 { self.a.rm(LOAD32, RDX, RCX, 4); self.a.ri(0, RCX, 8); } else { self.a.cmp8(RCX, Shared::offset(), k); self.bail(pc, NE); self.a.rm(LOAD32, RDX, RCX, Shared::offset() + List::LEN); self.a.rm(LOAD, RCX, RCX, Shared::offset() + List::PTR); }
         self.a.rr(CMP, RAX, RDX); let j = self.a.jcc(AE); let back = self.a.at(); let id = self.before(pc);
         self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.rr(ADD, RAX, RDX); t.a.rr(CMP, RAX, RDX); let b = t.a.jcc(BELOW); t.a.aim(b, back); let k = t.a.jmp(); t.leave(k, id); }));
     }

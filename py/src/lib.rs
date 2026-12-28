@@ -8,7 +8,6 @@ use bare::{cli, fs, rt, sys};
 use prelude::*;
 mod asm;
 mod big;
-#[allow(unsafe_code)]
 mod err;
 mod out;
 mod builtin;
@@ -18,14 +17,12 @@ mod json;
 mod parse;
 mod re;
 mod iter;
-#[allow(unsafe_code)]
 mod jit;
 #[allow(unsafe_code)]
 mod math;
 #[allow(unsafe_code)]
 mod text;
 mod val;
-#[allow(unsafe_code)]
 mod vm;
 use val::*;
 
@@ -34,7 +31,7 @@ use core::{cell::{Cell, OnceCell, RefCell}, sync::atomic::{AtomicPtr, Ordering::
 #[repr(C)]
 struct All {
     syms: RefCell<Vec<&'static [u8]>>,
-    base: *mut V,
+    stack: OnceCell<Box<[vm::Slot]>>,
     top: Cell<*mut V>,
     // The JIT addresses calls relative to deep.
     deep: Cell<usize>,
@@ -63,6 +60,18 @@ struct All {
     code_bytes: Cell<usize>,
 }
 impl All {
+    #[inline(always)]
+    fn stack(&self) -> &[vm::Slot] { self.stack.get().unwrap() }
+    #[inline(always)]
+    fn index(&self, p: *mut V) -> usize {
+        let bytes = p.addr().checked_sub(self.stack().as_ptr().addr()).unwrap();
+        assert!(bytes.is_multiple_of(size_of::<vm::Slot>()));
+        bytes / size_of::<vm::Slot>()
+    }
+    #[inline(always)]
+    fn tail(&self, p: *mut V) -> &[vm::Slot] { &self.stack()[self.index(p)..] }
+    #[inline(always)]
+    fn globals(&self) -> &[vm::Slot] { &self.stack()[1..] }
     fn name(&self, i: usize) -> &'static [u8] { self.syms.borrow()[i] }
     fn intern(&self, k: &[u8]) -> u32 {
         let mut names = self.syms.borrow_mut();
@@ -77,7 +86,7 @@ static ARGS: bare::thread::Lock<Option<&'static [&'static [u8]]>> = bare::thread
 /// The second is for before ours takes its name.
 pub static ORIGINALS: [&[u8]; 2] = [b"/usr/libexec/bare/python3\0", b"/usr/bin/python3.15\0"];
 #[inline(always)]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "one process-lifetime VM shared with generated code on its owner thread")]
 fn g() -> &'static All {
     // main installs one leaked instance. The VM and JIT run on this thread only.
     unsafe { ALL.load(Relaxed).as_ref().unwrap() }
@@ -103,7 +112,6 @@ fn over(why: &str) -> ! {
 }
 fn leave(st: i32) -> ! { out::commit(); cli::exit(st) }
 fn quit(v: &V) -> ! { leave(match v { V::None => 0, V::Int(i) => *i as i32, V::Bool(b) => *b as i32, _ => over("a SystemExit message") }) }
-#[allow(unsafe_code)]
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let argv = &*args.to_vec().leak();
     if !ARGS.with(|a| { if a.is_some() { false } else { *a = Some(argv); true } }) { return 125; }
@@ -139,12 +147,8 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     let code = code.unwrap_or_else(|| &source.unwrap().data);
     if core::str::from_utf8(code).is_err() || code.contains(&0) || code.starts_with(b"#") && code[..code.len().min(200)].windows(6).any(|w| w == b"coding") { over("another encoding") }
     let mut args = vec![files::utf8(name.to_vec())]; args.extend(argv[i.min(argv.len())..].iter().map(|a| files::utf8(a.to_vec())));
-    // One frame, including its function, fits in LAST slots. Keep room for the depth check.
-    const SIZE: usize = vm::REGISTERS * size_of::<V>();
-    let regs = unsafe { rt::call(9, 0, SIZE, 3, 0x4022, usize::MAX, 0) } as *mut V; // mmap, NORESERVE
-    if regs as isize <= 0 { over("too little memory") }
     ALL.store(Box::into_raw(Box::new(All {
-        syms: RefCell::default(), base: regs, top: Cell::new(regs), deep: Cell::new(0),
+        syms: RefCell::default(), stack: OnceCell::new(), top: Cell::new(core::ptr::null_mut()), deep: Cell::new(0),
         calls: [const { Cell::new(0) }; vm::DEEP + 8], at: Cell::new(0), saved: Default::default(),
         gen: Cell::new(0), argv: args,
         stdin: OnceCell::new(), cache: RefCell::default(), out: RefCell::new(out::Out::new(source)),
@@ -157,6 +161,17 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     // A file of the same name goes before a module.
     for m in &t.mods { for e in [&b".py"[..], b""] { if *m != b"sys" && *m != b"time" && sys::check_access(&[&dir[..], m, e].concat(), 0).is_ok() { over("a module of its own") } } }
     let c = code::compile(&t); g().syms.replace(t.syms);
-    if vm::exec(c, regs, 0).is_err() { over("an uncaught exception") }
+    // The module runs once. Bound every nested call by the widest function.
+    let widest = g().codes.borrow().iter().filter(|k| k.def != 0).map(|k| k.regs + 1).max().unwrap_or(0);
+    let n = 1 + c.regs + widest * (vm::DEEP + 8);
+    let stack = g().stack.get_or_init(|| registers(n));
+    if vm::exec(c, vm::Frame::new(c, stack), 0).is_err() { over("an uncaught exception") }
     leave(0)
+}
+
+/// Touch only the pages used by real calls. Slot is a transparent Cell of
+/// repr(u8) V, whose zero tag is the fieldless Undef.
+#[expect(unsafe_code, reason = "initializing every potential call frame faults in the entire stack")]
+fn registers(n: usize) -> Box<[vm::Slot]> {
+    unsafe { Box::new_zeroed_slice(n).assume_init() }
 }

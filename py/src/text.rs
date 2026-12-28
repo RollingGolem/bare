@@ -28,7 +28,13 @@ fn general(f: f64, p: usize) -> String {
 pub fn repr(v: &V) -> Py<Vec<u8>> { let mut o = vec![]; show(v, &mut o)?; Ok(o) }
 /// As str() shows it.
 pub fn write(v: &V, o: &mut Vec<u8>) -> Py<()> { match v { V::Int(i) => number(*i, o), V::Path(s) => o.extend_from_slice(s.b()), V::Obj(e) if e.class.exc => o.extend(err::show(e)?), _ => match v.bytes() { Some(b) => o.extend_from_slice(b), None => show(v, o)? } } Ok(()) }
-fn number(i: i64, o: &mut Vec<u8>) { let mut b = [0; 20]; let mut k = 20; let mut n = i.unsigned_abs(); loop { k -= 1; b[k] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } } if i < 0 { o.push(b'-'); } o.extend_from_slice(&b[k..]); }
+pub fn digits(i: i64, b: &mut [u8; 20]) -> &[u8] {
+    let n = bare::num::digits(i.unsigned_abs(), b).len();
+    let mut start = b.len() - n;
+    if i < 0 { start -= 1; b[start] = b'-'; }
+    &b[start..]
+}
+fn number(i: i64, o: &mut Vec<u8>) { o.extend_from_slice(digits(i, &mut [0; 20])); }
 pub fn string(v: &V) -> Py<Vec<u8>> { let mut o = vec![]; write(v, &mut o)?; Ok(o) }
 fn quoted(s: Text, o: &mut Vec<u8>) {
     let q = if s.b.contains(&b'\'') && !s.b.contains(&b'"') { '"' } else { '\'' };

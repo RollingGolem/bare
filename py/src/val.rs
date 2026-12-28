@@ -4,7 +4,6 @@ use crate::prelude::*;
 use crate::{big::{self, Big}, code::Code, err::{fail, kind}, iter::It, over};
 use core::{cell::{Cell, RefCell, Ref, RefMut}, ptr};
 
-#[allow(unsafe_code)]
 mod block;
 use block::Block;
 pub type Rc<T> = Block<T, ()>;
@@ -75,7 +74,6 @@ impl Str {
     }
     pub fn b(&self) -> &[u8] { &self.0.items()[..self.0.value().len as usize] }
     pub fn t(&self) -> Text<'_> { Text { b: self.b(), n: Some(&self.0.value().chars) } }
-    pub fn alone(&self) -> bool { self.0.alone() }
     pub fn push(&mut self, b: &[u8]) {
         if let Some((meta, bytes)) = self.0.unique() {
             let at = meta.len as usize;
@@ -96,6 +94,9 @@ impl Str {
 pub struct Tup(Block<(), V>);
 const _: () = assert!(Block::<(), V>::START == 8);
 impl Tup {
+    pub fn from_slots(values: &[crate::vm::Slot]) -> Self {
+        Self(Block::with_tail((), values.len(), |i| values[i].take()))
+    }
     pub fn take(values: &mut [V]) -> Self {
         Self(Block::with_tail((), values.len(), |i| core::mem::replace(&mut values[i], V::Undef)))
     }
@@ -119,12 +120,25 @@ pub fn chars(b: &[u8]) -> usize { if b.is_ascii() { b.len() } else { b.iter().ma
 #[derive(Clone)]
 #[repr(u8)]
 pub enum V {
-    Undef, None, Bool(bool), Int(i64), Float(f64), /** Up to 14 bytes, the rest of them 0. Text is long only if it has to be. */ Short(u8, [u8; 14]), Mod(Mo), Fn(Mo, N),
+    Undef = 0, None, Bool(bool), Int(i64), Float(f64), /** Up to 14 bytes, the rest of them 0. Text is long only if it has to be. */ Short(u8, [u8; 14]), Mod(Mo), Fn(Mo, N),
     Str(Str), List(Shared<List>), Tuple(Tup), Dict(Shared<Dict>), Set(Shared<Dict>), Range(Rc<(i64, i64, i64)>), Fun(Rc<Fun>), Iter(Shared<It>), View(Rc<(Shared<Dict>, N)>), Bytes(Str), Path(Str), File(Shared<File>),
     Bound(Rc<(V, u32)>), Re(Rc<crate::re::Re>), Match(Rc<crate::re::Match>), Stat(Rc<(i64, f64)>), /** A variable that inner functions share. */ Cell(Rc<Cell<V>>), Class(Rc<Class>), Obj(Obj), /** A whole number that needs more than 64 bits. */ Big(Rc<Big>),
 }
 pub const HEAP: u8 = 8;
 impl V {
+    #[inline(always)]
+    pub fn copied(&self) -> V {
+        match *self {
+            V::Int(x) => V::Int(x), V::Float(x) => V::Float(x),
+            V::Bool(x) => V::Bool(x), V::None => V::None, V::Undef => V::Undef,
+            V::Short(n, text) => V::Short(n, text),
+            V::Dict(ref d) => V::Dict(d.clone()), V::List(ref l) => V::List(l.clone()),
+            V::Tuple(ref t) => V::Tuple(t.clone()), V::Str(ref s) => V::Str(s.clone()),
+            _ => self.clone(),
+        }
+    }
+    #[inline(always)]
+    pub fn discard(self) { if self.tag() < HEAP { core::mem::forget(self); } }
     #[inline(always)] pub fn tag(&self) -> u8 {
         match self {
             Self::Undef => 0, Self::None => 1, Self::Bool(..) => 2, Self::Int(..) => 3,
@@ -195,14 +209,13 @@ impl Obj {
 pub fn copy(slot: &Cell<V>) -> Option<V> {
     let v = slot.replace(V::Undef);
     if matches!(v, V::Undef) { return None; }
-    let r = v.clone();
-    slot.set(v);
+    let r = v.copied();
+    core::mem::forget(slot.replace(v));
     Some(r)
 }
 impl core::ops::Deref for Obj { type Target = Body; fn deref(&self) -> &Body { self.0.value() } }
 impl Class { pub fn find(&self, n: u32) -> Option<&V> { self.own.iter().find(|x| x.0 == n).map(|x| &x.1).or_else(|| self.base.as_ref().and_then(|b| b.find(n))) } }
 
-#[allow(unsafe_code)]
 mod list;
 pub use list::{List, ANY, INT, FLOAT, BOOL};
 
@@ -244,7 +257,7 @@ impl Dict {
     }
     /// Without the holes that removing left.
     fn pack(&mut self) -> Py<()> { let w = self.w as usize; let mut j = 0; for i in 0..self.places() { if !matches!(self.e[i * w], V::Undef) { if i != j { for x in 0..w { self.e.swap(i * w + x, j * w + x); } } j += 1; } } self.e.truncate(j * w); if !self.table.is_empty() { self.index(j + 1)?; } Ok(()) }
-    pub fn put(&mut self, k: V, v: V) -> Py<()> { match self.at(&k)? { Some(i) => self.e[i * 2 + 1] = v, None => { if !plain_key(&k) { hash(&k, self.w, &k)?; } self.add(k)?; *self.e.last_mut().unwrap() = v; } } Ok(()) }
+    pub fn put(&mut self, k: V, v: V) -> Py<()> { match self.at(&k)? { Some(i) => { core::mem::replace(&mut self.e[i * 2 + 1], v).discard(); k.discard(); }, None => { if !plain_key(&k) { hash(&k, self.w, &k)?; } self.add(k)?; *self.e.last_mut().unwrap() = v; } } Ok(()) }
     /// Into a set.
     pub fn join(&mut self, k: V) -> Py<()> { if !self.has(&k)? { if !plain_key(&k) { hash(&k, self.w, &k)?; } self.add(k)?; } Ok(()) }
     pub fn take(&mut self, k: &V) -> Py<Option<V>> { let Some(j) = self.at(k)? else { return Ok(None) }; let i = j * self.w as usize; self.n -= 1; self.e[i] = V::Undef; Ok(Some(if self.w == 2 { core::mem::replace(&mut self.e[i + 1], V::None) } else { V::None })) }
