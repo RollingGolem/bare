@@ -1,0 +1,17 @@
+printf '%s\n' ./dir ./dir/a.c dir/run.sh dir/hard dir/good dir/pipe empty | cpio -ovc --reproducible --owner=0:0
+printf 'dir/a b\0odd/new\nline\0bin\0' | cpio -o0 -H crc --device-independent -C 1024
+printf 't\nnonl' | cpio -o --renumber-inodes --ignore-devno
+printf 'dir\ndir/good\ndir/file9\n' | cpio -oHodc --reproducible --quiet
+printf 'dir/sub\ndir/sub/deep/z.c\ndir/a.c\ndir/good\n' | cpio -oc | cpio -it 'dir/*.[ch]'
+printf 'dir/a.c\ndir/good\ndir/pipe\ndir/hard\n' | cpio -oHcrc --quiet | cpio -tv --only-verify-crc
+printf 't\ndir/run.sh\nempty\n' | cpio -oc | cpio -tvnB -f 'dir/*'
+printf 't\0odd/new\nline\0bin\0' | cpio -oc0 | cpio -t0 --quiet
+!printf 'bin\nnum\nnonl\n' | cpio -oHcrc --reproducible -O archive && cpio -iv --to-stdout -I archive bin nonl
+!printf 'bin\nlong\n' | cpio -oHcrc --reproducible > archive && cpio --extract --only-verify-crc -V < archive
+!mkdir out && printf 'dir/run.sh\ndir/sub/deep/z.c\ndir/a.c\ndir/good\ndir/hard\ndir/pipe\n' | cpio -oc | cpio -idmv -D out && test out/dir/a.c -ef out/dir/hard && test -L out/dir/good && test -p out/dir/pipe && test -x out/dir/run.sh && test ! out/dir/run.sh -nt dir/run.sh
+!mkdir out && printf 'dir/a.c\ndir/hard\ndir/b.h\n' | cpio -oHcrc --quiet | cpio -idmv -D out dir/a.c && cmp dir/a.c out/dir/a.c && test ! -e out/dir/hard
+!mkdir out && printf 'dir/sub/deep/z.c\ndir/sub/deep\ndir/sub\ndir\n' | cpio -oc --reproducible -F archive && umask 077 && cpio -idmuV --no-preserve-owner -D out -F archive && test ! out/dir -nt dir
+!mkdir out && printf 'run.sh\nsub/deep/z.c\n' | cpio -o -D dir -H newc -F archive --reproducible && printf 'sub/*\n' > patterns && cpio -idmv -F archive -E patterns -D out && cmp dir/sub/deep/z.c out/sub/deep/z.c
+!printf '.\0./dir/a.c\0./dir/hard\0./dir/good\0./dir/sub/deep/z.c\0./dir\0./odd/new\nline\0' | cpio -0pdmv out && test out/dir/a.c -ef out/dir/hard && test -L out/dir/good && cmp out/dir/sub/deep/z.c dir/sub/deep/z.c
+!printf 'dir\nempty\n' | cpio -oHcrc --reproducible > archive && printf 1 | dd of=archive bs=1 seek=109 conv=notrunc status=none && cpio -iv --only-verify-crc < archive
+!mkdir out && truncate -s 16384 hole && printf 'hole\nzero\n' | cpio -oc | cpio -idbm --sparse -D out && cmp hole out/hole && stat -c %b out/hole
