@@ -1,0 +1,3 @@
+!zip -qX book.zip t num dir/run.sh && zipinfo book.zip
+!zip -qX book.zip bin empty 'dir/a b' && zipinfo -1 book.zip 'dir/*'
+!zip -qX book.zip t bin && zipinfo -lT book.zip

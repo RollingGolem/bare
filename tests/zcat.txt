@@ -1,0 +1,2 @@
+gzip -nc t num | zcat
+!gzip -nk bin empty && zcat empty.gz bin.gz

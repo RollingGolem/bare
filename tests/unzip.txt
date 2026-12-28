@@ -1,0 +1,8 @@
+!zip -qX book.zip t num 'dir/a b' dir/a.c && unzip -l book
+!zip -qX book.zip empty t num && unzip -v book.zip
+!zip -qX book.zip dir/a.c dir/b.h dir/run.sh && unzip -p book.zip 'dir/*' -x '*.h'
+!zip -qX book.zip bin num && unzip -t book.zip
+!zip -qX book.zip dir/run.sh t && unzip -oq book.zip -d out
+!zip -qX book.zip dir/a.c dir/b.h && unzip -j book.zip -d out
+!zip -qX book.zip dir/a.c t && mkdir out && echo keep >out/t && unzip -n book.zip -d out
+!zip -qX book.zip t && unzip -p book.zip missing

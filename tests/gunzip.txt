@@ -1,0 +1,2 @@
+gzip -nc bin | gunzip -c
+!gzip -nc t >copy.gz && gunzip -k copy.gz

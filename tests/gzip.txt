@@ -1,0 +1,10 @@
+gzip -nc num
+gzip --fast -c bin
+gzip --best --stdout long
+printf 'abc\n' | gzip
+gzip -nc t num | gzip --test
+gzip -nc t | gzip -dc
+gzip -nc t | head -c 18 | gzip -t
+gzip -t t
+!gzip -k t && gzip --list t.gz
+!gzip -k num && gzip -tv num.gz
