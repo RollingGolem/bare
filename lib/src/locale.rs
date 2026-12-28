@@ -199,20 +199,23 @@ fn put(o: &mut Vec<u8>, c: u32) {
 fn swaps(a: u32, b: u32) -> bool { (0xE40..=0xE44).contains(&a) && (0xE01..=0xE2E).contains(&b) || (0xEC0..=0xEC4).contains(&a) && (0xE81..=0xEAE).contains(&b) && entry(b).is_some() }
 /// Level 2, where runs of digits, punctuation and marks (everything that sorts before letters) go backwards.
 /// glibc's strcoll loses the last but one of a run when a letter follows, and that is the order everybody knows.
-struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]> }
+struct Second<'a> { o: Vec<u8>, back: Vec<&'a [u32]>, coll: bool }
 impl<'a> Second<'a> {
     fn add(&mut self, first: u32, w: &'a [u32]) {
         if first < 0x51 { self.back.push(w); return; }
         self.next();
         for &x in w { put(&mut self.o, x); }
     }
-    fn next(&mut self) { let n = self.back.len(); if n > 1 { self.back.remove(n - 2); } self.turn(); }
+    fn next(&mut self) { let n = self.back.len(); if self.coll && n > 1 { self.back.remove(n - 2); } self.turn(); }
     fn turn(&mut self) { while let Some(w) = self.back.pop() { for &x in w { put(&mut self.o, x); } } }
 }
 /// Sort key: comparing keys as bytes orders strings as strcoll does.
-pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) {
+pub fn key(s: &[u8], l: Loc, o: &mut Vec<u8>) { transform(s, l, o, true); }
+/// The bytes of strxfrm, used directly by sort -R.
+pub fn xfrm(s: &[u8], l: Loc, o: &mut Vec<u8>) { transform(s, l, o, false); }
+fn transform(s: &[u8], l: Loc, o: &mut Vec<u8>, coll: bool) {
     if !l.iso { o.extend_from_slice(s); return; }
-    let (mut l2, mut l3, mut l4) = (Second { o: vec![], back: vec![] }, vec![], vec![]);
+    let (mut l2, mut l3, mut l4) = (Second { o: vec![], back: vec![], coll }, vec![], vec![]);
     let mut gap = 1;
     let mut i = 0;
     let one = |c: u32, o: &mut Vec<u8>, l2: &mut Second, l3: &mut Vec<u8>| {
