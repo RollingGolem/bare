@@ -1,6 +1,6 @@
 use bare::prelude::*;
 use crate::{
-    db::{Bounds, Database, Lookup, ALL}, index::Range, like::Pattern, schema::{Affinity, Index, Table}, sql::Sql,
+    db::{Bounds, Database, Lookup, ALL}, index::Range, like::Pattern, schema::{collation, Affinity, Index, Table}, sql::Sql,
     value::{self, Collation, Literal, Row, Value, ROWID},
 };
 use core::cmp::Ordering;
@@ -53,7 +53,7 @@ fn convert(v: Literal, aff: Affinity) -> Option<Literal> {
     match (aff, v) {
         (Affinity::Text, Literal::Int(n)) => Some(Literal::Text(value::decimal(n, &mut [0; 20]).to_vec())),
         (Affinity::Numeric | Affinity::Real, Literal::Text(s)) => {
-            let raw = core::str::from_utf8(&s).ok()?.trim_ascii();
+            let raw = core::str::from_utf8(&s).ok()?.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'));
             if let Ok(i) = raw.parse::<i64>() { return Some(Literal::Int(i)); }
             if raw.as_bytes().first().is_some_and(|c| c.is_ascii_digit() || b"+-.".contains(c)) { return None; }
             Some(Literal::Text(s))
@@ -84,8 +84,10 @@ impl Test {
     }
     fn parse(sql: &mut Sql, src: &Source) -> Option<Self> {
         let column = src.column(sql)?;
-        let (aff, collate) = if column == ROWID { (Affinity::Numeric, Collation::Binary) }
+        let (aff, mut collate) = if column == ROWID { (Affinity::Numeric, Collation::Binary) }
             else { let c = &src.table.cols[column]; (c.affinity, c.collate) };
+        let explicit = sql.take(b"collate");
+        if explicit { collate = collation(sql)?; }
         let op = if sql.take(b"is") { if sql.take(b"not") { Op::IsNot } else { Op::Is } }
             else if sql.take(b"not") { sql.require(b"like")?; Op::Unlike }
             else if sql.take(b"like") { Op::Like }
@@ -94,6 +96,10 @@ impl Test {
                 b"<=" => Op::Le, b">" => Op::Gt, b">=" => Op::Ge, _ => return None,
             }};
         let mut rhs = sql.literal()?;
+        if sql.take(b"collate") {
+            let right = collation(sql)?;
+            if !explicit { collate = right; }
+        }
         let mut pattern = Pattern::Exact;
         if matches!(op, Op::Like | Op::Unlike) {
             let Literal::Text(s) = &rhs else { return None };
@@ -223,6 +229,7 @@ impl Select {
         if bounds.lo >= bounds.hi { return Some(None); }
         let mut terms = vec![];
         let implicit_order = !self.count && self.order.is_none();
+        if implicit_order && t.indexes.iter().any(|idx| idx.multiple) { return None; }
         if let Some(f) = &self.filter {
             if !f.conjuncts(t, &mut terms) && implicit_order { return None; }
         }
@@ -233,6 +240,7 @@ impl Select {
         let mut uncertain = false;
         let total = width(t.cols.iter().map(|c| c.width).sum::<usize>() + t.key.is_none() as usize);
         for index in &t.indexes {
+            if index.multiple { continue; }
             let covers = covering(index.column);
             let candidate = |range| Plan { index, range, covering: covers };
             for test in &terms {
@@ -337,7 +345,7 @@ impl Select {
         if table.root == 0 { visit(&Row::read(0, &[1], &mut vec![])?)?; }
         else if self.count && self.fields.is_empty() && self.filter.is_none() {
             let width = table.cols.iter().map(|c| c.width).sum::<usize>() + table.key.is_none() as usize;
-            let small = table.indexes.iter().min_by_key(|idx| table.cols[idx.column].width)
+            let small = table.indexes.iter().filter(|idx| !idx.multiple).min_by_key(|idx| table.cols[idx.column].width)
                 .filter(|idx| table.cols[idx.column].width + 1 < width);
             n = db?.count(small.map_or(table.root, |idx| idx.root), small.is_some())?;
         } else if let Some(plan) = self.plan(table, &mut bounds)? {
@@ -354,15 +362,19 @@ impl Select {
 }
 
 pub fn execute(db: Option<&Database>, sql: Sql) -> Option<Vec<u8>> {
+    if sql.0.len() > 2048 { return None; }
     let end = sql.0.iter().position(|w| w.eq_ignore_ascii_case(b"from") || w.eq_ignore_ascii_case(b"limit") || *w == b";")
         .unwrap_or(sql.0.len());
     let mut tail = Sql(&sql.0[end..]);
     let src = if tail.take(b"from") {
         let mut name = tail.name()?;
         if name == b"main" && tail.take(b".") { name = tail.name()?; }
-        let table = Table::lookup(db?, &name)?;
+        let table = Table::lookup(db?, Some(&name))?;
         if tail.take(b"as") { name = tail.name()?; }
         Source { table, name }
-    } else { Source { table: Table::default(), name: vec![] } };
+    } else {
+        let table = if let Some(db) = db { Table::lookup(db, None)? } else { Table::default() };
+        Source { table, name: vec![] }
+    };
     Select::parse(Sql(&sql.0[..end]), &src, tail)?.run(db, &src.table)
 }

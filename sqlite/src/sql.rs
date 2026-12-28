@@ -69,6 +69,12 @@ impl<'a> Sql<'a> {
     }
     pub fn require(&mut self, word: &[u8]) -> Option<()> { self.take(word).then_some(()) }
     pub fn done(&self) -> Option<()> { self.0.is_empty().then_some(()) }
+    pub fn schema_name(&mut self) -> Option<Vec<u8>> {
+        if self.0.first()?[0] != b'\'' { return self.name(); }
+        let mut name = unquote(self.pop()?);
+        name.make_ascii_lowercase();
+        Some(name)
+    }
     pub fn name(&mut self) -> Option<Vec<u8>> {
         let word = self.pop()?;
         let mut name = if matches!(word[0], b'"' | b'\x60' | b'[') { unquote(word) } else {
