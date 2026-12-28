@@ -1,0 +1,4 @@
+printf 'start\n' | more -s t bin nonl
+more +3 t </dev/null
+more dir missing t
+!printf '\177ELF\0binary' > elf && more elf t

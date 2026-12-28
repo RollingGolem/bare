@@ -81,6 +81,8 @@ jq -c select(.level=="warn") records
 jq -s add numbers
 kill -l 143
 kill -p 1
+less -L text
+less <small
 link small work/link
 ln -s small work/link
 logname
@@ -100,6 +102,8 @@ mkfifo work/f
 mknod work/f p
 mktemp work/t.XXXXXXXX
 montage test.png test.png -tile 2x1 -geometry 128x128+1+1 work/m.png
+more text
+more <small
 mv work/f work/g
 nice -n 1 /bin/sh -c :
 nl -ba text

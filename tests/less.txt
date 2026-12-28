@@ -1,0 +1,4 @@
+less -LXFS t nonl bin
+less -L t ./t missing dir
+printf 'stdin\n' | less -L t - nonl
+less -L missing /dev/null

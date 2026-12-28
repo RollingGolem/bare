@@ -29,6 +29,7 @@ pub mod mounts;
 pub mod names;
 pub mod nvidia;
 pub mod objects;
+pub mod pager;
 pub mod paste;
 pub mod paths;
 pub mod procs;
@@ -155,11 +156,12 @@ impl Buf {
 }
 /// Copies up to n bytes to standard output, by the kernel where that is quicker. What is in a pipe may then change if the
 /// file does before it's read, as with GNU's.
-fn copy(fd: i32, b: &mut Buf, mut n: u64) -> Result<(), i32> {
+fn copy(fd: i32, b: &mut Buf, n: u64) -> Result<(), i32> { copy_bytes(fd, b, n, true) }
+fn copy_bytes(fd: i32, b: &mut Buf, mut n: u64, check_writes: bool) -> Result<(), i32> {
     let kind = |fd| sys::do_fstat(fd).map_or((0, 0), |s| (s.mode & sys::S_IFMT, s.size));
     let ((from, size), (to, _)) = (kind(fd), kind(1));
     let file = to == sys::S_IFREG && from == sys::S_IFREG;
-    if n > SMALL && (file || to == sys::S_IFIFO && (from == sys::S_IFIFO || from == sys::S_IFREG && size > SMALL as i64)) {
+    if n > SMALL && (file || check_writes && to == sys::S_IFIFO && (from == sys::S_IFIFO || from == sys::S_IFREG && size > SMALL as i64)) {
         // A file's pages are gathered in a pipe of our own, because the reader has to wait while they go straight into its.
         let mut own = [-1i32; 2];
         if !file { unsafe { sys::fcntl(1, 1031, ROOM as i32); if from == sys::S_IFREG && sys::pipe2(own.as_mut_ptr(), sys::O_CLOEXEC) == 0 { sys::fcntl(own[1], 1031, ROOM as i32); } } } // F_SETPIPE_SZ
@@ -179,7 +181,12 @@ fn copy(fd: i32, b: &mut Buf, mut n: u64) -> Result<(), i32> {
         close(own[1]);
         if end { return Ok(()); }
     }
-    while n > 0 { let t = b.fill(fd, n.min(b.0.capacity() as u64) as usize)?; if t.is_empty() { break; } cli::write(t); n -= t.len() as u64; }
+    while n > 0 {
+        let t = b.fill(fd, n.min(b.0.capacity() as u64) as usize)?;
+        if t.is_empty() { break; }
+        if check_writes { cli::write(t); } else { let _ = sys::write_all(1, t); }
+        n -= t.len() as u64;
+    }
     Ok(())
 }
 const SMALL: u64 = 64 << 10;
