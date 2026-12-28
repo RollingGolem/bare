@@ -1,0 +1,42 @@
+file t nonl empty num bin zero utf long dir/a.c dir/run.sh dir/été
+file -bi t nonl empty num bin zero utf long dir/run.sh dir/été
+file --mime-type t empty zero utf bin dir/run.sh
+file --mime-encoding t empty zero utf bin dir/run.sh
+file -h dir dir/sticky dir/good dir/bad dir/tosub dir/pipe /dev/null
+file -i dir dir/sticky dir/good dir/bad dir/tosub dir/pipe /dev/null missing
+file --mime-encoding dir/good dir/bad dir/pipe missing
+file -L dir/good dir/bad dir/tosub missing
+file -E dir/good dir/bad t missing t/bad
+POSIXLY_CORRECT=1 file dir/good dir/bad dir/tosub
+file -bb -F ' ->' t empty dir/été odd/*
+file -0NrF '|' t odd/* dir/été
+file -00 t empty dir/été odd/*
+file -bn00 t empty utf
+file -ki t utf empty dir/pipe
+file -szi empty t utf zero dir/good
+file -Z --mime-encoding t utf dir/run.sh
+file --extension t utf bin dir/été dir/good dir
+file --apple t empty bin
+file -e soft dir/run.sh bin utf zero
+file -e text -i dir/run.sh t utf
+file -P bytes=4 t dir/run.sh utf
+file --exclude-quiet=unknown -N -i t utf
+file -e unknown t
+file --no
+file --unknown
+file -F
+file -f missing
+file
+!printf 't\nempty\ndir/good\ndir/été\nmissing\n' >list; file -i -f list utf
+!printf 't\n\nempty\nmissing\n' >list; file -nE -f list utf
+!printf 'a\r\nb\rc\n\033[0m\b' >mixed; printf '\357\273\277hello\n' >bom; printf '\377\376h\000i\000' >le; printf 'caf\351\n' >latin; file mixed bom le latin
+!printf '#!/usr/bin/env python3\nprint("ok")\n' >py; printf '#!/bin/bash -e\necho hi\n' >bash; printf '#!/usr/bin/perl\n' >perl; printf '#!/usr/bin/env node\n' >js; file py bash perl js
+!printf '#include <stdio.h>\nint main(void) { return 0; }\n' >src; printf '"""hi"""\n' >doc; printf '<!DOCTYPE html><html></html>\n' >html; printf '<?xml version="1.0"?><r/>\n' >xml; file -i src doc html xml
+!printf '{"a":[true,null,1.25]}\n' >json; printf '{}\n{}\n' >nd; printf 'a,b,c\nx,"y,y",z\n' >csv; file json nd csv; file -bi json nd csv; file -e json -e csv json nd csv
+!printf '\002\000\000\000xx\002\000\000\000' >tape; file -e soft tape; file -bi tape; file -e simh -e soft tape
+!printf '\211PNG\015\012\032\012\000\000\000\015IHDR\000\000\000\020\000\000\000\010\010\006\000\000\000' >png; printf 'GIF89a\020\000\010\000' >gif; printf '\377\330\377\331' >jpg; printf '<svg/>' >svg; file png gif jpg svg; file -bi png gif jpg svg; file --extension png gif jpg svg
+!printf '%%PDF-1.7\n/Count 3\n' >pdf; printf '\000asm\001\000\000\000' >wasm; printf 'RIFF\000\000\000\000WAVE' >wav; file pdf wasm wav
+!printf '\037\213\010\000\000\000\000\000\000\003\003\000\000\000\000\000\000\000\000\000' >gz; printf 'BZh9' >bz; printf '\3757zXZ\000\000\004' >xz; printf 'PK\005\006' >zip; file gz bz xz zip
+file /usr/bin/file /usr/bin/bash /usr/lib64/libc.so.6
+file -bi /usr/bin/file /usr/bin/bash /usr/lib64/libc.so.6
+file -e elf /usr/bin/file
