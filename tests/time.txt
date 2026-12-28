@@ -1,0 +1,7 @@
+command time -f 'command=%C status=%x' /bin/sh -c 'exit 9'
+command time -q -f '%x %Z %% %K %p %s %r' /bin/sh -c 'kill -TERM $$'
+command time -f '%x' ./not-here
+command time --format='%x' ./dir
+!command time -o report --format='%C %x' /bin/sh -c :; command time -ao report -f 'again %x' /bin/false
+TIME='%x %C' command time -- /bin/sh -c 'printf hello'
+command time --v

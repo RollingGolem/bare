@@ -62,3 +62,29 @@ impl Batch {
     }
     pub fn clear(&mut self) { self.size -= self.more.len(); self.more.clear(); self.count = 0; }
 }
+
+/// Linux wait4 counters for the child and its reaped descendants.
+#[repr(C)]
+#[derive(Default)]
+pub struct Usage {
+    user: [i64; 2], system: [i64; 2],
+    pub peak: i64, pub text: i64, pub data: i64, pub stack: i64,
+    pub minor: i64, pub major: i64, pub swaps: i64, pub reads: i64, pub writes: i64,
+    pub sent: i64, pub received: i64, pub signals: i64, pub voluntary: i64, pub preempted: i64,
+}
+impl Usage {
+    pub fn user_us(&self) -> i64 { self.user[0] * 1_000_000 + self.user[1] }
+    pub fn system_us(&self) -> i64 { self.system[0] * 1_000_000 + self.system[1] }
+}
+pub fn monotonic_ns() -> i64 { let t = sys::now(1); t.sec * 1_000_000_000 + t.nsec }
+pub fn measured(pid: i32) -> Result<(i32, Usage), i32> {
+    let (mut status, mut usage) = (0i32, Usage::default());
+    loop {
+        let r = unsafe { rt::call(61, pid as usize, &mut status as *mut _ as usize, 0, &mut usage as *mut _ as usize, 0, 0) };
+        if r == pid as isize { return Ok((status, usage)); }
+        if r != -4 { return Err(-r as i32); }
+    }
+}
+pub fn exit_status(status: i32) -> i32 {
+    if status & 127 != 0 { 128 + (status & 127) } else { status >> 8 & 255 }
+}

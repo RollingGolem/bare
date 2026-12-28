@@ -101,6 +101,7 @@ static TOOLS: &[Tool] = &[
     ("tail", "coreutils", files::tail::main),
     ("tee", "coreutils", files::streams::main),
     ("test", "coreutils", files::values::main),
+    ("time", "time", files::exec::main),
     ("timeout", "coreutils", files::exec::main),
     ("touch", "coreutils", files::touch::main),
     ("tr", "coreutils", files::tr::main),

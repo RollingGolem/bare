@@ -6,6 +6,7 @@ mod env;
 mod nohup;
 mod signal;
 mod stty;
+mod time;
 mod timeout;
 
 type Arg = &'static [u8];
@@ -18,6 +19,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         b"nice" => nice,
         b"nohup" => nohup::run,
         b"stdbuf" => stdbuf,
+        b"time" => time::run,
         b"timeout" => timeout::run,
         b"tty" => tty,
         b"stty" => stty::run,

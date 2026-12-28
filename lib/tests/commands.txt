@@ -103,6 +103,7 @@ tac text
 tail -n 5000 text
 tee work/copy <text
 test -f small
+time -f %x /bin/sh -c :
 timeout 5 /bin/sh -c :
 touch -d @1700000000 work/f
 tr a-z A-Z <big
