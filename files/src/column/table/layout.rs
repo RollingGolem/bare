@@ -64,11 +64,6 @@ impl Rank {
     fn score(&self) -> u64 { (self.mean + 3.0 * self.dev).to_bits() }
 }
 
-fn deviation(variance: f64) -> f64 {
-    use core::arch::x86_64::*;
-    unsafe { let v = _mm_set_sd(variance); _mm_cvtsd_f64(_mm_sqrt_sd(v, v)) }
-}
-
 impl Table {
     fn size(&mut self, cfg: &Config, data: &Cells) {
         let n = self.rows.len();
@@ -123,7 +118,7 @@ impl Table {
                 let d = w as f64 - mean;
                 sum += d * d;
             }
-            let dev = if n < 2 { 0.0 } else { deviation(sum / (n-1) as f64) };
+            let dev = if n < 2 { 0.0 } else { bare::num::sqrt(sum / (n-1) as f64) };
             Rank { j, mean, dev }
         }).collect();
         rank.sort_by_key(Rank::score);

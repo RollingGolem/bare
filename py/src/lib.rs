@@ -18,9 +18,7 @@ mod parse;
 mod re;
 mod iter;
 mod jit;
-#[allow(unsafe_code)]
 mod math;
-#[allow(unsafe_code)]
 mod text;
 mod val;
 mod vm;

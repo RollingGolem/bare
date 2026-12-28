@@ -160,9 +160,7 @@ pub fn trunc(n: f64) -> f64 {
 pub fn signed(n: f64) -> i64 {
     if n.is_nan() || n >= (1u64 << 63) as f64 { i64::MIN } else { n as i64 }
 }
-pub fn sqrt(n: f64) -> f64 {
-    unsafe { let x; core::arch::asm!("sqrtsd {x}, {n}", x = out(xmm_reg) x, n = in(xmm_reg) n, options(pure, nomem, nostack)); x }
-}
+pub use bare::num::sqrt;
 pub fn ln(n: f64) -> f64 {
     let mut x = n;
     unsafe { core::arch::asm!("fldln2", "fld qword ptr [{x}]", "fyl2x", "fstp qword ptr [{x}]", x = in(reg) &mut x, options(nostack)); }

@@ -2,17 +2,40 @@
 // are done in one. Copyright (c) 2018-2024 Arm Limited, MIT.
 use crate::over;
 
-/// a * b + c in one go.
+enum Op { Exp, Pow, Log, Log2 }
+
+pub fn exp(x: f64) -> f64 { evaluate(Op::Exp, x, 0.0) }
+pub fn pow(x: f64, y: f64) -> f64 { evaluate(Op::Pow, x, y) }
+pub fn log(x: f64) -> f64 { evaluate(Op::Log, x, 0.0) }
+pub fn log2(x: f64) -> f64 { evaluate(Op::Log2, x, 0.0) }
+
 #[inline(always)]
-fn m(a: f64, b: f64, c: f64) -> f64 { unsafe { let r; core::arch::asm!("vfmadd213sd {0}, {1}, {2}", inlateout(xmm_reg) a => r, in(xmm_reg) b, in(xmm_reg) c, options(pure, nomem, nostack)); r } }
-fn able() {
+#[expect(unsafe_code, reason = "single-rounding FMA requires CPU support and enabled AVX state")]
+fn evaluate(op: Op, x: f64, y: f64) -> f64 {
     let cpu = bare::rt::cpu();
     if !cpu.avx || cpu.one >> 12 & 1 == 0 { over("a power without the processor's help") }
+    unsafe {
+        match op {
+            Op::Exp if x == f64::NEG_INFINITY => 0.0,
+            Op::Exp => e_to(x, 0.0, false),
+            Op::Pow => power(x, y),
+            Op::Log => natural(x),
+            Op::Log2 => base_two(x),
+        }
+    }
+}
+
+#[inline]
+#[target_feature(enable = "fma")]
+fn m(a: f64, b: f64, c: f64) -> f64 {
+    use core::arch::x86_64::*;
+    _mm_cvtsd_f64(_mm_fmadd_sd(_mm_set_sd(a), _mm_set_sd(b), _mm_set_sd(c)))
 }
 #[inline(always)]
 fn f(t: &[u64], i: usize) -> f64 { f64::from_bits(t[i]) }
 const LN2: (f64, f64) = (f64::from_bits(0x3fe62e42fefa3800), f64::from_bits(0x3d2ef35793c76730));
 const INF: u64 = 0x7ff << 52; const ONE: u64 = 0x3ff << 52;
+#[target_feature(enable = "fma")]
 fn special(t: f64, s: u64, k: u64) -> f64 {
     if k & 0x80000000 == 0 { let s = f64::from_bits(s.wrapping_sub(1009 << 52)); return f64::from_bits(2032 << 52) * m(s, t, s); }
     let b = s.wrapping_add(1022 << 52); let s = f64::from_bits(b); let st = s * t; let mut y = s + st;
@@ -20,6 +43,7 @@ fn special(t: f64, s: u64, k: u64) -> f64 {
     y * f64::MIN_POSITIVE
 }
 /// e to the x + tail.
+#[target_feature(enable = "fma")]
 fn e_to(x: f64, tail: f64, minus: bool) -> f64 {
     let sign = if minus { -1.0 } else { 1.0 }; let mut top = (x.to_bits() >> 52) as i32 & 0x7ff;
     if !(969..1032).contains(&top) { if top < 969 { return sign * (1.0 + x); } if top >= 1033 { return if x.is_nan() { x } else if x > 0.0 { sign * f64::INFINITY } else { sign * 0.0 }; } top = 0; }
@@ -29,15 +53,15 @@ fn e_to(x: f64, tail: f64, minus: bool) -> f64 {
     let r2 = r * r; let t = m(r2 * r2, m(r, EP[3], EP[2]), m(r2, m(r, EP[1], EP[0]), t + r));
     if top == 0 { return special(t, s, k); } let s = f64::from_bits(s); m(s, t, s)
 }
-pub fn exp(x: f64) -> f64 { able(); if x == f64::NEG_INFINITY { 0.0 } else { e_to(x, 0.0, false) } }
 /// 0 if it isn't whole, 1 if it's odd, 2 if it's even.
 fn whole(y: u64) -> u8 { let e = (y >> 52 & 0x7ff) as i32; if e < 0x3ff { 0 } else if e > 0x3ff + 52 { 2 } else { let one = 1u64 << (0x3ff + 52 - e); if y & (one - 1) != 0 { 0 } else if y & one != 0 { 1 } else { 2 } } }
 /// What's left after 2^k, the place in a table of 2^bits, and k.
 #[inline(always)]
 fn parts(x: u64, off: u64, bits: u32) -> (f64, usize, f64) { let t = x.wrapping_sub(off); (f64::from_bits(x.wrapping_sub(t & 0xfff << 52)), (t >> (52 - bits)) as usize & ((1 << bits) - 1), (t as i64 >> 52) as f64) }
 fn normal(x: f64) -> u64 { let b = x.to_bits(); if b >> 52 & 0x7ff == 0 { ((x * 4503599627370496.0).to_bits() & !(1 << 63)).wrapping_sub(52 << 52) } else { b } }
-pub fn pow(x: f64, y: f64) -> f64 {
-    able(); let (mut ix, iy) = (x.to_bits(), y.to_bits()); let mut minus = false; let none = |i: u64| i << 1 == 0 || i << 1 >= INF << 1; let ey = iy >> 52 & 0x7ff;
+#[target_feature(enable = "fma")]
+fn power(x: f64, y: f64) -> f64 {
+    let (mut ix, iy) = (x.to_bits(), y.to_bits()); let mut minus = false; let none = |i: u64| i << 1 == 0 || i << 1 >= INF << 1; let ey = iy >> 52 & 0x7ff;
     if none(iy) {
         if iy << 1 == 0 || ix == ONE { return 1.0; } if x.is_nan() || y.is_nan() { return x + y; } if ix << 1 == ONE << 1 { return 1.0; }
         return if (ix << 1 < ONE << 1) == (iy >> 63 == 0) { 0.0 } else { y * y };
@@ -52,8 +76,9 @@ pub fn pow(x: f64, y: f64) -> f64 {
     let e = y * h; e_to(e, m(y, lo, m(y, h, -e)), minus)
 }
 /// Of x > 0.
-pub fn log(x: f64) -> f64 {
-    able(); let b = x.to_bits(); if b >= INF { return x; } if b == ONE { return 0.0; }
+#[target_feature(enable = "fma")]
+fn natural(x: f64) -> f64 {
+    let b = x.to_bits(); if b >= INF { return x; } if b == ONE { return 0.0; }
     if ((1.0f64 - 0.0625).to_bits()..0x3ff1090000000000).contains(&b) {
         let r = x - 1.0; let r2 = r * r; let r3 = r * r2; let w = r * 134217728.0; let rh = r + w - w; let rl = r - rh; let w = rh * rh * L1[0]; let hi = r + w; let lo = m(L1[0] * rl, rh + r, r - hi + w);
         let q = m(r3, L1[10], m(r2, L1[9], m(r, L1[8], L1[7]))); let q = m(r3, q, m(r2, L1[6], m(r, L1[5], L1[4]))); let q = m(r3, q, m(r2, L1[3], m(r, L1[2], L1[1]))); return m(r3, q, lo) + hi;
@@ -61,8 +86,9 @@ pub fn log(x: f64) -> f64 {
     let (z, i, k) = parts(normal(x), 0x3fe6000000000000, 7); let r = m(z, f(&LT, i * 2), -1.0); let w = m(k, LN2.0, f(&LT, i * 2 + 1)); let hi = w + r; let lo = m(k, LN2.1, w - hi + r);
     let r2 = r * r; m(r * r2, m(r2, m(r, LP[4], LP[3]), m(r, LP[2], LP[1])), m(r2, LP[0], lo)) + hi
 }
-pub fn log2(x: f64) -> f64 {
-    able(); let b = x.to_bits(); if b >= INF { return x; } if b == ONE { return 0.0; } const L: (f64, f64) = (f64::from_bits(0x3ff7154765200000), f64::from_bits(0x3de705fc2eefa200));
+#[target_feature(enable = "fma")]
+fn base_two(x: f64) -> f64 {
+    let b = x.to_bits(); if b >= INF { return x; } if b == ONE { return 0.0; } const L: (f64, f64) = (f64::from_bits(0x3ff7154765200000), f64::from_bits(0x3de705fc2eefa200));
     if (0x3feea4af00000000..0x3ff0b55900000000).contains(&b) {
         let r = x - 1.0; let hi = r * L.0; let lo = m(r, L.1, m(r, L.0, -hi)); let r2 = r * r; let r4 = r2 * r2; let q = m(r, M1[1], M1[0]); let y = m(r2, q, hi); let lo = lo + m(r2, q, hi - y);
         let p = m(r4, m(r2, m(r, M1[9], M1[8]), m(r, M1[7], M1[6])), m(r2, m(r, M1[5], M1[4]), m(r, M1[3], M1[2]))); return y + m(r4, p, lo);

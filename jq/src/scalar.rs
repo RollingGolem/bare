@@ -105,10 +105,7 @@ fn env() -> V {
 
 fn math(f:Func,x:f64) -> f64 {
     if f == Fabs { return x.abs(); }
-    if f == Sqrt {
-        use core::arch::x86_64::*;
-        unsafe { let v = _mm_set_sd(x); return _mm_cvtsd_f64(_mm_sqrt_sd(v,v)); }
-    }
+    if f == Sqrt { return bare::num::sqrt(x); }
     if x.abs() >= (1u64<<52) as f64 || !x.is_finite() { return x; }
     let whole = x as i64 as f64;
     let round = match f {

@@ -193,8 +193,7 @@ impl Table {
                 let mean = cells.iter().sum::<usize>() as f64 / cells.len() as f64;
                 let sum = cells.iter().map(|&v| { let x = v as f64 - mean; x*x }).sum::<f64>();
                 let variance = sum / (cells.len()-1).max(1) as f64;
-                let dev: f64;
-                unsafe { core::arch::asm!("sqrtsd {0}, {0}", inout(xmm_reg) variance => dev, options(pure, nomem, nostack)); }
+                let dev = bare::num::sqrt(variance);
                 stats.push((j, minimum, mean, dev));
             }
         }

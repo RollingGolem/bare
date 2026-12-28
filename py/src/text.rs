@@ -5,7 +5,7 @@ use crate::{err::{self, fail, kind}, iter::*, over, val::*, vm::*};
 use bare::sys::find;
 
 pub fn floor(f: f64) -> f64 { if f.is_nan() || f.abs() >= 4503599627370496.0 { return f; } let i = f as i64 as f64; if i > f { i - 1.0 } else if i == 0.0 { f64::from_bits(f.to_bits() & 1 << 63) } else { i } }
-pub fn sqrt(f: f64) -> f64 { use core::arch::x86_64::*; unsafe { let v = _mm_set_sd(f); _mm_cvtsd_f64(_mm_sqrt_sd(v, v)) } }
+pub use bare::num::sqrt;
 fn odd(f: f64) -> Option<&'static str> { if f.is_nan() { Some("nan") } else if f.is_infinite() { Some(if f > 0.0 { "inf" } else { "-inf" }) } else { None } }
 /// 1.5e7 as Python writes it: 1.5e+07.
 fn power(t: &str) -> String { let (m, e) = t.split_once('e').unwrap(); let e: i32 = e.parse().unwrap(); format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs()) }

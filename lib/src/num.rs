@@ -20,6 +20,13 @@ pub fn digits(mut n: u64, d: &mut [u8; 20]) -> &[u8] {
     &d[k-2+(n < 10) as usize..]
 }
 
+/// SSE2 is part of x86-64. Core alone has no f64::sqrt.
+#[inline]
+pub fn sqrt(x: f64) -> f64 {
+    use core::arch::x86_64::*;
+    unsafe { let v = _mm_set_sd(x); _mm_cvtsd_f64(_mm_sqrt_sd(v, v)) }
+}
+
 // x87 80-bit floating point as printf %Lf/%Le/%Lg/%La and strtold see it, done exactly with integers.
 use crate::prelude::*;
 
