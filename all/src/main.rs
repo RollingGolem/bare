@@ -146,17 +146,24 @@ fn list(args: &[&[u8]]) -> i32 {
     let bad = args.len() > 1 && !raw || args.len() > 3;
     let mut out = alloc::vec::Vec::new();
     if !raw { out.extend(b"bare is these tools, by the names of links to it or as `bare NAME ...`:\n"); }
+    let mut packages = alloc::vec::Vec::new();
     let mut prev = "";
     for &(name, group, _) in TOOLS {
         if prev >= name { cli::die(1, &[b"unordered tool list at ", name.as_bytes()]); }
         prev = name;
+        let system = !matches!(group, "bundled" | "alias" | "trial");
         let include = match args.get(2).copied() {
             None => true,
-            Some(b"system") => !matches!(group, "bundled" | "alias" | "trial"),
+            Some(b"system") => system,
+            Some(b"packages") => {
+                if system && !packages.contains(&group) { packages.push(group); }
+                false
+            }
             Some(g) => group.as_bytes() == g,
         };
         if !raw || include { out.extend(name.as_bytes()); out.push(b'\n'); }
     }
+    for package in packages { out.extend(package.as_bytes()); out.push(b'\n'); }
     if bare::sys::write_all(if bad { 2 } else { 1 }, &out).is_err() { return 1; }
     if bad { 127 } else { 0 }
 }

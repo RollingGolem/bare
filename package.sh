@@ -39,6 +39,7 @@ if [[ ${1-} == undo ]]; then
 fi
 "$top/build.sh" -p all 2>&1 | tail -1
 system=$("$top/bin/bare" --list system | tr '\n' ' ')
+packages=$("$top/bin/bare" --list packages | paste -sd,)
 # Keep the distribution's binaries for differential tests, including the five displaced by older releases.
 [[ -f core/$core.rpm ]] || (cd core; dnf download -q -y "$core")
 verify "core/$core.rpm"
@@ -51,19 +52,18 @@ for source_rpm in "${originals[@]}"; do
   rpm2cpio "$source_rpm" | (cd docs; cpio -idmu --quiet './usr/share/man/man1/*' './usr/share/info/*' '*completions/*' '*site-functions/*')
 done
 rpm2cpio "$gnu/core/$core.rpm" | cpio -idmu --quiet './usr/bin/*'
-for package in gawk procps-ng diffutils which time; do
-  for t in $("$top/bin/bare" --list "$package"); do
-    f=/usr/bin/$t
-    if [[ $f -ef /usr/bin/bare ]]; then f=/usr/libexec/bare/$t; fi
-    if [[ -f $f ]]; then cp "$f" "usr/bin/$t"; fi
-  done
+for t in $system; do
+  [[ -f usr/bin/$t || $t == git || $t == python3 ]] && continue
+  f=/usr/bin/$t
+  if [[ $f -ef /usr/bin/bare ]]; then f=/usr/libexec/bare/$t; fi
+  if [[ -f $f ]]; then cp "$f" "usr/bin/$t"; fi
 done
 if [[ -x usr/bin/gawk ]]; then ln -s gawk usr/bin/awk; fi
 mv -f usr/bin/* "$gnu/usr/bin/"
 cd "$gnu"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$top/Cargo.toml")
 release=$(date +%Y%m%d%H%M%S)
-rpmbuild -bb --quiet --define "_topdir $keep/rpm" --define "top $top" --define "docs $stage/docs" --define "version $version" --define "release $release" --define "system $system" "$top/bare.spec"
+rpmbuild -bb --quiet --define "_topdir $keep/rpm" --define "top $top" --define "docs $stage/docs" --define "version $version" --define "release $release" --define "system $system" --define "packages $packages" "$top/bare.spec"
 rpm=$keep/rpm/RPMS/x86_64/bare-$version-$release.x86_64.rpm
 echo "built $rpm"
 if [[ ${1-} == install ]]; then
