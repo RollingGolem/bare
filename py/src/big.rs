@@ -1,4 +1,5 @@
 // Whole numbers beyond 64 bits.
+use crate::err::Py;
 use crate::prelude::*;
 use crate::{err::fail, over, parse::Op, val::*};
 use core::cmp::Ordering;
@@ -50,18 +51,18 @@ impl Big {
     fn new(neg: bool, d: Vec<u64>) -> Big { Big { neg: neg && !d.is_empty(), d } }
     fn add(&self, o: &Big, minus_it: bool) -> Big { let n = o.neg != minus_it; if self.neg == n { return Big::new(n, plus(&self.d, &o.d)); } match order(&self.d, &o.d) { Ordering::Less => Big::new(n, minus(&o.d, &self.d)), _ => Big::new(self.neg, minus(&self.d, &o.d)) } }
     /// Rounded down, and what's left.
-    pub fn divide(&self, o: &Big) -> (Big, Big) { if o.d.is_empty() { fail!(ZeroDivisionError, "division by zero") } let (q, r) = split(&self.d, &o.d); let (q, r) = (Big::new(self.neg != o.neg, q), Big::new(self.neg, r)); if !r.d.is_empty() && r.neg != o.neg { (q.add(&Big { neg: false, d: vec![1] }, true), r.add(o, false)) } else { (q, r) } }
+    pub fn divide(&self, o: &Big) -> Py<(Big, Big)> { if o.d.is_empty() { fail!(ZeroDivisionError, "division by zero") } let (q, r) = split(&self.d, &o.d); let (q, r) = (Big::new(self.neg != o.neg, q), Big::new(self.neg, r)); Ok(if !r.d.is_empty() && r.neg != o.neg { (q.add(&Big { neg: false, d: vec![1] }, true), r.add(o, false)) } else { (q, r) }) }
     /// As two's complement of n words, and back.
     fn two(&self, n: usize) -> Vec<u64> { let mut d = self.d.clone(); d.resize(n, 0); if self.neg { let mut c = true; for x in &mut d { let (y, k) = (!*x).overflowing_add(c as u64); *x = y; c = k; } } d }
     fn back(mut d: Vec<u64>) -> Big { let neg = d.last().is_some_and(|x| x >> 63 == 1); if neg { let mut c = true; for x in &mut d { let (y, k) = (!*x).overflowing_add(c as u64); *x = y; c = k; } } trim(&mut d); Big::new(neg, d) }
     fn small(&self) -> Option<usize> { match self.d[..] { [] => Some(0), [x] if x < 1 << 40 => Some(x as usize), _ => None } }
-    pub fn f(&self) -> f64 { ratio(&self.d, &[1], self.neg).unwrap_or_else(|| fail!(OverflowError, "int too large to convert to float")) }
+    pub fn f(&self) -> Py<f64> { ratio(&self.d, &[1], self.neg).ok_or_else(|| crate::err::error!(OverflowError, "int too large to convert to float")) }
     pub fn from_f(f: f64) -> Big { let b = f.to_bits(); let e = (b >> 52 & 2047) as i64 - 1075; let m = b & (1 << 52) - 1 | 1 << 52; let d = if e >= 0 { up(&[m], e as usize) } else if e > -64 { down(&[m], -e as usize) } else { vec![] }; Big::new(f < 0.0, d) }
     pub fn cmp(&self, o: &Big) -> Ordering { match (self.neg, o.neg) { (false, true) => Ordering::Greater, (true, false) => Ordering::Less, (n, _) => { let r = order(&self.d, &o.d); if n { r.reverse() } else { r } } } }
-    pub fn show(&self) -> Vec<u8> {
+    pub fn show(&self) -> Py<Vec<u8>> {
         let mut parts = vec![]; let mut d = self.d.clone(); if bits(&d) > 14290 { fail!(ValueError, "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit") }
         while !d.is_empty() { let (q, r) = by_one(&d, 10_000_000_000_000_000_000); parts.push(r); d = q; }
-        let mut o = if self.neg { b"-".to_vec() } else { vec![] }; o.extend(format!("{}", parts.pop().unwrap_or(0)).bytes()); for p in parts.iter().rev() { o.extend(format!("{p:019}").bytes()); } if o.len() > 4300 + self.neg as usize { fail!(ValueError, "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit") } o
+        let mut o = if self.neg { b"-".to_vec() } else { vec![] }; o.extend(format!("{}", parts.pop().unwrap_or(0)).bytes()); for p in parts.iter().rev() { o.extend(format!("{p:019}").bytes()); } if o.len() > 4300 + self.neg as usize { fail!(ValueError, "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit") } Ok(o)
     }
     /// In base 2^k, without a sign.
     pub fn radix(&self, k: usize, up: bool) -> Vec<u8> { let n = bits(&self.d).div_ceil(k).max(1); (0..n).rev().map(|i| { let b = i * k; let w = b / 64; let mut x = self.d.get(w).copied().unwrap_or(0) >> (b % 64); if b % 64 + k > 64 { x |= self.d.get(w + 1).copied().unwrap_or(0) << (64 - b % 64); } let c = char::from_digit((x & (1 << k) - 1) as u32, 1 << k).unwrap(); if up { c.to_ascii_uppercase() as u8 } else { c as u8 } }).collect() }
@@ -83,19 +84,19 @@ fn ratio(a: &[u64], b: &[u64], neg: bool) -> Option<f64> {
     if f.is_infinite() { None } else { Some(if neg { -f } else { f }) }
 }
 /// What two whole numbers make, when 64 bits don't do.
-pub fn op(o: Op, a: &V, b: &V) -> Option<V> {
-    let (a, b) = (Big::of(a)?, Big::of(b)?);
-    Some(match o {
-        Op::Add => a.add(&b, false), Op::Sub => a.add(&b, true), Op::Mul => Big::new(a.neg != b.neg, times(&a.d, &b.d)), Op::Floor => a.divide(&b).0, Op::Mod => a.divide(&b).1,
-        Op::Div => { if b.d.is_empty() { fail!(ZeroDivisionError, "division by zero") } return Some(V::Float(ratio(&a.d, &b.d, a.neg != b.neg).unwrap_or_else(|| fail!(OverflowError, "integer division result too large for a float")))); }
-        Op::Pow => { if b.neg { return Some(crate::vm::bin(Op::Pow, &V::Float(a.f()), &V::Float(b.f()))); } let mut n = b.small().unwrap_or_else(|| over("a huge power")); if bits(&a.d) * n > 1 << 32 { over("a huge power") } let mut r = Big { neg: false, d: vec![1] }; let mut x = a; while n > 0 { if n & 1 == 1 { r = Big::new(r.neg != x.neg, times(&r.d, &x.d)); } n >>= 1; if n > 0 { x = Big::new(false, times(&x.d, &x.d)); } } r }
+pub fn op(o: Op, a: &V, b: &V) -> Py<Option<V>> {
+    let (Some(a), Some(b)) = (Big::of(a), Big::of(b)) else { return Ok(None) };
+    Ok(Some(match o {
+        Op::Add => a.add(&b, false), Op::Sub => a.add(&b, true), Op::Mul => Big::new(a.neg != b.neg, times(&a.d, &b.d)), Op::Floor => a.divide(&b)?.0, Op::Mod => a.divide(&b)?.1,
+        Op::Div => { if b.d.is_empty() { fail!(ZeroDivisionError, "division by zero") } return Ok(Some(V::Float(ratio(&a.d, &b.d, a.neg != b.neg).ok_or_else(|| crate::err::error!(OverflowError, "integer division result too large for a float"))?))); }
+        Op::Pow => { if b.neg { return Ok(Some(crate::vm::bin(Op::Pow, &V::Float(a.f()?), &V::Float(b.f()?))?)); } let mut n = b.small().unwrap_or_else(|| over("a huge power")); if bits(&a.d) * n > 1 << 32 { over("a huge power") } let mut r = Big { neg: false, d: vec![1] }; let mut x = a; while n > 0 { if n & 1 == 1 { r = Big::new(r.neg != x.neg, times(&r.d, &x.d)); } n >>= 1; if n > 0 { x = Big::new(false, times(&x.d, &x.d)); } } r }
         Op::Shl => { if b.neg { fail!(ValueError, "negative shift count") } let n = b.small().filter(|n| *n < 1 << 32).unwrap_or_else(|| over("a huge number")); Big::new(a.neg, up(&a.d, n)) }
         Op::Shr => { if b.neg { fail!(ValueError, "negative shift count") } let n = b.small().unwrap_or(usize::MAX >> 1); let q = down(&a.d, n); let lost = a.neg && { let k = n / 64; a.d.iter().take(k).any(|x| *x != 0) || a.d.get(k).is_some_and(|x| x & ((1u64 << (n % 64)) - 1) != 0) }; let r = Big::new(a.neg, q); if lost { r.add(&Big { neg: false, d: vec![1] }, true) } else { r } }
         Op::And | Op::Or | Op::Xor => { let n = a.d.len().max(b.d.len()) + 1; Big::back(a.two(n).iter().zip(b.two(n)).map(|(x, y)| match o { Op::And => x & y, Op::Or => x | y, _ => x ^ y }).collect()) }
-        _ => return None,
-    }.v())
+        _ => return Ok(None),
+    }.v()))
 }
 /// pow(a, b, m)
-pub fn power(a: &V, b: &V, m: &V) -> Option<V> { let (a, b, m) = (Big::of(a)?, Big::of(b)?, Big::of(m)?); if m.d.is_empty() { fail!(ValueError, "pow() 3rd argument cannot be 0") } if b.neg { over("a negative power") } let mut x = a.divide(&m).1; let mut r = Big { neg: false, d: vec![1] }.divide(&m).1; for i in 0..bits(&b.d) { if b.d[i / 64] >> (i % 64) & 1 == 1 { r = Big::new(r.neg != x.neg, times(&r.d, &x.d)).divide(&m).1; } x = Big::new(false, times(&x.d, &x.d)).divide(&m).1; } Some(r.v()) }
+pub fn power(a: &V, b: &V, m: &V) -> Py<Option<V>> { let (Some(a), Some(b), Some(m)) = (Big::of(a), Big::of(b), Big::of(m)) else { return Ok(None) }; if m.d.is_empty() { fail!(ValueError, "pow() 3rd argument cannot be 0") } if b.neg { over("a negative power") } let mut x = a.divide(&m)?.1; let mut r = Big { neg: false, d: vec![1] }.divide(&m)?.1; for i in 0..bits(&b.d) { if b.d[i / 64] >> (i % 64) & 1 == 1 { r = Big::new(r.neg != x.neg, times(&r.d, &x.d)).divide(&m)?.1; } x = Big::new(false, times(&x.d, &x.d)).divide(&m)?.1; } Ok(Some(r.v())) }
 /// A whole number and a fraction, exactly. None for nan.
-pub fn against(a: &V, f: f64) -> Option<Ordering> { if f.is_nan() { return None; } if f.is_infinite() { return Some(if f > 0.0 { Ordering::Less } else { Ordering::Greater }); } let t = Big::from_f(f); let part = f - if t.d.is_empty() { 0.0 } else { t.f() }; Some(Big::of(a)?.cmp(&t).then(if part > 0.0 { Ordering::Less } else if part < 0.0 { Ordering::Greater } else { Ordering::Equal })) }
+pub fn against(a: &V, f: f64) -> Option<Ordering> { if f.is_nan() { return None; } if f.is_infinite() { return Some(if f > 0.0 { Ordering::Less } else { Ordering::Greater }); } let t = Big::from_f(f); let part = f - if t.d.is_empty() { 0.0 } else { t.f().unwrap() }; Some(Big::of(a)?.cmp(&t).then(if part > 0.0 { Ordering::Less } else if part < 0.0 { Ordering::Greater } else { Ordering::Equal })) }

@@ -281,7 +281,7 @@ impl Parser {
     }
     fn unary(&mut self) -> E {
         let a = self.at;
-        if self.eat("-") { return match self.unary() { E::Const(V::Int(i)) => E::Const(V::Int(-i)), E::Const(V::Big(b)) => E::Const(crate::big::op(Op::Sub, &V::Int(0), &V::Big(b)).unwrap()), E::Const(V::Float(f)) => E::Const(V::Float(-f)), e => E::Neg(Box::new(e), 0, self.span(a)) }; }
+        if self.eat("-") { return match self.unary() { E::Const(V::Int(i)) => E::Const(V::Int(-i)), E::Const(V::Big(b)) => E::Const(crate::big::op(Op::Sub, &V::Int(0), &V::Big(b)).unwrap().unwrap()), E::Const(V::Float(f)) => E::Const(V::Float(-f)), e => E::Neg(Box::new(e), 0, self.span(a)) }; }
         if self.eat("+") { let e = self.unary(); return E::Neg(Box::new(e), 1, self.span(a)); }
         if self.eat("~") { let e = self.unary(); return E::Neg(Box::new(e), 2, self.span(a)); }
         let e = self.postfix();

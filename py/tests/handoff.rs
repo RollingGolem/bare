@@ -35,3 +35,35 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
     fs::remove_file(log).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn caught_errors_release_callback_borrows_and_unwind_compiled_calls() {
+    let code = r#"
+def key(i):
+    if i == 3: raise ValueError(i)
+    return i
+def recurse(n):
+    if not n: return 1
+    return 1 + recurse(n - 1)
+def values():
+    for i in range(100):
+        yield key(i)
+v = [5, 3, 2]
+s = 0
+for j in range(160):
+    try: v.sort(key=key)
+    except ValueError as e: s += e.args[0]
+    g = values()
+    try: sum(g)
+    except ValueError: s += next(g, -1)
+    try: recurse(2000)
+    except RecursionError: s += recurse(2)
+print(v, s)
+"#;
+    let result = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+        .env_clear().env("LC_ALL", "C.UTF-8").env("BARE_PY_ONLY", "1")
+        .args(["-c", code]).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"[5, 3, 2] 800\n");
+    assert!(result.stderr.is_empty());
+}

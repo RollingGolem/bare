@@ -1,6 +1,7 @@
 // Regular expressions, by the library's engine with Perl's rules, which are nearly the same.
+use crate::err::Py;
 use crate::prelude::*;
-use crate::{err::{fail, kind}, g, over, text::{arg, only}, val::*, vm::*};
+use crate::{err::kind, g, over, text::{arg, only}, val::*, vm::*};
 use bare::locale::Coll;
 use bare::regex::{Caps, Mode, Regex, Syn, Whole};
 
@@ -51,29 +52,34 @@ impl Re {
     fn look(&self, t: Text) { if self.kinds && (!t.str().is_ascii() && t.str().chars().any(|c| c as u32 > 127 && !matches!(c, '\u{b7}' | '\u{d7}' | '\u{2010}'..='\u{205e}' | '\u{2190}'..='\u{23ff}' | '\u{2500}'..='\u{27bf}') && !c.is_alphabetic()) || t.b.iter().any(|c| (0x1c..0x20).contains(c))) { over("kinds of letters") } }
     fn at(&self, t: Text, from: usize) -> Option<Caps> { let mut r = match &self.tail { Some(r) if t.b.ends_with(b"\n") => r, _ => &self.re }.borrow_mut(); let c = r.exec_at(t.b, from); if r.spent { over("a search that takes too long") } c }
     /// Every match, one after the other.
-    fn every(&self, t: Text, f: &mut dyn FnMut(Caps) -> bool) {
+    fn every(&self, t: Text, f: &mut dyn FnMut(Caps) -> Py<bool>) -> Py<()> {
         self.look(t); let mut i = 0;
         while let Some(c) = self.at(t, i) {
             let (a, e) = c[0].unwrap();
             if a == e { if self.wary { over("empty matches") } i = e + 1; while i < t.b.len() && t.b[i] & 0xC0 == 0x80 { i += 1; } } else { i = e; }
-            if !f(c) || i > t.b.len() { return; }
+            if !f(c)? || i > t.b.len() { break; }
         }
+        Ok(())
     }
 }
 fn piece(t: Text, c: &Caps, i: usize) -> V { match c[i] { Some((a, e)) => s(&t.b[a..e]), None => V::None } }
 impl Match {
-    fn which(&self, k: &V) -> usize { match k { V::Int(i) if (0..self.c.len() as i64).contains(i) => *i as usize, n => self.re.names.iter().find(|x| Some(&x.0[..]) == n.bytes()).map_or_else(|| fail!(IndexError, "no such group"), |x| x.1) } }
-    pub fn group(&self, k: &V) -> V { piece(self.t.text().unwrap(), &self.c, self.which(k)) }
-    pub fn method(&self, n: N, a: &[V], kw: &[(u32, V)]) -> V {
+    fn which(&self, k: &V) -> Py<usize> { Ok(match k { V::Int(i) if (0..self.c.len() as i64).contains(i) => *i as usize, n => self.re.names.iter().find(|x| Some(&x.0[..]) == n.bytes()).map(|x| x.1).ok_or_else(|| crate::err::error!(IndexError, "no such group"))? }) }
+    pub fn group(&self, k: &V) -> Py<V> { Ok(piece(self.t.text().unwrap(), &self.c, self.which(k)?)) }
+    pub fn method(&self, n: N, a: &[V], kw: &[(u32, V)]) -> Py<V> {
         if !kw.is_empty() { over("an argument") }
-        let end = |k: usize| { let i = a.first().map_or(0, |k| self.which(k)); V::Int(self.c[i].map_or(-1, |c| self.t.text().unwrap().char(if k == 0 { c.0 } else { c.1 }) as i64)) };
-        match n {
-            N::group => match a.len() { 0 => self.group(&V::Int(0)), 1 => self.group(&a[0]), _ => tuple(a.iter().map(|k| self.group(k)).collect()) },
+
+        Ok(match n {
+            N::group => match a.len() { 0 => self.group(&V::Int(0))?, 1 => self.group(&a[0])?, _ => tuple(a.iter().map(|k| self.group(k)).collect::<Py<_>>()?) },
             N::groups if a.is_empty() => tuple((1..self.c.len()).map(|i| piece(self.t.text().unwrap(), &self.c, i)).collect()),
-            N::groupdict if a.is_empty() => { let mut d = Dict::new(); for (n, i) in &self.re.names { d.put(s(&n[..]), piece(self.t.text().unwrap(), &self.c, *i)); } V::Dict(Shared::new(d)) }
-            N::start => end(0), N::end => end(1), N::span => tuple(vec![end(0), end(1)]),
+            N::groupdict if a.is_empty() => { let mut d = Dict::new(); for (n, i) in &self.re.names { d.put(s(&n[..]), piece(self.t.text().unwrap(), &self.c, *i))?; } V::Dict(Shared::new(d)) }
+            N::start | N::end | N::span => {
+                let i = a.first().map(|k| self.which(k)).transpose()?.unwrap_or(0);
+                let end = |start: bool| V::Int(self.c[i].map_or(-1, |c| self.t.text().unwrap().char(if start { c.0 } else { c.1 }) as i64));
+                if n == N::span { tuple(vec![end(true), end(false)]) } else { end(n == N::start) }
+            }
             _ => over("a method of matches"),
-        }
+        })
     }
 }
 enum Bit { Lit(Vec<u8>), Group(usize) }
@@ -94,39 +100,39 @@ fn template(r: &Re, b: &[u8]) -> Vec<Bit> {
     if !l.is_empty() { v.push(Bit::Lit(l)); }
     v
 }
-pub fn method(r: &Rc<Re>, n: N, a: &[V], kw: &[(u32, V)]) -> V {
-    let whole = |i: usize| -> &V { arg(a, kw, i, N::string).unwrap_or_else(|| over("such an argument")) }; let text = |i: usize| -> Text { whole(i).text().unwrap_or_else(|| { if let V::Bytes(_) = whole(i) { over("such an argument") } fail!(TypeError, "expected string or bytes-like object, got '{}'", kind(whole(i))) }) };
+pub fn method(r: &Rc<Re>, n: N, a: &[V], kw: &[(u32, V)]) -> Py<V> {
+    let whole = |i: usize| -> &V { arg(a, kw, i, N::string).unwrap_or_else(|| over("such an argument")) }; let text = |i: usize| -> Py<Text> { whole(i).text().ok_or_else(|| { if let V::Bytes(_) = whole(i) { over("such an argument") } crate::err::error!(TypeError, "expected string or bytes-like object, got '{}'", kind(whole(i))) }) };
     let hit = |t: &V, c: Option<Caps>| c.map_or(V::None, |c| V::Match(Rc::new(Match { t: t.clone(), c, re: r.clone() })));
     let most = |i: usize, n: N| match arg(a, kw, i, n) { None | Some(V::Int(0)) => usize::MAX, Some(V::Int(k)) if *k > 0 => *k as usize, _ => over("such an argument") };
-    match n {
+    Ok(match n {
         N::pattern => s(&r.src[..]),
         N::search | N::match_ | N::fullmatch => {
-            only(a, 2, kw, &[N::string]); let t = text(0); r.look(t);
-            if n == N::fullmatch { return hit(whole(0), r.at(t, 0).filter(|c| c[0].unwrap().0 == 0).map(|c| { if c[0].unwrap().1 != t.b.len() { over("a partial match") } c })); }
+            only(a, 2, kw, &[N::string]); let t = text(0)?; r.look(t);
+            if n == N::fullmatch { return Ok(hit(whole(0), r.at(t, 0).filter(|c| c[0].unwrap().0 == 0).map(|c| { if c[0].unwrap().1 != t.b.len() { over("a partial match") } c }))); }
             let from = match a.get(1) { None => 0, Some(V::Int(i)) if *i >= 0 => { let k = t.byte(*i as usize); if k > 0 && r.src.iter().any(|c| *c == b'^') { over("a search from the middle") } k } _ => over("such an argument") };
             hit(whole(0), r.at(t, from).filter(|c| n == N::search || c[0].unwrap().0 == from))
         }
-        N::findall => { only(a, 1, kw, &[N::string]); let t = text(0); let mut v = vec![]; let q = |c: &Caps, i: usize| if c[i].is_none() { s("") } else { piece(t, c, i) }; r.every(t, &mut |c| { v.push(match r.groups { 0 => q(&c, 0), 1 => q(&c, 1), k => tuple((1..=k).map(|i| q(&c, i)).collect()) }); true }); list(v) }
-        N::finditer => { only(a, 1, kw, &[N::string]); let t = text(0); let mut v = vec![]; r.every(t, &mut |c| { v.push(hit(whole(0), Some(c))); true }); iter(v) }
-        N::split => { only(a, 2, kw, &[N::string, N::maxsplit]); let t = text(0); let max = most(1, N::maxsplit); let (mut v, mut i) = (vec![], 0); let mut k = 0; r.every(t, &mut |c| { let (x, y) = c[0].unwrap(); v.push(s(&t.b[i..x])); for g in 1..=r.groups { v.push(piece(t, &c, g)); } i = y; k += 1; k < max }); v.push(s(&t.b[i..])); list(v) }
+        N::findall => { only(a, 1, kw, &[N::string]); let t = text(0)?; let mut v = vec![]; let q = |c: &Caps, i: usize| if c[i].is_none() { s("") } else { piece(t, c, i) }; r.every(t, &mut |c| { v.push(match r.groups { 0 => q(&c, 0), 1 => q(&c, 1), k => tuple((1..=k).map(|i| q(&c, i)).collect()) }); Ok(true) })?; list(v) }
+        N::finditer => { only(a, 1, kw, &[N::string]); let t = text(0)?; let mut v = vec![]; r.every(t, &mut |c| { v.push(hit(whole(0), Some(c))); Ok(true) })?; iter(v) }
+        N::split => { only(a, 2, kw, &[N::string, N::maxsplit]); let t = text(0)?; let max = most(1, N::maxsplit); let (mut v, mut i) = (vec![], 0); let mut k = 0; r.every(t, &mut |c| { let (x, y) = c[0].unwrap(); v.push(s(&t.b[i..x])); for g in 1..=r.groups { v.push(piece(t, &c, g)); } i = y; k += 1; Ok(k < max) })?; v.push(s(&t.b[i..])); list(v) }
         N::sub | N::subn => {
-            only(a, 3, kw, &[N::string, N::count]); let t = text(1); let max = most(2, N::count);
+            only(a, 3, kw, &[N::string, N::count]); let t = text(1)?; let max = most(2, N::count);
             let tpl = match a.first() { Some(V::Fun(_)) => None, Some(x) => Some(template(r, x.bytes().unwrap_or_else(|| over("such a replacement")))), _ => over("such a replacement") };
             let (mut o, mut i, mut k) = (vec![], 0, 0);
             r.every(t, &mut |c| {
                 let (x, y) = c[0].unwrap(); o.extend(&t.b[i..x]); i = y; k += 1;
-                match &tpl { Some(b) => for b in b { match b { Bit::Lit(l) => o.extend(l), Bit::Group(g) => if let Some((x, y)) = c[*g] { o.extend(&t.b[x..y]); } } }, None => { let x = call(&a[0], vec![hit(whole(1), Some(c))], vec![]); o.extend(x.bytes().unwrap_or_else(|| over("such a replacement"))); } }
-                k < max
-            });
+                match &tpl { Some(b) => for b in b { match b { Bit::Lit(l) => o.extend(l), Bit::Group(g) => if let Some((x, y)) = c[*g] { o.extend(&t.b[x..y]); } } }, None => { let x = call(&a[0], vec![hit(whole(1), Some(c))], vec![])?; o.extend(x.bytes().unwrap_or_else(|| over("such a replacement"))); } }
+                Ok(k < max)
+            })?;
             let v = if k == 0 { whole(1).clone() } else { o.extend(&t.b[i..]); s(o) };
             if n == N::sub { v } else { tuple(vec![v, V::Int(k as i64)]) }
         }
         _ => over("a method of patterns"),
-    }
+    })
 }
 /// re.sub(pattern, ...) and so on.
-pub fn of(n: N, mut a: Vec<V>, mut kw: Kw) -> V {
-    if n == N::escape { let Some(t) = a.first().and_then(|v| v.bytes()) else { over("such an argument") }; let mut o = vec![]; for &c in t { if b"()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c".contains(&c) { o.push(b'\\'); } o.push(c); } return s(o); }
+pub fn of(n: N, mut a: Vec<V>, mut kw: Kw) -> Py<V> {
+    if n == N::escape { let Some(t) = a.first().and_then(|v| v.bytes()) else { over("such an argument") }; let mut o = vec![]; for &c in t { if b"()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c".contains(&c) { o.push(b'\\'); } o.push(c); } return Ok(s(o)); }
     if a.is_empty() { over("a missing argument") }
     let i = match n { N::compile => 1, N::sub | N::subn => 4, N::split => 3, _ => 2 };
     let mut f = 0;
@@ -134,7 +140,7 @@ pub fn of(n: N, mut a: Vec<V>, mut kw: Kw) -> V {
     // More by position than that warns.
     if n != N::compile && a.len() > i - (matches!(n, N::sub | N::subn | N::split)) as usize { over("arguments by position") }
     let r = compile(&a.remove(0), f);
-    if n == N::compile { only(&a, 0, &kw, &[]); return V::Re(r); }
+    if n == N::compile { only(&a, 0, &kw, &[]); return Ok(V::Re(r)); }
     // The original's own functions are on the way there.
     let at = matches!(n, N::sub | N::subn) as usize; if kw.is_empty() && f == 0 { if let Some(V::None | V::Int(_) | V::Float(_) | V::List(_) | V::Dict(_)) = a.get(at) { g().in_library.set(true); } }
     if let (N::sub | N::subn, Some(V::Fun(_))) = (n, a.first()) { return crate::err::via(3 + (n == N::subn) as usize, || method(&r, n, &a, &kw)); }

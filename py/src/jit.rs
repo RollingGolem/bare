@@ -2,6 +2,7 @@
 // fractions and booleans that stay what they are live in the processor's registers; everything else stays in ours.
 // When something else comes by after all, the code puts everything back and the interpreter goes on from that instruction.
 use crate::prelude::*;
+use crate::err::{Py, Raised};
 use crate::{asm::*, code::*, g, over, val::*, vm};
 use core::{cell::{Cell, RefCell}, mem::{offset_of, transmute, MaybeUninit}, ptr};
 
@@ -65,14 +66,15 @@ pub fn called(c: &'static Code, r: *mut V) {
 }
 /// At the start of a loop that ran often: goes on in machine code, and answers where that stopped.
 #[cold]
-pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> usize {
+pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> Py<usize> {
     let p = c.jit.place(pc, false, c.regs);
     for round in 0..2 {
         let regs = unsafe { core::slice::from_raw_parts(r, c.regs) };
         if let Some((u, f)) = p.unit.get() {
             if u.bails.get() < 2 && u.needs.iter().all(|(s, m)| m >> regs[*s as usize].tag() & 1 != 0) {
                 // Loop exits always return an initialized instruction index in RAX.
-                return unsafe { f(r, 0).0.assume_init() } as usize;
+                let next = unsafe { f(r, 0).0.assume_init() } as usize;
+                return if next == usize::MAX { Err(Raised) } else { Ok(next) };
             }
         }
         if round > 0 || p.tries.get() >= TRIES { break; }
@@ -81,7 +83,7 @@ pub fn loop_at(c: &'static Code, r: *mut V, pc: usize) -> usize {
         p.unit.set(make(c, p));
     }
     c.ops[pc].t.set(0);
-    pc + 1
+    Ok(pc + 1)
 }
 extern "C" fn stop(u: &Unit, id: usize, r: *mut V, spilled: *const u64) -> Two {
     unsafe {
@@ -95,19 +97,42 @@ extern "C" fn stop(u: &Unit, id: usize, r: *mut V, spilled: *const u64) -> Two {
         }
         if !p.func { return Two(MaybeUninit::new(pc as u64), MaybeUninit::new(0)); }
         if pc == 0 { p.observe(core::slice::from_raw_parts(r, u.c.params.len())); }
-        let v = vm::exec(u.c, r, pc); g().deep.set(g().deep.get() - 1); transmute::<V, Two>(v)
+        let v = vm::exec(u.c, r, pc); if v.is_ok() { g().deep.set(g().deep.get() - 1); } Two::value(v)
     }
 }
-extern "C" fn do_step(c: &'static Code, p: &Op, r: *mut V) { unsafe { g().top.set(r.add(c.regs)); g().at.set(p as *const Op as usize); vm::step(c, p, r); } }
-extern "C" fn do_next(c: &'static Code, p: &Op, r: *mut V) -> usize { unsafe { g().top.set(r.add(c.regs)); g().at.set(p as *const Op as usize); if p.o == O::Next { vm::next(r, p) as usize } else { let y = vm::next_all(r, p); if !y { vm::clear(r.add(p.b as usize)); } y as usize } } }
+impl Two {
+    fn value(v: Py<V>) -> Self {
+        // Undef is never a Python return value. Padding remains uninitialized.
+        unsafe { transmute::<V, Two>(v.unwrap_or(V::Undef)) }
+    }
+}
+fn position(c: &Code, p: &Op, r: *mut V) {
+    if !c.gen || !c.leaf { g().top.set(r.wrapping_add(c.regs)); }
+    g().at.set(p as *const Op as usize);
+}
+extern "C" fn do_step(c: &'static Code, p: &Op, r: *mut V) -> usize {
+    position(c, p, r);
+    unsafe { vm::step(c, p, r).is_err() as usize }
+}
+extern "C" fn do_next(c: &'static Code, p: &Op, r: *mut V) -> usize {
+    position(c, p, r);
+    unsafe {
+        let result = if p.o == O::Next { vm::next(r, p) } else {
+            let y = vm::next_all(r, p);
+            if matches!(y, Ok(false)) { vm::clear(r.add(p.b as usize)); }
+            y
+        };
+        result.map_or(2, |more| more as usize)
+    }
+}
 extern "C" fn do_truth(p: &V) -> usize { vm::truth(p) as usize }
-extern "C" fn do_drop(p: *mut V) { unsafe { vm::clear(p); *(p as *mut u8) = 0; } }
-extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { unsafe { g().at.set(at); transmute::<V, Two>(vm::enter(c, r)) } }
-extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { unsafe { g().at.set(at); g().top.set(top); transmute::<V, Two>(vm::item(o, &V::Int(i))) } }
+extern "C" fn do_drop(p: *mut V) { unsafe { *p = V::Undef; } }
+extern "C" fn do_enter(c: &'static Code, r: *mut V, at: usize) -> Two { g().at.set(at); Two::value(unsafe { vm::enter(c, r) }) }
+extern "C" fn do_letter(o: &V, i: i64, at: usize, top: *mut V) -> Two { g().at.set(at); if !top.is_null() { g().top.set(top); } Two::value(vm::item(o, &V::Int(i))) }
 extern "C" fn too_many() -> ! { crate::over("too many references") }
 extern "C" fn do_new(k: &Rc<Class>) -> usize { let o = Obj::new(k.clone()); let a = o.addr(); core::mem::forget(o.clone()); core::mem::forget(o); a }
 extern "C" fn no_result(at: usize, top: *mut V) { g().at.set(at); g().top.set(top); over("a result of __init__") }
-extern "C" fn too_deep(r: *mut V) { let g = g(); g.top.set(r.wrapping_add(300)); g.deep.set(g.deep.get() - 1); g.at.set(g.calls[g.deep.get()].get()); vm::too_deep() }
+extern "C" fn too_deep(top: *mut V) { let g = g(); g.top.set(top); g.deep.set(g.deep.get() - 1); g.at.set(g.calls[g.deep.get()].get()); let _ = vm::too_deep(); }
 
 // ---- memory for code ----
 /// Each unit owns whole pages. No published instruction becomes writable again.
@@ -163,7 +188,7 @@ enum Loc { G(u8), X(u8), S(u16), F }
 enum Way { Cold, None, Arith(bool, bool), Cmp(bool, bool), IsNone, Move, Get, Item(u8), SetItem(u8), Push(u8), Attr(usize, usize), SetAttr(usize, usize), Range, NextRange, NextList(u8), Call(&'static Code), /** Of a class's method, and making an object. */ Invoke(usize, &'static Code), New(&'static Rc<Class>, &'static Code), /** Into several registers: from a tuple, and from the next one in a list. */ Unpack, NextTuple, /** len() of a list or tuple */ Len(bool), Best(bool, bool), Abs(bool), Float(bool), Int(bool), Root(bool), Letter, SameText, /** A variable of an outer function: which, or 65535 for one of our own. */ Outer(u16), SetOuter(u16), Jump, Cond, Return, Sum(bool), Step }
 struct J<'a> {
     c: &'static Code, lo: usize, hi: usize, func: bool, ops: &'a [Op], /** For each instruction the value in each register before it, 0 for none. */ st: Vec<Vec<u32>>, defs: Vec<Vec<u32>>, up: Vec<u32>, mask: Vec<u32>, force: Vec<bool>, borrowed: Vec<bool>,
-    way: Vec<Way>, loc: Vec<Loc>, /** The registers of the caller that it uses. */ kept: Vec<u8>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>, /** Which of our registers others look into meanwhile, such as functions and handlers of exceptions. */ seen: Vec<bool>,
+    way: Vec<Way>, loc: Vec<Loc>, /** The registers of the caller that it uses. */ kept: Vec<u8>, spills: u16, a: Asm, label: Vec<usize>, jumps: Vec<(usize, usize)>, errors: Vec<usize>, exits: Vec<Exit>, /** The exits before an instruction. */ early: Vec<(usize, usize)>, stubs: Vec<Box<dyn FnOnce(&mut J)>>, outs: Vec<(usize, usize)>, unit: usize, frame: i32, target: Vec<bool>, /** Which of our registers others look into meanwhile, such as functions and handlers of exceptions. */ seen: Vec<bool>,
 }
 type St = Vec<u32>;
 
@@ -173,7 +198,7 @@ fn make(c: &'static Code, p: &'static Place) -> Option<(&'static Unit, Native)> 
     // Going in and out for each value of a generator would cost more than it saves.
     if (hi - lo) * c.regs > 1 << 20 || ops[lo..hi].iter().any(|p| p.o == O::Yield) { return None; }
     let n = hi - lo;
-    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], kept: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n], seen: vec![] };
+    let mut j = J { c, lo, hi, func: p.func, ops, st: vec![vec![]; n], defs: vec![vec![]; n], up: vec![0], mask: vec![0], force: vec![false], borrowed: vec![], way: vec![Way::None; n], loc: vec![], kept: vec![], spills: 0, a: Asm::default(), label: vec![usize::MAX; n], jumps: vec![], errors: vec![], exits: vec![], early: vec![], stubs: vec![], outs: vec![], unit: 0, frame: 0, target: vec![false; n], seen: vec![] };
     j.seen = (0..c.regs).map(|i| c.def == 0 && c.shared.get(i) == Some(&true)).collect();
     if c.tries.iter().any(|t| t.0 < lo && hi <= t.1) { for pc in (0..lo).chain(hi..ops.len()) { match io(c, &ops[pc]) { Some((r, d)) => for x in r.into_iter().chain(d) { if x & CONST == 0 { j.seen[(x & !LAST) as usize] = true; } }, None => { let x = ops[pc].c; if ops[pc].o == O::Fits && x & CONST == 0 { j.seen[(x & !LAST) as usize] = true; } } } } }
     let first: St = (0..c.regs).map(|i| { if p.func && i >= c.params.len() && !c.unset.contains(&(i as u16)) { return 0; } let w = j.web(); let m = p.seen[i].get(); j.mask[w as usize] = if p.func && i >= c.params.len() { 1 } else if p.func && m.count_ones() > 1 { ALL } else if p.func && m & (TI | TF | TB) == 0 { ALL } else { m }; j.force[w as usize] = j.seen[i]; if j.force[w as usize] { j.mask[w as usize] = ALL; } w }).collect();
@@ -446,7 +471,7 @@ impl J<'_> {
         if self.func {
             for s in &self.c.unset { self.a.mov8(RBP, *s as i32 * 16, 0); }
             self.a.imm(RAX, g().deep.as_ptr() as i64); self.a.rm(LOAD32, RCX, RAX, 0); self.a.rx(STORE, RSI, RAX, RCX, 3); let n = self.a.b.len(); self.a.b[n - 1] = calls_from_deep(); self.a.mem32(0, RAX, 0, 1); self.a.b.extend([0x81, 0x38]); self.a.b.extend((vm::DEEP as u32).to_le_bytes()); let j = self.a.jcc(ABOVE);
-            self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.mov(RDI, RBP); t.a.go(too_deep as *const ()); }));
+            self.stubs.push(Box::new(move |t| { t.a.here(j); t.a.rm(LEA, RDI, RBP, t.c.regs as i32 * 16); t.a.go(too_deep as *const ()); t.errors.push(t.a.jmp()); }));
             // Nothing is in the processor's registers yet.
             let empty = vec![0; first.len()]; let id = self.exit(0, &empty, &[], true);
             for (s, w) in first.iter().enumerate().take(self.c.params.len()) { if *w != 0 && self.mask[self.root(*w)] != ALL { let m = self.mask[self.root(*w)]; if m.count_ones() == 1 { self.a.cmp8(RBP, s as i32 * 16, tag_of(m)); let j = self.a.jcc(NE); self.leave(j, id); } } }
@@ -461,6 +486,13 @@ impl J<'_> {
         }
         if let Some(b) = before { if self.next(b).iter().any(|n| n.0 == b + 1) { let j = self.a.jmp(); self.to(b, j, b + 1, false); } }
         while let Some(s) = self.stubs.pop() { s(self); }
+        // Helpers and nested functions return normally on exceptions. Only
+        // the interpreter restores the guard's depth and clears its registers.
+        if !self.errors.is_empty() {
+            for j in core::mem::take(&mut self.errors) { self.a.here(j); }
+            self.a.imm(RAX, if self.func { 0 } else { -1 });
+            self.end();
+        }
         // Each exit says its number; then they all do the same.
         let outs = core::mem::take(&mut self.outs); let mut ends = vec![];
         for id in 0..self.exits.len() { let mut any = false; for (j, i) in &outs { if *i == id { self.a.here(*j); any = true; } } if any { self.a.imm(RAX, id as i64); ends.push(self.a.jmp()); } }
@@ -576,7 +608,7 @@ impl J<'_> {
             // Too big or not a number: the lowest there is, whose opposite is too much.
             Way::Int(false) => { let a = self.float(pc, p.b, false, 0); self.a.rr(TRUNC, RAX, a); self.a.mov(RDX, RAX); self.a.neg(RDX); self.bail(pc, OF); self.put_int(pc, 0, p.a, RAX); }
             Way::Root(i) => { self.a.cmp8(RBP, Self::slot(p.b), 6); self.bail(pc, NE); self.a.cmp8(RBP, Self::slot(p.b) + 1, Mo::Math as u8); self.bail(pc, NE); let a = self.float(pc, p.b + 1, i, 0); self.a.fmov(0, a); self.a.rr(FXOR, 1, 1); self.a.rr(FCMP, 0, 1); self.bail(pc, BELOW); self.a.rr(SQRT, 0, 0); self.put_float(pc, 0, p.a, 0); }
-            Way::Letter => { let i = self.int(pc, p.c, RSI, TI); self.a.mov(RSI, i); if p.b & CONST != 0 { self.a.imm(RDI, &self.c.k[(p.b & !CONST) as usize] as *const V as i64); } else { self.a.rm(LEA, RDI, RBP, Self::slot(p.b)); } let at = self.place(pc); self.a.imm(RDX, at); self.a.rm(LEA, RCX, RBP, self.c.regs as i32 * 16); self.a.go(do_letter as *const ()); self.finish(pc, p.b); self.put_two(pc, p.a); }
+            Way::Letter => { let i = self.int(pc, p.c, RSI, TI); self.a.mov(RSI, i); if p.b & CONST != 0 { self.a.imm(RDI, &self.c.k[(p.b & !CONST) as usize] as *const V as i64); } else { self.a.rm(LEA, RDI, RBP, Self::slot(p.b)); } let at = self.place(pc); self.a.imm(RDX, at); if self.c.gen && self.c.leaf { self.a.imm(RCX, 0); } else { self.a.rm(LEA, RCX, RBP, self.c.regs as i32 * 16); } self.a.go(do_letter as *const ()); self.check_error(0); self.finish(pc, p.b); self.put_two(pc, p.a); }
             Way::Outer(i) => { let (m, sure) = self.makes(pc)[0]; self.outer(i, p.b); if sure { self.a.cmp8(RCX, 0, 0); self.bail(pc, E); } else { self.a.cmp8(RCX, 0, tag_of(m)); self.bail(pc, NE); } self.a.mov(R11, RCX); self.put_from(pc, 0, p.a, R11, 0, m); }
             Way::SetOuter(i) => {
                 self.outer(i, p.a); self.a.cmp8(RCX, 0, HEAP); let j = self.a.jcc(AE); self.a.mov(R11, RCX);
@@ -602,7 +634,7 @@ impl J<'_> {
             }
             Way::Step => {
                 self.homes(pc); self.args(pc);
-                if matches!(p.o, O::Next | O::NextAll) { self.a.go(do_next as *const ()); self.a.rr(TEST, RAX, RAX); let j = self.a.jcc(E); self.to(pc, j, pc + p.c as usize, true); } else { self.a.go(do_step as *const ()); }
+                if matches!(p.o, O::Next | O::NextAll) { self.a.go(do_next as *const ()); self.check_error(2); self.a.rr(TEST, RAX, RAX); let j = self.a.jcc(E); self.to(pc, j, pc + p.c as usize, true); } else { self.a.go(do_step as *const ()); self.check_error(1); }
                 self.fetch(pc);
             }
         }
@@ -623,9 +655,13 @@ impl J<'_> {
         for i in 0..n as usize { if !m[k + i].1 { self.a.cmp8(R11, 8 + i as i32 * 16, tag_of(m[k + i].0)); self.bail(pc, NE); } }
         for i in 0..n as usize { self.put_from(pc, k + i, a + i as u16, R11, 8 + i as i32 * 16, m[k + i].0); }
     }
+    fn check_error(&mut self, code: u8) {
+        self.a.b.extend([0x3C, code]); // cmp al, code
+        self.errors.push(self.a.jcc(E));
+    }
     /// Runs a function whose arguments are in our registers from r on.
     fn enter(&mut self, pc: usize, c: &'static Code, r: u16) {
-        let at = self.place(pc); self.a.rm(LEA, RDI, RBP, Self::slot(r)); self.a.imm(RSI, at); self.a.imm(RCX, c.jit.native.as_ptr() as i64); self.a.rm(LOAD, RAX, RCX, 0); self.a.rr(TEST, RAX, RAX); let slow = self.a.jcc(E); self.a.call(RAX); let back = self.a.at();
+        let at = self.place(pc); self.a.rm(LEA, RDI, RBP, Self::slot(r)); self.a.imm(RSI, at); self.a.imm(RCX, c.jit.native.as_ptr() as i64); self.a.rm(LOAD, RAX, RCX, 0); self.a.rr(TEST, RAX, RAX); let slow = self.a.jcc(E); self.a.call(RAX); let back = self.a.at(); self.check_error(0);
         self.stubs.push(Box::new(move |j| { j.a.here(slow); j.a.mov(RDX, RSI); j.a.mov(RSI, RDI); j.a.imm(RDI, c as *const Code as i64); j.a.go(do_enter as *const ()); let b = j.a.jmp(); j.a.aim(b, back); }));
     }
     /// What a function answered, in rax and rdx.
@@ -637,7 +673,7 @@ impl J<'_> {
         match m { TI => self.put_int(pc, 0, p.a, RDX), TF => { self.a.rr(TO_F, 0, RDX); self.put_float(pc, 0, p.a, 0); } _ => { self.a.shift(5, RAX, Some(8)); self.a.rr(ZERO8, RAX, RAX); self.put_bool(pc, 0, p.a, RAX); } }
     }
     /// What the quick way can't do: jumps j come here, and go back behind it.
-    fn slowly(&mut self, pc: usize, js: Vec<usize>) { let back = self.a.at(); let v = self.saved(pc); self.stubs.push(Box::new(move |j| { for k in js { j.a.here(k); } j.homes(pc); j.save(&v, true); j.args(pc); j.a.go(do_step as *const ()); j.save(&v, false); let k = j.a.jmp(); j.a.aim(k, back); })); }
+    fn slowly(&mut self, pc: usize, js: Vec<usize>) { let back = self.a.at(); let v = self.saved(pc); self.stubs.push(Box::new(move |j| { for k in js { j.a.here(k); } j.homes(pc); j.save(&v, true); j.args(pc); j.a.go(do_step as *const ()); j.check_error(1); j.save(&v, false); let k = j.a.jmp(); j.a.aim(k, back); })); }
     /// A value at [r]: into rax or xmm0, or both words into rax and rdx.
     fn load(&mut self, r: u8, m: u32) { match m { TI => self.a.rm(LOAD, RAX, r, 8), TF => self.a.rm(FLOAD, 0, r, 8), TB => self.a.rm(ZERO8, RAX, r, 1), _ => { self.a.rm(LOAD, RAX, r, 0); self.a.rm(LOAD, RDX, r, 8); } } }
     fn count(&mut self, pc: usize, m: u32) { if matches!(m, TI | TF | TB) || self.ops[pc].o != O::SetAttr && self.borrowed[self.made(pc, 0)] { return; } self.keep(); }

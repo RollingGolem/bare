@@ -35,15 +35,13 @@ struct All {
     calls: [Cell<usize>; vm::DEEP + 8],
     at: Cell<usize>,
     saved: [Cell<u64>; 32],
-    pause: Cell<usize>,
     gen: Cell<usize>,
-    flow: Cell<usize>,
     argv: Vec<V>,
     stdin: OnceCell<V>,
     cache: RefCell<Vec<(Vec<u8>, Rc<re::Re>)>>,
     out: RefCell<out::Out>,
     kinds: RefCell<Vec<(N, V)>>,
-    guards: RefCell<Vec<*mut err::Back>>,
+    guard: Cell<Option<usize>>,
     exc: Cell<V>,
     handled: RefCell<Vec<V>>,
     dot: Cell<usize>,
@@ -51,6 +49,7 @@ struct All {
     library: RefCell<Option<Obj>>,
     near: RefCell<Option<(Obj, V)>>,
     in_library: Cell<bool>,
+    reporting: Cell<bool>,
     hint: Cell<Option<V>>,
     codes: RefCell<Vec<&'static code::Code>>,
     src: &'static [u8],
@@ -132,23 +131,23 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     if core::str::from_utf8(code).is_err() || code.contains(&0) || code.starts_with(b"#") && code[..code.len().min(200)].windows(6).any(|w| w == b"coding") { over("another encoding") }
     let mut args = vec![files::utf8(name.to_vec())]; args.extend(argv[i.min(argv.len())..].iter().map(|a| files::utf8(a.to_vec())));
     // One frame, including its function, fits in LAST slots. Keep room for the depth check.
-    const _: () = assert!((vm::DEEP + 8) * code::LAST as usize * size_of::<V>() <= 1 << 28);
-    let regs = unsafe { rt::call(9, 0, 1 << 28, 3, 0x4022, usize::MAX, 0) } as *mut V; // mmap, NORESERVE
-    if regs as usize > -4096isize as usize { over("too little memory") }
+    const SIZE: usize = vm::REGISTERS * size_of::<V>();
+    let regs = unsafe { rt::call(9, 0, SIZE, 3, 0x4022, usize::MAX, 0) } as *mut V; // mmap, NORESERVE
+    if regs as isize <= 0 { over("too little memory") }
     ALL.store(Box::into_raw(Box::new(All {
         syms: RefCell::default(), base: regs, top: Cell::new(regs), deep: Cell::new(0),
         calls: [const { Cell::new(0) }; vm::DEEP + 8], at: Cell::new(0), saved: Default::default(),
-        pause: Cell::new(usize::MAX), gen: Cell::new(0), flow: Cell::new(0), argv: args,
+        gen: Cell::new(0), argv: args,
         stdin: OnceCell::new(), cache: RefCell::default(), out: RefCell::new(out::Out::new(source)),
-        kinds: RefCell::default(), guards: RefCell::default(), exc: Cell::new(V::None), handled: RefCell::default(),
+        kinds: RefCell::default(), guard: Cell::new(None), exc: Cell::new(V::None), handled: RefCell::default(),
         dot: Cell::new(0), piece: Cell::new(0), library: RefCell::default(), near: RefCell::default(),
-        in_library: Cell::new(false), hint: Cell::new(None), codes: RefCell::default(), src: code, file,
+        in_library: Cell::new(false), reporting: Cell::new(false), hint: Cell::new(None), codes: RefCell::default(), src: code, file,
         code_bytes: Cell::new(0),
     })), Relaxed);
     let t = parse::parse(code);
     // A file of the same name goes before a module.
     for m in &t.mods { for e in [&b".py"[..], b""] { if *m != b"sys" && *m != b"time" && sys::check_access(&[&dir[..], m, e].concat(), 0).is_ok() { over("a module of its own") } } }
     let c = code::compile(&t); g().syms.replace(t.syms);
-    vm::exec(c, regs, 0);
+    if vm::exec(c, regs, 0).is_err() { over("an uncaught exception") }
     leave(0)
 }
