@@ -55,6 +55,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "py"
+version = "0.5.0"
+dependencies = [
+ "bare",
+]
+
+[[package]]
 name = "sed"
 version = "0.5.0"
 dependencies = [
