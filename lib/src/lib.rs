@@ -15,6 +15,7 @@ pub mod fs;
 pub mod heap;
 pub mod ids;
 pub mod locale;
+pub mod math;
 pub mod net;
 pub mod num;
 pub mod path;

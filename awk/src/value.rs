@@ -160,32 +160,12 @@ pub fn trunc(n: f64) -> f64 {
 pub fn signed(n: f64) -> i64 {
     if n.is_nan() || n >= (1u64 << 63) as f64 { i64::MIN } else { n as i64 }
 }
-pub use bare::num::sqrt;
-#[expect(unsafe_code, reason = "x87 supplies the logarithm on x86-64 without libm")]
-pub fn ln(n: f64) -> f64 {
-    let mut x = n;
-    unsafe { core::arch::asm!("fldln2", "fld qword ptr [{x}]", "fyl2x", "fstp qword ptr [{x}]", x = in(reg) &mut x, options(nostack)); }
-    x
-}
+pub use bare::{math::ln, num::{hex_float, sqrt}};
 pub fn rem(n: f64, d: f64) -> f64 {
     if n.abs() < 9007199254740992. && d.abs() < 9007199254740992. && n == trunc(n) && d == trunc(d) {
         return ((n as i64 % d as i64) as f64).copysign(n);
     }
     n % d
-}
-
-pub fn hex_float(s: &[u8]) -> f64 {
-    let (v, _) = bare::num::parse(s);
-    if v.kind == bare::num::Kind::Inf || v.e > 960 { return f64::INFINITY; }
-    if v.m == 0 || v.e < -1138 { return 0.; }
-    // Round the normalized 64-bit mantissa once, including subnormals and ties.
-    let shift = 11.max(-1074 - v.e);
-    let m = v.m as u128;
-    let q = m >> shift;
-    let half = 1u128 << (shift - 1);
-    let rounded = (m + half - 1 + (q & 1)) >> shift;
-    let exponent = (v.e + 1085).max(0) as u64;
-    f64::from_bits((exponent << 52) + rounded as u64)
 }
 
 pub fn case(s: &[u8], upper: bool, utf8: bool) -> Vec<u8> {

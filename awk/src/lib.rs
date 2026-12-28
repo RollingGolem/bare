@@ -1,6 +1,6 @@
 // All decisions to use GNU awk precede BEGIN and opening the first input.
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 use bare::{cli, prelude::*, regex::Regex};

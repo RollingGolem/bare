@@ -54,18 +54,24 @@ fn less(a: &Big, b: &Big) -> bool {
     false
 }
 fn sub(a: &mut Big, b: &Big) { let mut c = false; for (i, x) in a.iter_mut().enumerate() { let y = b.get(i).copied().unwrap_or(0); let (r, o) = x.overflowing_sub(y); let (r, p) = r.overflowing_sub(c as u64); *x = r; c = o || p; } }
-/// The value of q * 2^e (plus something smaller if sticky), rounded half to even. q has at least 66 significant bits, or is exact.
-fn round(neg: bool, q: u128, e: i32, sticky: bool) -> Ld {
-    if q == 0 { return Ld { neg, ..ZERO }; }
-    let len = 128 - q.leading_zeros() as i32;
-    let mut drop = (len - 64).max(EMIN - e);
-    if drop <= 0 { let s = (64 - len).min(e - EMIN); return finish(neg, (q << s) as u64, e - s); }
+// Drop low bits, rounding halfway cases to even. A negative shift pads with zeros.
+fn rounded(q: u128, drop: i32, sticky: bool) -> u128 {
+    if drop <= 0 { return q << -drop; }
     let mut m = 0u128;
     if drop <= 128 {
         let rest = if drop == 128 { q } else { m = q >> drop; q & ((1 << drop) - 1) };
         let half = 1u128 << (drop - 1);
         if rest > half || rest == half && (sticky || m & 1 == 1) { m += 1; }
     }
+    m
+}
+/// The value of q * 2^e (plus something smaller if sticky), rounded half to even. q has at least 66 significant bits, or is exact.
+fn round(neg: bool, q: u128, e: i32, sticky: bool) -> Ld {
+    if q == 0 { return Ld { neg, ..ZERO }; }
+    let len = 128 - q.leading_zeros() as i32;
+    let mut drop = (len - 64).max(EMIN - e);
+    if drop <= 0 { let s = (64 - len).min(e - EMIN); return finish(neg, (q << s) as u64, e - s); }
+    let mut m = rounded(q, drop, sticky);
     if m >> 64 != 0 { m >>= 1; drop += 1; }
     finish(neg, m as u64, e + drop)
 }
@@ -112,6 +118,41 @@ fn decimal(neg: bool, digits: &[u8], x: i64) -> Ld {
     }
     round(neg, q, e, a.iter().any(|&v| v != 0))
 }
+fn exponent(s: &[u8], mut j: usize) -> Option<(i64, usize)> {
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let n = at(j + 1) == b'-';
+    j += 1 + matches!(at(j + 1), b'-' | b'+') as usize;
+    if !at(j).is_ascii_digit() { return None; }
+    let mut v = 0i64;
+    while at(j).is_ascii_digit() { v = (v * 10 + (at(j) - b'0') as i64).min(1 << 40); j += 1; }
+    Some((if n { -v } else { v }, j))
+}
+fn hexadecimal(s: &[u8], i: usize) -> (u128, i32, bool, usize) {
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let mut j = i + 2;
+    let (mut q, mut e, mut sticky, mut dot) = (0u128, 0i64, false, false);
+    loop {
+        let c = at(j);
+        if c == b'.' && !dot { dot = true; j += 1; continue; }
+        let Some(d) = (c as char).to_digit(16) else { break };
+        if q >> 120 == 0 { q = q << 4 | d as u128; if dot { e -= 4; } } else { sticky |= d != 0; if !dot { e += 4; } }
+        j += 1;
+    }
+    if at(j) | 32 == b'p' { if let Some((x, k)) = exponent(s, j) { e += x; j = k; } }
+    (q, e.clamp(-40000, 40000) as i32, sticky, j)
+}
+
+/// Hexadecimal magnitude starting with 0x. Round directly to binary64, including subnormals.
+pub fn hex_float(s: &[u8]) -> f64 {
+    let (q, e, sticky, _) = hexadecimal(s, 0);
+    let top = 127 - q.leading_zeros() as i32 + e;
+    if q == 0 || top < -1075 { return 0.0; }
+    if top > 1023 { return f64::INFINITY; }
+    let m = rounded(q, (top - 52).max(-1074) - e, sticky);
+    // Include the leading bit in m so a carry increments the exponent.
+    f64::from_bits((((top + 1022).max(0) as u64) << 52) + m as u64)
+}
+
 /// strtold: the value and how many bytes it used (0 if there is no number).
 pub fn parse(s: &[u8]) -> (Ld, usize) {
     let at = |i: usize| s.get(i).copied().unwrap_or(0);
@@ -125,27 +166,9 @@ pub fn parse(s: &[u8]) -> (Ld, usize) {
         if at(e) == b'(' { let mut j = e + 1; while at(j).is_ascii_alphanumeric() || at(j) == b'_' { j += 1; } if at(j) == b')' { e = j + 1; } }
         return (Ld { neg, kind: Kind::Nan, m: 0, e: 0 }, e);
     }
-    let exp = |mut j: usize| -> Option<(i64, usize)> {
-        let n = at(j + 1) == b'-';
-        j += 1 + matches!(at(j + 1), b'-' | b'+') as usize;
-        if !at(j).is_ascii_digit() { return None; }
-        let mut v = 0i64;
-        while at(j).is_ascii_digit() { v = (v * 10 + (at(j) - b'0') as i64).min(1 << 40); j += 1; }
-        Some((if n { -v } else { v }, j))
-    };
     if at(i) == b'0' && at(i + 1) | 32 == b'x' && (at(i + 2).is_ascii_hexdigit() || at(i + 2) == b'.' && at(i + 3).is_ascii_hexdigit()) {
-        let mut j = i + 2;
-        let (mut q, mut e, mut sticky, mut dot) = (0u128, 0i64, false, false);
-        loop {
-            let c = at(j);
-            if c == b'.' && !dot { dot = true; j += 1; continue; }
-            let Some(d) = (c as char).to_digit(16) else { break };
-            if q >> 120 == 0 { q = q << 4 | d as u128; if dot { e -= 4; } } else { sticky |= d != 0; if !dot { e += 4; } }
-            j += 1;
-        }
-        if at(j) | 32 == b'p' { if let Some((x, k)) = exp(j) { e += x; j = k; } }
-        if q == 0 { return (Ld { neg, ..ZERO }, j); }
-        return (round(neg, q, e.clamp(-40000, 40000) as i32, sticky), j);
+        let (q, e, sticky, j) = hexadecimal(s, i);
+        return (round(neg, q, e, sticky), j);
     }
     let (mut j, mut dot, mut x) = (i, false, 0i64);
     let mut d = vec![];
@@ -154,7 +177,7 @@ pub fn parse(s: &[u8]) -> (Ld, usize) {
         j += 1;
     }
     if d.is_empty() { return (ZERO, 0); }
-    if at(j) | 32 == b'e' { if let Some((v, k)) = exp(j) { x += v; j = k; } }
+    if at(j) | 32 == b'e' { if let Some((v, k)) = exponent(s, j) { x += v; j = k; } }
     (decimal(neg, &d, x), j)
 }
 
