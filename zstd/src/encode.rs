@@ -20,13 +20,9 @@ impl<'a> Writer<'a> {
     #[inline(always)]
     fn flush(&mut self) {
         let bytes = self.used as usize >> 3;
-        self.dst.reserve(8);
         let at = self.dst.len();
-        // The next word overwrites the partial byte.
-        unsafe {
-            self.dst.as_mut_ptr().add(at).cast::<usize>().write_unaligned(self.word);
-            self.dst.set_len(at + bytes);
-        }
+        self.dst.extend_from_slice(&self.word.to_le_bytes());
+        self.dst.truncate(at + bytes);
         self.word >>= bytes * 8;
         self.used &= 7;
     }
@@ -70,14 +66,11 @@ impl Block {
         self.of[of as usize] += 1;
         let extra = l as usize | ((m as usize | ((offset ^ (1 << of)) << y)) << x);
         self.seq.push(Sequence { ll, ml, of, extra, width: of + x + y });
+        if n == 0 { return; }
         if n <= 8 {
             let at = self.literals.len();
-            // The match probe has eight bytes available, as does the literal buffer.
-            debug_assert!(lit.len() >= 8 && at + 8 <= self.literals.capacity());
-            unsafe {
-                core::ptr::copy_nonoverlapping(lit.as_ptr(), self.literals.as_mut_ptr().add(at), 8);
-                self.literals.set_len(at + n);
-            }
+            self.literals.extend_from_slice(&lit[..8]);
+            self.literals.truncate(at + n);
         } else { self.literals.extend_from_slice(&lit[..n]); }
     }
 }
@@ -101,12 +94,9 @@ impl Dictionary {
             let tag = hash & !POS | self.half;
             core::mem::replace(slot, pos as u32 ^ tag) ^ tag
         };
-        // Both shifts are chosen from the power-of-two table sizes.
-        unsafe {
-            let a = self.short.get_unchecked_mut((short >> (self.shift - 30)) as usize);
-            let b = self.long.get_unchecked_mut((long >> self.shift) as usize);
-            (replace(a, short << 16), replace(b, long as u32))
-        }
+        let a = &mut self.short[(short >> (self.shift - 30)) as usize];
+        let b = &mut self.long[(long >> self.shift) as usize];
+        (replace(a, short << 16), replace(b, long as u32))
     }
     fn parse(&mut self, data: &[u8], start: usize) -> [usize; 2] {
         self.block.seq.clear();
@@ -116,32 +106,29 @@ impl Dictionary {
         self.block.of.fill(0);
         let mut recent = self.recent;
         let end = data.len();
-        // Two adjacent probes have nine bytes available.
-        let word = |i: usize| {
-            debug_assert!(i + 8 <= end);
-            unsafe { data.as_ptr().add(i).cast::<u64>().read_unaligned() }
-        };
+        let word = |i: usize| u64::from_le_bytes(*data[i..].first_chunk().unwrap());
         let mut anchor = start;
         let mut p = start.max(1);
         if start == 0 && end >= 8 { self.insert(word(0), 0); }
         while p + 9 <= end {
-            let here = word(p);
+            let (here, next) = (word(p), word(p + 1));
             let (s0, l0) = self.insert(here, p);
-            let (s1, l1) = self.insert(word(p + 1), p + 1);
+            let (s1, l1) = self.insert(next, p + 1);
+            let mut probe = here;
             let mut q = if recent[0] <= p + 1 && word(p + 1 - recent[0]) as u32 == (here >> 8) as u32 {
-                p += 1;
+                probe = next; p += 1;
                 p - recent[0]
             } else if l0 <= POS { l0 as usize }
-            else if l1 <= POS { p += 1; l1 as usize }
+            else if l1 <= POS { probe = next; p += 1; l1 as usize }
             else if s0 <= POS { s0 as usize }
-            else if s1 <= POS { p += 1; s1 as usize }
+            else if s1 <= POS { probe = next; p += 1; s1 as usize }
             else {
                 p += 2 + ((p - anchor) >> 5);
                 continue;
             };
             q = q.min(p); // A slot from a discarded half may point ahead.
             let distance = p - q;
-            let mut diff = word(p) ^ word(q);
+            let mut diff = probe ^ word(q);
             if (distance.wrapping_sub(1) >= WINDOW) | (diff as u32 != 0) { p += 2; continue; }
             let mut stop = p;
             loop {

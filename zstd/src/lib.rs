@@ -1,5 +1,6 @@
 //! Checked, dictionary-free Zstandard frames (RFC 8878).
 #![no_std]
+#![deny(unsafe_code)]
 extern crate alloc;
 use bare::{fs::pread, heap::large_pages, prelude::*, rt};
 const BUFFER: usize = 128 << 10;
@@ -190,6 +191,8 @@ impl Tables {
         self.ml.set(&mut src, mode >> 2 & 3, ML, &MATCH, 9)?;
         let seq = Sequences { tables: [&self.ll, &self.ml, &self.off], src, literals, count, limit, window };
         if rt::has(1) && rt::cpu().seven_b & (1 << 8) != 0 {
+            // SAFETY: the CPU supports BMI2 and the OS has enabled AVX2 state.
+            #[allow(unsafe_code)]
             unsafe { seq.avx2(&mut self.recent, out) }
         } else { seq.expand(&mut self.recent, out) }
     }
@@ -200,7 +203,7 @@ struct Sequences<'a> {
 }
 impl Sequences<'_> {
     #[target_feature(enable = "bmi2,avx2")]
-    unsafe fn avx2(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
+    fn avx2(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
         self.expand(recent, out)
     }
     #[inline(always)]
@@ -234,22 +237,21 @@ impl Sequences<'_> {
                 }
             };
             let offset = offsets[0];
-            if (offset.wrapping_sub(1) >= window) | (lit + len > limit - at) | (lit > literals.len()) { return None; }
-            if (lit <= 8) & (literals.len() >= 8) {
-                unsafe { core::ptr::copy_nonoverlapping(literals.as_ptr(), out.as_mut_ptr().add(at), 8); }
-            } else if lit != 0 {
-                if (lit <= 16) & (literals.len() >= 16) {
-                    unsafe { core::ptr::copy_nonoverlapping(literals.as_ptr(), out.as_mut_ptr().add(at), 16); }
-                } else { out[at..at + lit].copy_from_slice(&literals[..lit]); }
+            let to = at + lit;
+            let from = to.checked_sub(offset)?;
+            if (offset.wrapping_sub(1) >= window) | (to + len > limit) { return None; }
+            if (lit <= 16) & (literals.len() >= 16) & (len <= COPY) & (offset >= len) {
+                out[at..at + 16].copy_from_slice(&literals[..16]);
+                out.copy_within(from..from + COPY, to);
+                at = to + len;
+                literals = &literals[lit..];
+                continue;
             }
+            out[at..to].copy_from_slice(literals.get(..lit)?);
             literals = &literals[lit..];
-            at += lit;
-            let from = at.checked_sub(offset)?;
+            at = to;
             if (len <= COPY) & (offset >= len) {
-                unsafe {
-                    let p = out.as_mut_ptr();
-                    core::ptr::copy(p.add(from), p.add(at), COPY);
-                }
+                out.copy_within(from..from + COPY, at);
             } else if len <= offset { out.copy_within(from..from + len, at); }
             else if offset == 1 { let b = out[from]; out[at..at + len].fill(b); }
             else {

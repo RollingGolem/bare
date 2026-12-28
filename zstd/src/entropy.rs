@@ -12,17 +12,16 @@ impl<'a> Bits<'a> {
     }
     #[inline(always)]
     fn top(&self) -> u64 {
-        let n = (self.left + 7) >> 3;
-        if n < 8 { self.head.wrapping_shl((64 - self.left) as u32) }
-        else { u64::from_le_bytes(self.bytes[n - 8..n].try_into().unwrap()) << (8 * n - self.left) }
-    }
-    // Called with at least 57 bits remaining, so the ending byte has seven predecessors.
-    #[inline(always)]
-    unsafe fn word(&self) -> usize {
-        self.bytes.as_ptr().add(((self.left + 7) >> 3) - 8).cast::<usize>().read_unaligned()
+        if self.left < 57 { self.head.wrapping_shl((64 - self.left) as u32) }
+        else { (self.word() as u64) << (self.left.wrapping_neg() & 7) }
     }
     #[inline(always)]
-    unsafe fn marked(&self) -> usize { (self.word() << (self.left.wrapping_neg() & 7)) | 1 }
+    fn word(&self) -> usize {
+        let start = (self.left + 7) / 8 - 8;
+        usize::from_le_bytes(*self.bytes[start..].first_chunk().unwrap())
+    }
+    #[inline(always)]
+    fn marked(&self) -> usize { (self.word() << (self.left.wrapping_neg() & 7)) | 1 }
     #[inline(always)]
     pub fn sequence(&mut self, o: Step, m: Step, l: Step, more: bool) -> Option<([usize; 3], [usize; 3])> {
         let added = o.extra + m.extra + l.extra;
@@ -30,7 +29,7 @@ impl<'a> Bits<'a> {
         let total = added + states;
         let (v, w) = if (total <= 56) & (self.left >= 57) & more {
             let shift = (self.left.wrapping_neg() & 7) + total as usize;
-            let word = unsafe { self.word() };
+            let word = self.word();
             self.left -= total as usize;
             let all = word.wrapping_shr(shift.wrapping_neg() as u32) & ((1 << total) - 1);
             (all >> states, all & ((1 << states) - 1))
@@ -233,8 +232,7 @@ impl Huffman {
         (bits.left == 0).then_some(())
     }
     // At depth five every eleven-bit prefix yields two symbols.
-    #[target_feature(enable = "bmi2")]
-    unsafe fn doubles(table: &[u32; 2048], bits: &mut [Bits; 4], dst: &mut [u8], part: usize) -> usize {
+    fn doubles(table: &[u32; 2048], bits: &mut [Bits; 4], dst: &mut [u8], part: usize) -> usize {
         let mut pos = 0;
         while pos + 10 <= dst.len() - part * 3 &&
               bits[0].left >= 57 && bits[1].left >= 57 && bits[2].left >= 57 && bits[3].left >= 57 {
@@ -243,7 +241,8 @@ impl Huffman {
             macro_rules! emit {
                 ($i:literal) => {{
                     let x = table[(words[$i] >> 53) as usize];
-                    dst.as_mut_ptr().add(pos + $i * part).cast::<u16>().write_unaligned((x >> 8) as u16);
+                    let at = pos + $i * part;
+                    dst[at..at + 2].copy_from_slice(&((x >> 8) as u16).to_le_bytes());
                     words[$i] <<= x as u8;
                 }};
             }
@@ -276,19 +275,19 @@ impl Huffman {
                 }
             }
             let table: &[u32; 2048] = self.pairs.as_slice().try_into().unwrap();
-            if self.shift >= 59 && rt::cpu().seven_b & (1 << 8) != 0 {
-                let count = unsafe { Self::doubles(table, &mut bits, &mut self.literals, part) };
+            if self.shift >= 59 {
+                let count = Self::doubles(table, &mut bits, &mut self.literals, part);
                 for pos in &mut at { *pos += count; }
             }
             while (0..4).all(|i| bits[i].left >= 57 && at[i] + 10 <= end[i]) {
                 // The low bit records how many of the upper 55 bits we used.
-                let mut words = unsafe { [bits[0].marked(), bits[1].marked(), bits[2].marked(), bits[3].marked()] };
+                let mut words = [bits[0].marked(), bits[1].marked(), bits[2].marked(), bits[3].marked()];
                 for _ in 0..5 {
                     macro_rules! emit {
                         ($i:literal) => {{
                             let x = table[(words[$i] >> 53) as usize];
                             // Ten bytes of room per stream, five writes advancing by one or two.
-                            unsafe { self.literals.as_mut_ptr().add(at[$i]).cast::<u16>().write_unaligned((x >> 8) as u16); }
+                            self.literals[at[$i]..at[$i] + 2].copy_from_slice(&((x >> 8) as u16).to_le_bytes());
                             at[$i] += (x >> 24) as usize;
                             let width = x as u8;
                             words[$i] <<= width;
