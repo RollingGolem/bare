@@ -43,6 +43,13 @@ pub(super) struct Query {
     pub priority: Option<u8>, pub uid: u32,
     system: bool, user: bool, own: Vec<u8>,
 }
+
+fn optional(args: &mut &[&'static [u8]], negative: bool) -> Option<&'static [u8]> {
+    let s = args.first()?;
+    if s.starts_with(b"-") && !(negative && s.get(1).is_some_and(u8::is_ascii_digit)) { return None; }
+    args.split_off_first().copied()
+}
+
 impl Query {
     pub fn user_only(&self) -> bool { self.user && !self.system }
     pub fn wants(&self, kind: &[u8]) -> bool {
@@ -59,25 +66,29 @@ impl Query {
         let uid = unsafe { sys::getuid() };
         let own = [b"user-", digits(uid as u64, &mut [0; 20])].concat();
         let mut q = Query { uid, own, until: u64::MAX, ..Self::default() };
-        let mut args = args[1..].iter().copied().peekable();
+        let mut args = &args[1..];
         let (mut boot, mut no_pager, mut pattern, mut case) = (false, false, None, None);
         let mut short: &[u8] = b"";
-        while !short.is_empty() || args.peek().is_some() {
-            let (key, mut attached) = if short.is_empty() && args.peek()?.starts_with(b"--") {
-                let s = &args.next()?[2..];
+        while !short.is_empty() || !args.is_empty() {
+            let (key, mut attached) = if short.is_empty() && args.first()?.starts_with(b"--") {
+                let s = &args.split_off_first()?[2..];
                 let (name, v) = sys::find_byte(s, b'=').map_or((s, None), |i| (&s[..i], Some(&s[i+1..])));
                 (option(name)?, v)
             } else {
-                if short.is_empty() { short = args.next()?.strip_prefix(b"-")?; }
+                if short.is_empty() { short = args.split_off_first()?.strip_prefix(b"-")?; }
                 let (&key, rest) = short.split_first()?;
                 short = rest;
-                (Short(key), (b"butSUnpgo".contains(&key) && !rest.is_empty()).then(|| core::mem::take(&mut short)))
+                (Short(key), None)
             };
-            let mut arg = || attached.take().or_else(|| args.next());
+            let required = match key { UserUnit => true, Short(c) => b"utSUpgo".contains(&c), _ => false };
+            if !short.is_empty() && (required || matches!(key, Short(b'b'|b'n'))) {
+                attached = Some(core::mem::take(&mut short));
+            }
+            let value = if required { attached.take().or_else(|| args.split_off_first().copied())? } else { b"" };
             match key {
                 User => q.user = true,
                 System => q.system = true,
-                UserUnit => q.user_units.push(unit(arg()?)?),
+                UserUnit => q.user_units.push(unit(value)?),
                 NoPager => no_pager = true,
                 Boots if q.action == Action::Show => q.action = Action::Boots,
                 Usage if q.action == Action::Show => q.action = Action::Usage,
@@ -90,18 +101,18 @@ impl Query {
                 Short(b'r') => q.reverse = true,
                 Short(b'W') => q.no_host = true,
                 Short(b'l') => (),
-                Short(b'S') => q.since = timestamp(arg()?)?,
-                Short(b'U') => q.until = timestamp(arg()?)?,
-                Short(b'g') => pattern = Some(arg()?),
-                Short(b'u') => q.units.push(unit(arg()?)?),
-                Short(b't') => { let tag = arg()?; if tag.is_empty() || tag.len() > 255 { return None; } q.tags.push(tag); }
-                Short(b'p') => q.priority = Some(match arg()? {
+                Short(b'S') => q.since = timestamp(value)?,
+                Short(b'U') => q.until = timestamp(value)?,
+                Short(b'g') => pattern = Some(value),
+                Short(b'u') => q.units.push(unit(value)?),
+                Short(b't') => { if value.is_empty() || value.len() > 255 { return None; } q.tags.push(value); }
+                Short(b'p') => q.priority = Some(match value {
                     [n @ b'0'..=b'7'] => n-b'0',
                     p => word(p, b"emerg alert crit err warning notice info debug")? as u8,
                 }),
                 Short(b'b') if !boot => {
                     boot = true;
-                    let v = attached.take().or_else(|| args.next_if(|v| !v.starts_with(b"-") || v.get(1).is_some_and(u8::is_ascii_digit))).unwrap_or(b"0");
+                    let v = attached.take().or_else(|| optional(&mut args, true)).unwrap_or(b"0");
                     q.boot = if v == b"all" { Boot::All } else if let Some(x) = id(v) {
                         if x == 0 { return None; }
                         Boot::Id(x)
@@ -111,14 +122,13 @@ impl Query {
                     };
                 }
                 Short(b'n') => {
-                    let n = attached.take().or_else(|| args.next_if(|s| !s.starts_with(b"-"))).unwrap_or(b"10");
+                    let n = attached.take().or_else(|| optional(&mut args, false)).unwrap_or(b"10");
                     q.oldest = n.starts_with(b"+");
                     q.lines = if n == b"all" { None } else { Some(int(n.strip_prefix(b"+").unwrap_or(n))? as usize) };
                 }
                 Short(b'o') => {
                     use Format::*;
-                    let name = arg()?;
-                    q.format = choice!(name,
+                    q.format = choice!(value,
                         "short" => Short, "short-precise" => Precise, "short-iso" => Iso, "short-iso-precise" => IsoPrecise,
                         "short-unix" => Unix, "short-monotonic" => Monotonic, "short-full" => Full, "cat" => Cat,
                     );

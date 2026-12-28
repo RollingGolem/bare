@@ -35,13 +35,13 @@ const NO: Hit = Hit { empty: 0, end: MISS, work: 0 };
 const EMPTY: Hit = Hit { empty: 1, end: MISS, work: 0 };
 impl Hit {
     fn end(end: u16) -> Hit { Hit { end, ..NO } }
-    #[inline(never)]
+    #[inline(always)]
     fn or(self, b: Hit) -> Hit {
         if self.end != MISS { return self; }
         if self.empty == 0 && self.work > WORK { return Hit::end(EXHAUSTED); }
         Hit { empty: self.empty.saturating_add(b.empty), end: b.end, work: self.work.saturating_add(b.work) }
     }
-    #[inline(never)]
+    #[inline(always)]
     fn then(self, b: Hit) -> Hit {
         if self.empty == 0 { return self; }
         if b.end != MISS { return b; }
@@ -80,8 +80,12 @@ enum Op {
 }
 use Op::*;
 struct Node {
-    op: Op, hit: Hit, next: Hit, required: Option<u8>,
+    op: Op, hit: Hit, next: Hit,
     min: u16, max: u16, anchored: bool, groups: u8,
+    // PCRE2 uses distinct checks for a fixed first byte, a set of
+    // possible starts and a mandatory byte later in the pattern.
+    starts: u128, first: Option<u8>, required: Option<u8>, after_first: bool,
+    has_repeat: bool, after_repeat: bool,
 }
 
 struct Automaton { mask: [u64; 258], follow: [u64; 64], starts: u64, ends: u64, budget: u32 }
@@ -94,9 +98,11 @@ impl Automaton {
         let mut sets: Vec<Set> = Vec::with_capacity(re.nodes.len());
         let mut machine = Box::new(Self { mask: [0; 258], follow: [0; 64], starts: 0, ends: 0, budget: 0 });
         let mut choices = 0;
+        let mut visits = re.nodes.len();
         let mut count = 0;
         let mut dots = 0;
         for n in &re.nodes {
+            visits += n.groups as usize;
             let mut duplicate = false;
             let mut connect = |mut from: u64, to: u64| {
                 while from != 0 {
@@ -157,7 +163,7 @@ impl Automaton {
         machine.starts = root.first;
         machine.ends = if root.empty { 0 } else { root.last };
         // With no loops, a match can explore at most 2^choices paths.
-        let allowance = WORK.ilog2() - (usize::BITS - re.nodes.len().leading_zeros());
+        let allowance = WORK.ilog2() - (usize::BITS - visits.leading_zeros());
         machine.budget = if choices <= allowance { u32::MAX } else { allowance };
         Some(machine)
     }
@@ -232,24 +238,60 @@ impl Grep {
     }
 
     fn push(&mut self, op: Op) -> usize {
-        let (required, min, max, anchored) = match op {
-            Byte(c) => (Some(c), 1, 1, false),
-            Dot => (None, 1, 1, false),
+        let mut n = Node { op, hit: NO, next: NO, min: 0, max: 0, anchored: false, groups: 0,
+            starts: 0, first: None, required: None, after_first: false, has_repeat: false, after_repeat: false };
+        match op {
+            Start => n.anchored = true,
+            End => n.starts = u128::MAX,
+            Empty => (),
+            Byte(b) => {
+                n.min = 1;
+                n.max = 1;
+                n.starts = 1 << b;
+                n.first = Some(b);
+                n.required = Some(b);
+            }
+            Dot => { n.min = 1; n.max = 1; n.starts = u128::MAX; }
             Cat(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                (b.required.or(a.required), a.min + b.min, a.max.saturating_add(b.max), a.anchored)
+                n.min = a.min + b.min;
+                n.max = a.max.saturating_add(b.max);
+                n.anchored = a.anchored;
+                n.starts = a.starts | if a.min == 0 { b.starts } else { 0 };
+                n.first = if a.max == 0 { b.first } else { a.first };
+                n.required = b.required.or(a.required);
+                n.after_first = if b.required.is_some() { a.min > 0 || b.after_first } else { a.after_first };
+                n.has_repeat = a.has_repeat || b.has_repeat;
+                n.after_repeat = if b.required.is_some() { a.has_repeat || b.after_repeat } else { a.after_repeat };
             }
             Alt(a, b) => {
                 let (a, b) = (self.node(a), self.node(b));
-                let required = if a.required == b.required { a.required } else { None };
-                (required, a.min.min(b.min), a.max.max(b.max), a.anchored && b.anchored)
+                n.min = a.min.min(b.min);
+                n.max = a.max.max(b.max);
+                n.anchored = a.anchored && b.anchored;
+                n.starts = a.starts | b.starts;
+                if a.first == b.first { n.first = a.first; }
+                if a.required == b.required { n.required = a.required; }
+                n.after_first = a.after_first && b.after_first;
+                n.has_repeat = a.has_repeat || b.has_repeat;
+                n.after_repeat = a.after_repeat || b.after_repeat;
             }
-            Repeat(a, b'+', ..) => (self.node(a).required, self.node(a).min, u16::MAX, self.node(a).anchored),
-            Repeat(a, b'?', ..) => (None, 0, self.node(a).max, false),
-            Repeat(..) => (None, 0, u16::MAX, false),
-            _ => (None, 0, 0, matches!(op, Start)),
-        };
-        self.nodes.push(Node { op, hit: NO, next: NO, required, min, max, anchored, groups: 0 });
+            Repeat(a, q, ..) => {
+                let a = self.node(a);
+                n.max = if q == b'?' || a.max == 0 { a.max } else { u16::MAX };
+                n.starts = a.starts;
+                n.has_repeat = true;
+                if q == b'+' {
+                    n.min = a.min;
+                    n.anchored = a.anchored;
+                    n.first = a.first;
+                    n.required = a.required;
+                    n.after_first = a.after_first;
+                    n.after_repeat = a.after_repeat;
+                }
+            }
+        }
+        self.nodes.push(n);
         self.nodes.len()-1
     }
 
@@ -403,17 +445,10 @@ impl Grep {
 
     fn try_first(&self, s: &[u8], last: usize) -> Option<bool> {
         let root = self.nodes.len()-1;
-        let mut first = root;
-        loop {
-            first = match self.node(first).op {
-                Cat(a, b) if self.node(a).max == 0 => b,
-                Cat(a, _) | Repeat(a, b'+', ..) => a,
-                _ => break,
-            };
-        }
+        let first = self.node(root).first;
         let mut left = 4*s.len()+self.nodes.len();
         for i in 0..=last {
-            if let Byte(b) = self.node(first).op {
+            if let Some(b) = first {
                 if !self.byte(s, i, b) { continue; }
             }
             if self.first_path(root, s, i, &mut left)?.is_some() { return Some(true); }
@@ -428,14 +463,16 @@ impl Grep {
         let root = self.nodes.last()?;
         let Some(max_start) = s.len().checked_sub(root.min as usize) else { return Some(false); };
         let max_start = if root.anchored { 0 } else { max_start };
-        // PCRE2 skips the required-byte check on long anchored subjects.
-        // A missing byte must not mask a match-limit error in that case.
-        let last = if root.anchored && s.len() >= 5000 {
+        // Anchored PCRE2 searches check only required bytes following a
+        // quantifier, and only on short inputs. Preserve match-limit errors.
+        let last = if root.anchored && (!root.after_repeat || s.len() >= 5000) {
             0
         } else if let Some(b) = root.required {
             let mut at = rt::memrchr(s, b);
             if self.fold && b.is_ascii_lowercase() { at = at.max(rt::memrchr(s, b.to_ascii_uppercase())); }
-            let Some(i) = at else { return Some(false); };
+            // With a fixed first byte, PCRE2 looks for a later required byte after it.
+            let skip = usize::from(root.first.is_some() && root.after_first);
+            let Some(i) = at.and_then(|i| i.checked_sub(skip)) else { return Some(false); };
             i.min(max_start)
         } else { max_start };
         match &self.engine {
@@ -465,8 +502,10 @@ impl Grep {
     // matches, then pass continuations down for the preceding byte.
     fn search(&mut self, s: &[u8], last: usize) -> Option<bool> {
         fn child(v: &mut [Node], i: usize) -> &mut Node { &mut v[i] }
+        let root = self.nodes.len()-1;
+        let n = self.node(root);
+        let starts = if n.min == 0 { u128::MAX } else { n.first.map_or(n.starts, |b| 1 << b) };
         let v = &mut self.nodes;
-        let root = v.len()-1;
         for cut in &mut self.cuts { cut.saved.resize(s.len().min(cut.mask)+1, 0); }
         let mut result = Some(false);
         for i in (0..=s.len()).rev() {
@@ -505,7 +544,8 @@ impl Grep {
             let hit = v[root].hit;
             // Let PCRE2 decide when its match limit can affect the result.
             if hit.empty != 0 || hit.end < EXHAUSTED { result = Some(true); }
-            else if i <= last && (hit.work > WORK || hit.end == EXHAUSTED) { result = None; }
+            else if i <= last && (hit.work > WORK || hit.end == EXHAUSTED) &&
+                (starts == u128::MAX || c.is_ascii() && starts >> c & 1 != 0) { result = None; }
             v[root].next = Hit::end(pos);
             for j in (0..v.len()).rev() {
                 let next = v[j].next;
