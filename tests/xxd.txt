@@ -1,0 +1,25 @@
+xxd bin
+xxd -u -d -o 0x100 -g3 -c13 -s-39 -l32 bin
+xxd -e -g4 -c7 -l19 bin
+xxd -bits -groupsize 2 -cols 5 -E bin
+xxd -p -c0 empty
+xxd -ps -c7 long | xxd -r -p
+xxd -i -t -C -n 9.array -c4 t
+xxd -b -i -t -l3 zero
+xxd -i -t empty
+xxd -i 'dir/a b'
+xxd -R always -c9 -g2 bin
+xxd -Ralways -e -g4 -c10 utf
+printf '\0\0\0\0\0\0\0\0XY\0\0\0\0\0\0' | xxd -a -c2
+xxd -b -c5 bin | xxd -r -b -c5
+xxd -c7 -g1 bin | xxd -r -c7
+printf '4 1 42\t4\n3xxjunk\n44' | xxd -r -p
+printf '02: 4142\n06: 4344\n' | xxd -r -s -2
+!printf '0004: 00ff\n0001: 4142\n0005: 43\n' | xxd -r - t
+!xxd -l8 -s3 bin t
+!xxd -e -g3 bin result
+xxd -s-99 t
+xxd -r -i
+xxd -b -p
+xxd -c257 bin
+xxd missing
