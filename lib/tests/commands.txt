@@ -243,7 +243,7 @@ which sh
 which -a --read-alias --read-functions ll build <aliases
 who
 whoami
-xargs -n3 /bin/echo <names
+xargs -n3 ORIG/echo <names
 xxd -l 4096 text
 xxd -p text
 xz -dc text.xz

@@ -327,9 +327,9 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             assert_eq!(run(&paths[1], &["sqlite3", "test.db", query], &original_env, 1).0, 0);
             sqlite_ready = true;
         }
-        // These originals launch a second utility via PATH.
-        let scripts = matches!(tool, "gunzip" | "zcat" | "tar" | "egrep" | "fgrep");
-        let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
+        // Keep helpers such as diff3's two diff processes on the same side.
+        let helpers = matches!(tool, "diff3" | "sdiff" | "gunzip" | "zcat" | "tar" | "egrep" | "fgrep");
+        let test = |side: usize| run(&paths[side], &words, if helpers && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
         let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "w" | "ps" | "pgrep" | "free" | "df" | "pinky" | "vmstat" | "top" | "pstree" | "pidof" | "ss");
         // Compressed frames can differ. Decode each with the other implementation before timing.
