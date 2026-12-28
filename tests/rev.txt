@@ -1,0 +1,7 @@
+rev t nonl utf
+rev -0 zero nonl
+printf 'abc\0d\né中\npartial\377' | rev
+LC_ALL=C rev utf
+printf '%8191s\nnext\n' x | rev
+rev missing nonl dir
+rev t >&-

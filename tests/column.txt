@@ -1,0 +1,10 @@
+column -c 32 -L t utf nonl
+column -xS2 -c 37 t bin
+printf 'a:\t:b:\n中::42:foo:bar\n\377:1:2:3\n' | column -ts: -o' | ' -l4 -N Key,Name,N,Value -R N -O3,1
+printf 'Item Cost\nfruit 2\n紫 100\n' | column -K -R Cost -m -c24
+printf 'a abcdefgh 1\nlong x 23\n' | column -tW2 -T1 -c10 -o:
+printf '1 0 root\n2 1 first\n4 2 nested\n3 1 next\n' | column -r3 -i1 -p2 -H1,2
+printf '1:one,two\n2:\n' | column -Js: -C name=ID,json=number -C name=Items,json=array-string -W2 --wrap-separator ,
+printf 'abc\nx\n' | column -t --color=always -C name=Label,color=cyan,headercolor=bold
+column -t -H missing t
+column -t missing nonl dir
