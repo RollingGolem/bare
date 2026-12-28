@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // The RFC 4648 encodings share one bit stream. Z85 has 32-bit words and base58 one integer per file.
 use super::*;
 use Code::*;
@@ -133,6 +134,7 @@ fn encode(fd: i32, code: Code, width: usize) {
         if code == Z85 && input.len() % 4 != 0 { die(1, &[b"invalid input (length must be multiple of 4 characters)"]); }
         output.resize(input.len().div_ceil(raw) * digits, 0);
         let mut i = 0;
+        #[expect(unsafe_code, reason = "AVX-512 dispatch after CPU and OS checks")]
         if bits > 0 && rt::has(2) && input.len() >= 64 { i = unsafe { wide::encode(&input, &mut output, code) }; }
         for (src, dst) in input[i..].chunks(raw).zip(output[i / raw * digits..].chunks_mut(digits)) {
             if code == Z85 {
@@ -159,6 +161,7 @@ fn encode(fd: i32, code: Code, width: usize) {
 /// Translate and drop newlines (and junk with -i) in place. Non-ASCII bytes all have the same mapping.
 fn translate(b: &mut [u8], t: &[u8; 256]) -> usize {
     let (mut i, mut j) = (0, 0);
+    #[expect(unsafe_code, reason = "AVX-512 dispatch after CPU and OS checks")]
     if rt::has(2) && b.len() >= 64 { (i, j) = unsafe { wide::translate(b, t) }; }
     while i < b.len() {
         let d = t[b[i] as usize];
@@ -188,6 +191,7 @@ fn decode(fd: i32, code: Code, ignore: bool, name: &[u8]) {
         let ready = if end { n } else { n - n % digits };
         let s = &input[..ready];
         let pending = used;
+        #[expect(unsafe_code, reason = "AVX-512 dispatch after CPU and OS checks")]
         let i = if code == Z85 { decode85(s, &mut output[pending..]) }
             else if rt::has(2) && s.len() >= 64 { unsafe { wide::decode(s, &mut output[pending..], code) } }
             else { 0 };

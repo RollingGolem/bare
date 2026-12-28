@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options}, locale};
 use core::arch::x86_64::*;
@@ -210,28 +211,26 @@ enum Op { Map, Delete, Squeeze, DeleteSqueeze }
 
 /// Two 128-entry shuffles and the sign bit index the entire byte alphabet.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2,popcnt")]
-unsafe fn wide(s: &mut [u8], table: &[u8; 256], op: Op, prev: u16) -> usize {
-    let load = |p: *const u8| _mm512_loadu_si512(p.cast());
-    let p = table.as_ptr();
-    let (a, b, c, d) = (load(p), load(p.add(64)), load(p.add(128)), load(p.add(192)));
+fn wide(s: &mut [u8], table: &[u8; 256], op: Op, prev: u16) -> usize {
+    use bare::simd::{ByteMap, bytes64, load64};
+    let map = ByteMap::new(table);
+    if op == Op::Map {
+        for block in s.as_chunks_mut::<64>().0 { *block = bytes64(map.apply(load64(block))); }
+        return s.len();
+    }
     let mut last = _mm512_set1_epi8(if prev == 256 { !s[0] } else { prev as u8 } as i8);
-    let before = load(core::array::from_fn::<u8, 64, _>(|i| (i + 63) as u8).as_ptr());
+    let before = load64(&core::array::from_fn(|i| (i + 63) as u8));
     let mut n = 0;
-    let p = s.as_mut_ptr();
-    for i in (0..s.len()).step_by(64) {
-        let x = load(p.add(i));
-        let y = _mm512_mask_blend_epi8(_mm512_movepi8_mask(x), _mm512_permutex2var_epi8(a, x, b), _mm512_permutex2var_epi8(c, x, d));
-        if op == Op::Map { _mm512_storeu_si512(p.add(i).cast(), y); n += 64; }
-        else {
-            let mut drop = _mm512_movepi8_mask(y);
-            if op == Op::Squeeze {
-                drop &= _mm512_cmpeq_epi8_mask(x, _mm512_permutex2var_epi8(last, before, x));
-                last = x;
-            }
-            // Output never overtakes unread input.
-            _mm512_storeu_si512(p.add(n).cast(), _mm512_maskz_compress_epi8(!drop, x));
-            n += (!drop).count_ones() as usize;
+    for i in 0..s.len() / 64 {
+        let x = load64(&s.as_chunks::<64>().0[i]);
+        let mut drop = _mm512_movepi8_mask(map.apply(x));
+        if op == Op::Squeeze {
+            drop &= _mm512_cmpeq_epi8_mask(x, _mm512_permutex2var_epi8(last, before, x));
+            last = x;
         }
+        // Output never overtakes unread input.
+        s[n..n+64].copy_from_slice(&bytes64(_mm512_maskz_compress_epi8(!drop, x)));
+        n += (!drop).count_ones() as usize;
     }
     n
 }
@@ -245,7 +244,7 @@ fn compact(s: &mut [u8], k: usize, mut n: usize, table: &[u8; 256], op: Op, prev
         let c = s[i];
         let mode = table[c as usize];
         // At most i earlier bytes survived.
-        unsafe { *s.get_unchecked_mut(n) = c; }
+        s[n] = c;
         if op == Op::Delete { n += (mode == 0) as usize; }
         else if op == Op::DeleteSqueeze {
             n += (mode <= (last != c as u16) as u8) as usize;
@@ -262,6 +261,7 @@ fn compact(s: &mut [u8], k: usize, mut n: usize, table: &[u8; 256], op: Op, prev
 fn apply(s: &mut [u8], table: &[u8; 256], op: Op, prev: &mut u16) -> usize {
     if op == Op::DeleteSqueeze { return compact(s, 0, 0, table, Op::DeleteSqueeze, prev); }
     let k = if rt::has(2) { s.len() & !63 } else { 0 };
+    #[expect(unsafe_code, reason = "AVX-512 dispatch after CPU and OS checks")]
     let n = if k > 0 { unsafe { wide(&mut s[..k], table, op, *prev) } } else { 0 };
     if op == Op::Map {
         let get = |c: u8| table[c as usize];

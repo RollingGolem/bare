@@ -38,8 +38,22 @@ pub fn bytes32(x: __m256i) -> [u8; 32] {
 #[inline]
 #[target_feature(enable = "avx512f")]
 pub fn load64(a: &[u8; 64]) -> __m512i {
-    let [a,b,c,d,e,f,g,h] = a.as_chunks::<8>().0.first_chunk::<8>().unwrap().map(i64::from_le_bytes);
-    _mm512_set_epi64(h,g,f,e,d,c,b,a)
+    lanes64(&a.as_chunks::<8>().0.first_chunk::<8>().unwrap().map(u64::from_le_bytes))
+}
+#[inline]
+#[target_feature(enable = "avx512f")]
+pub fn lanes64(&[a,b,c,d,e,f,g,h]: &[u64; 8]) -> __m512i {
+    _mm512_set_epi64(h as i64,g as i64,f as i64,e as i64,d as i64,c as i64,b as i64,a as i64)
+}
+#[inline]
+#[target_feature(enable = "avx512f")]
+pub fn words64(x: __m512i) -> [u64; 8] {
+    let lo = _mm512_castsi512_si256(x);
+    let hi = _mm512_extracti64x4_epi64::<1>(x);
+    [_mm256_extract_epi64::<0>(lo) as u64, _mm256_extract_epi64::<1>(lo) as u64,
+     _mm256_extract_epi64::<2>(lo) as u64, _mm256_extract_epi64::<3>(lo) as u64,
+     _mm256_extract_epi64::<0>(hi) as u64, _mm256_extract_epi64::<1>(hi) as u64,
+     _mm256_extract_epi64::<2>(hi) as u64, _mm256_extract_epi64::<3>(hi) as u64]
 }
 #[inline]
 #[target_feature(enable = "avx512f")]

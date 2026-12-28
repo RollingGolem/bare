@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+use crate::simd;
 // Seven digits per limb leave room for a block of uncarried products.
 use crate::{prelude::*, rt};
 use core::cmp::Ordering;
@@ -61,23 +63,20 @@ const LEAF: usize = 192;
 // Accumulate eight rows together. Padding on both sides of b supplies zeros
 // at the ends of the diagonals. Each leaf length is a multiple of eight.
 #[target_feature(enable = "avx512f,avx512dq")]
-unsafe fn rows(a: &[u64], b: &[u64], z: &mut [u64]) {
+fn rows(a: &[u64], b: &[u64], z: &mut [u64]) {
     use core::arch::x86_64::*;
     let mut pad = [0u64; LEAF + 16];
     pad[8..8 + b.len()].copy_from_slice(b);
-    for i in (0..a.len()).step_by(8) {
-        let row = a.as_ptr().add(i);
-        let mut j = 0;
-        while j <= b.len() {
-            let dst = z.as_mut_ptr().add(i + j);
-            let col = pad.as_ptr().add(8 + j);
-            let mul = |k| _mm512_mullo_epi64(_mm512_set1_epi64(*row.add(k) as i64), _mm512_loadu_si512(col.sub(k).cast()));
+    let cols = pad[..b.len() + 16].as_chunks::<8>().0.array_windows::<2>();
+    let target = z.as_chunks_mut::<8>().0;
+    for (i, row) in a.as_chunks::<8>().0.iter().enumerate() {
+        for (dst, pair) in target[i..].iter_mut().zip(cols.clone()) {
+            let col = pair.as_flattened();
+            let mul = |k: usize| _mm512_mullo_epi64(_mm512_set1_epi64(row[k] as i64), simd::lanes64(col[8-k..].first_chunk().unwrap()));
             let sum = |k| _mm512_add_epi64(mul(k), mul(k + 1));
             let lo = _mm512_add_epi64(sum(0), sum(2));
             let hi = _mm512_add_epi64(sum(4), sum(6));
-            let acc = _mm512_loadu_si512(dst.cast());
-            _mm512_storeu_si512(dst.cast(), _mm512_add_epi64(acc, _mm512_add_epi64(lo, hi)));
-            j += 8;
+            *dst = simd::words64(_mm512_add_epi64(simd::lanes64(dst), _mm512_add_epi64(lo, hi)));
         }
     }
 }
@@ -86,6 +85,7 @@ fn convolution(a: &[u64], b: &[u64], z: &mut [u64], sums: &mut [u64], tmp: &mut 
     let n = a.len();
     if n <= LEAF {
         z.fill(0);
+        #[expect(unsafe_code, reason = "vector requires AVX-512 DQ support")]
         if vector { return unsafe { rows(a, b, z) }; }
         for (i, &x) in a.iter().enumerate() {
             for (v, &y) in z[i..].iter_mut().zip(b) { *v = v.wrapping_add(x.wrapping_mul(y)); }
@@ -212,6 +212,7 @@ fn quotient(a: &mut [u32], b: &[u32], q: &mut [u32]) {
         let d = (t[h] * 10000 + t[h - 1] / 1000) / div;
         q[i] = d as u32;
         let row = &mut t[i..i + n];
+        #[expect(unsafe_code, reason = "AVX-512 dispatch after CPU and OS checks")]
         if rt::has(2) { unsafe { subtract(row, b, d); } }
         else { for (x, &y) in row.iter_mut().zip(b) { *x -= d * y as i64; } }
     }
@@ -239,16 +240,14 @@ fn quotient(a: &mut [u32], b: &[u32], q: &mut [u32]) {
 }
 
 #[target_feature(enable = "avx512f")]
-unsafe fn subtract(row: &mut [i64], b: &[u32], d: i64) {
+fn subtract(row: &mut [i64], b: &[u32], d: i64) {
     use core::arch::x86_64::*;
     let v = _mm512_set1_epi64(d);
-    let mut j = 0;
-    while j + 8 <= b.len() {
-        let p = row.as_mut_ptr().add(j);
-        let x = _mm512_loadu_si512(p.cast());
-        let y = _mm512_cvtepu32_epi64(_mm256_loadu_si256(b.as_ptr().add(j).cast()));
-        _mm512_storeu_si512(p.cast(), _mm512_sub_epi64(x, _mm512_mul_epi32(v, y)));
-        j += 8;
+    for (dst, &[a,b,c,d,e,f,g,h]) in row.as_chunks_mut::<8>().0.iter_mut().zip(b.as_chunks::<8>().0) {
+        let x = simd::lanes64(&dst.map(|n| n as u64));
+        let y = _mm512_cvtepu32_epi64(_mm256_setr_epi32(a as i32,b as i32,c as i32,d as i32,e as i32,f as i32,g as i32,h as i32));
+        *dst = simd::words64(_mm512_sub_epi64(x, _mm512_mul_epi32(v, y))).map(|n| n as i64);
     }
+    let j = b.len() & !7;
     for k in j..b.len() { row[k] -= d * b[k] as i64; }
 }

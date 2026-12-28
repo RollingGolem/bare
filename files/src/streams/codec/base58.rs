@@ -44,6 +44,7 @@ pub(super) fn run(fd: i32, decoding: bool, ignore: bool, width: usize) {
             powers.push(base.combine(p, p, vec![]));
         }
     }
+    #[expect(unsafe_code, reason = "large requires AVX-512 IFMA support")]
     let (limbs, mut out) = if large {
         (unsafe { ntt::convert(&base, input, zeros, powers) }, vec![])
     } else {
@@ -140,6 +141,7 @@ fn multiply(x: &[u64], y: &[u64], out: &mut [u128]) {
 // Karatsuba on little-endian coefficients. The outermost call propagates the carries.
 fn product(x: &[u64], y: &[u64], out: &mut [u128], tmp: &mut [u128], sums: &mut [u64], vector: bool) {
     if x.len() <= cutoff(vector) {
+        #[expect(unsafe_code, reason = "vector requires AVX-512 IFMA support")]
         if vector { unsafe { wide(x, y, out); } }
         else { out.fill(0); multiply(x, y, out); }
         return;
@@ -163,7 +165,7 @@ fn product(x: &[u64], y: &[u64], out: &mut [u128], tmp: &mut [u128], sums: &mut 
 
 // Accumulate sixteen adjacent coefficients as sums of 52-bit halves.
 #[target_feature(enable = "avx512ifma")]
-unsafe fn wide(x: &[u64], y: &[u64], out: &mut [u128]) {
+fn wide(x: &[u64], y: &[u64], out: &mut [u128]) {
     use core::arch::x86_64::*;
     let mut padded = [0u64; WIDE + 30];
     padded[15..15 + y.len()].copy_from_slice(y);
@@ -172,24 +174,24 @@ unsafe fn wide(x: &[u64], y: &[u64], out: &mut [u128]) {
     for (k, dst) in out.chunks_exact_mut(16).enumerate() {
         let i = 16 * k;
         let (mut lo, mut hi) = ([_mm512_setzero_si512(); 2], [_mm512_setzero_si512(); 2]);
-        let mut j = (i + 1).saturating_sub(y.len());
-        while j < x.len().min(i + 16) {
-            let a = _mm512_set1_epi64(x[j] as i64);
-            let ptr = padded.as_ptr().add(i + 15 - j);
-            let b = _mm512_loadu_si512(ptr.cast());
-            let c = _mm512_loadu_si512(ptr.add(8).cast());
+        let start = (i + 1).saturating_sub(y.len());
+        let pairs = padded[..i + 31 - start].array_windows::<16>().rev();
+        for (&v, pair) in x[start..].iter().zip(pairs) {
+            let a = _mm512_set1_epi64(v as i64);
+            let b = bare::simd::lanes64(pair.first_chunk().unwrap());
+            let c = bare::simd::lanes64(pair.last_chunk().unwrap());
             lo[0] = _mm512_madd52lo_epu64(lo[0], a, b);
             hi[0] = _mm512_madd52hi_epu64(hi[0], a, b);
             lo[1] = _mm512_madd52lo_epu64(lo[1], a, c);
             hi[1] = _mm512_madd52hi_epu64(hi[1], a, c);
-            j += 1;
         }
         for (z, d) in dst.chunks_exact_mut(8).enumerate() {
             let hi = _mm512_add_epi64(hi[z], _mm512_srli_epi64::<52>(lo[z]));
             let low = _mm512_or_si512(_mm512_and_si512(lo[z], _mm512_set1_epi64((1 << 52) - 1)), _mm512_slli_epi64::<52>(hi));
             let upper = _mm512_srli_epi64::<12>(hi);
-            _mm512_storeu_si512(d.as_mut_ptr().cast(), _mm512_permutex2var_epi64(low, evens, upper));
-            _mm512_storeu_si512(d.as_mut_ptr().add(4).cast(), _mm512_permutex2var_epi64(low, odds, upper));
+            let words = |x| bare::simd::bytes64(x).as_chunks::<16>().0.first_chunk::<4>().unwrap().map(u128::from_le_bytes);
+            d[..4].copy_from_slice(&words(_mm512_permutex2var_epi64(low, evens, upper)));
+            d[4..].copy_from_slice(&words(_mm512_permutex2var_epi64(low, odds, upper)));
         }
     }
 }

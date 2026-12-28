@@ -1,5 +1,7 @@
 // Exact convolution for large Base58 conversions. At each level all pairs use the same transformed power.
+#![forbid(unsafe_code)]
 use super::*;
+use bare::simd::{lanes64 as load, words64 as words};
 use core::arch::x86_64::*;
 
 const P: u64 = (2097145 << 30) + 1;
@@ -28,7 +30,7 @@ fn roots(n: usize) -> Vec<u64> {
 // Values stay below 2P < 2^52. Multiplication by v uses q = floor(v * 2^52 / P).
 #[target_feature(enable = "avx512ifma")]
 #[inline]
-unsafe fn mul(x: V, v: V, q: V) -> V {
+fn mul(x: V, v: V, q: V) -> V {
     let a = _mm512_madd52hi_epu64(_mm512_setzero_si512(), x, q);
     let b = _mm512_madd52lo_epu64(_mm512_setzero_si512(), x, v);
     _mm512_and_si512(_mm512_madd52lo_epu64(b, a, _mm512_set1_epi64(-(P as i64))), _mm512_set1_epi64(MASK as i64))
@@ -36,7 +38,7 @@ unsafe fn mul(x: V, v: V, q: V) -> V {
 
 #[target_feature(enable = "avx512ifma")]
 #[inline]
-unsafe fn butterfly<const REV: bool>(x: V, y: V, q: V) -> (V, V) {
+fn butterfly<const REV: bool>(x: V, y: V, q: V) -> (V, V) {
     let twice = _mm512_set1_epi64((2 * P) as i64);
     let reduce = |v| _mm512_min_epu64(v, _mm512_sub_epi64(v, twice));
     let w = _mm512_madd52hi_epu64(_mm512_set1_epi64(1), q, _mm512_set1_epi64(P as i64));
@@ -47,7 +49,7 @@ unsafe fn butterfly<const REV: bool>(x: V, y: V, q: V) -> (V, V) {
 }
 
 #[target_feature(enable = "avx512ifma")]
-unsafe fn transform<const REV: bool>(data: &mut [u64], roots: &[u64]) {
+fn transform<const REV: bool>(data: &mut [u64], roots: &[u64]) {
     // In each interval [2^k, 2^(k+1)) inverse powers are the negated roots in reverse order.
     let inverse = |j: usize| (3 << j.ilog2()) - 1 - j;
     let value = |j| if REV && j > 0 { MASK - roots[inverse(j)] } else { roots[j] };
@@ -58,34 +60,30 @@ unsafe fn transform<const REV: bool>(data: &mut [u64], roots: &[u64]) {
                 let q = _mm512_set1_epi64(value(j) as i64);
                 let (x, y) = group.as_chunks_mut::<8>().0.split_at_mut(step / 8);
                 for (a, b) in x.iter_mut().zip(y) {
-                    let (a, b) = (a.as_mut_ptr().cast(), b.as_mut_ptr().cast());
-                    let (u, v) = butterfly::<REV>(_mm512_loadu_si512(a), _mm512_loadu_si512(b), q);
-                    _mm512_storeu_si512(a, u);
-                    _mm512_storeu_si512(b, v);
+                    let (u, v) = butterfly::<REV>(load(a), load(b), q);
+                    (*a, *b) = (words(u), words(v));
                 }
             }
         } else {
             // Pack eight short butterflies into two vectors, then interleave the results.
-            let lanes = |f: fn(usize, usize) -> usize| _mm512_loadu_si512(core::array::from_fn::<u64, 8, _>(|i| f(i, step) as u64).as_ptr().cast());
+            let lanes = |f: fn(usize, usize) -> usize| load(&core::array::from_fn(|i| f(i, step) as u64));
             let left = lanes(|i, s| i / s * 2 * s + i % s);
             let right = _mm512_add_epi64(left, _mm512_set1_epi64(step as i64));
             let order = lanes(|i, s| (if REV { 7 - i } else { i }) / s);
             let first = lanes(|i, s| i / s % 2 * 8 + i / (2 * s) * s + i % s);
             let second = _mm512_add_epi64(first, _mm512_set1_epi64(4));
-            let init = _mm512_loadu_si512(core::array::from_fn::<u64, 8, _>(|i| value(i / step)).as_ptr().cast());
+            let init = load(&core::array::from_fn(|i| value(i / step)));
             let count = 8 / step;
-            for (j, block) in data.chunks_exact_mut(16).enumerate() {
-                let p = block.as_mut_ptr();
-                let x = _mm512_loadu_si512(p.cast());
-                let y = _mm512_loadu_si512(p.add(8).cast());
+            for (j, [a, b]) in data.as_chunks_mut::<8>().0.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let (x, y) = (load(a), load(b));
                 let q = if j == 0 { init } else {
                     let at = if REV { inverse(j * count) + 1 - count } else { j * count };
-                    let q = _mm512_permutexvar_epi64(order, _mm512_loadu_si512(roots[at..at + 8].as_ptr().cast()));
+                    let q = _mm512_permutexvar_epi64(order, load(roots[at..].first_chunk().unwrap()));
                     if REV { _mm512_xor_si512(q, _mm512_set1_epi64(MASK as i64)) } else { q }
                 };
                 let (u, v) = butterfly::<REV>(_mm512_permutex2var_epi64(x, left, y), _mm512_permutex2var_epi64(x, right, y), q);
-                _mm512_storeu_si512(p.cast(), _mm512_permutex2var_epi64(u, first, v));
-                _mm512_storeu_si512(p.add(8).cast(), _mm512_permutex2var_epi64(u, second, v));
+                *a = words(_mm512_permutex2var_epi64(u, first, v));
+                *b = words(_mm512_permutex2var_epi64(u, second, v));
             }
         }
         step = if REV { step * 2 } else { step / 2 };
@@ -94,20 +92,19 @@ unsafe fn transform<const REV: bool>(data: &mut [u64], roots: &[u64]) {
 
 // Fold the inverse transform's 1/n into the power. P*(2-P) = 1 mod 2^52.
 #[target_feature(enable = "avx512ifma")]
-unsafe fn scale(w: &mut [u64]) {
+fn scale(w: &mut [u64]) {
     let s = 1u64 << (52 - w.len().ilog2());
     let v = _mm512_set1_epi64(s as i64);
     let q = _mm512_set1_epi64(quotient(s) as i64);
-    for block in w.chunks_exact_mut(8) {
-        let p = block.as_mut_ptr().cast();
-        let x = mul(_mm512_loadu_si512(p), v, q);
+    for block in w.as_chunks_mut::<8>().0 {
+        let x = mul(load(block), v, q);
         let x = _mm512_min_epu64(x, _mm512_sub_epi64(x, _mm512_set1_epi64(P as i64)));
-        _mm512_storeu_si512(p, _mm512_madd52lo_epu64(_mm512_setzero_si512(), x, _mm512_set1_epi64((P - 2) as i64)));
+        *block = words(_mm512_madd52lo_epu64(_mm512_setzero_si512(), x, _mm512_set1_epi64((P - 2) as i64)));
     }
 }
 
 #[target_feature(enable = "avx512ifma")]
-pub(super) unsafe fn convert(base: &Radix, input: Vec<u8>, zeros: usize, mut powers: Vec<Vec<u64>>) -> Vec<u64> {
+pub(super) fn convert(base: &Radix, input: Vec<u8>, zeros: usize, mut powers: Vec<Vec<u64>>) -> Vec<u64> {
     let mut place = powers.pop().unwrap();
     let leaf = base.leaf << powers.len();
     let data = &input[zeros..];
@@ -163,12 +160,11 @@ pub(super) unsafe fn convert(base: &Radix, input: Vec<u8>, zeros: usize, mut pow
             if next.is_some() { buf.copy_from_slice(w); }
             scale(w);
             let add = |input: &mut [u64], lo: &mut [u64], limbs: usize, double: bool| {
-                for (x, y) in input.chunks_exact_mut(8).zip(w.chunks_exact(8)) {
-                    let q = _mm512_loadu_si512(y.as_ptr().cast());
+                for (x, y) in input.as_chunks_mut::<8>().0.iter_mut().zip(w.as_chunks::<8>().0) {
+                    let q = load(y);
                     let one = _mm512_maskz_set1_epi64(_mm512_cmpneq_epi64_mask(q, _mm512_setzero_si512()), 1);
                     let v = _mm512_madd52hi_epu64(one, q, _mm512_set1_epi64(P as i64));
-                    let p = x.as_mut_ptr().cast();
-                    _mm512_storeu_si512(p, mul(_mm512_loadu_si512(p), v, q));
+                    *x = words(mul(load(x), v, q));
                 }
                 transform::<true>(input, &roots);
                 match (base.shift, pieces) {
