@@ -41,6 +41,15 @@ fn open2(dir: i32, path: &[u8], flags: u64, mode: u32, resolve: u64) -> Io<Fd> {
 pub fn regular(dir: i32, path: &[u8], confined: bool) -> Io<Fd> {
     open2(dir, path, REGULAR, 0, if confined { 0x0c } else { 0 })
 }
+/// Pin the regular file already inspected, rejecting a replacement or a borrowed stdio number.
+pub fn checked_regular(path: &[u8], expected: &Stat) -> Io<(Fd, Stat)> {
+    let file = regular(CWD, path, false)?;
+    let now = file.stat()?;
+    if file.0 < 3 || id(expected) != id(&now) || now.size < 0 || (expected.size, expected.mode) != (now.size, now.mode) {
+        return Err(116);
+    }
+    Ok((file, now))
+}
 pub fn root(dirs: &[&[u8]]) -> Io<Fd> {
     let mut base = Fd(CWD);
     for path in dirs { base = open(base.0, path, DIRECTORY | PATH, 0)?; }

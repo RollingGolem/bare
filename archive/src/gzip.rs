@@ -98,7 +98,7 @@ impl Source {
         let stdin = path == b"-";
         let (file, stat) = if stdin { (None, sys::do_fstat(0)?) } else {
             if path.is_empty() || path.len() > 1000 { return None; }
-            let (fd, st) = Fd::open(path)?;
+            let (fd, st) = fs::checked_regular(path, &sys::do_stat(path, true)?).ok()?;
             (Some(fd), st)
         };
         let fd = file.as_ref().map_or(0, |f| f.0);

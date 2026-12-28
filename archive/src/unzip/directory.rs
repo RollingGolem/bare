@@ -22,16 +22,16 @@ impl Archive {
                 st = sys::do_stat(&name, true);
             }
         }
-        let (file, st) = Fd::regular(&name, st?)?;
+        let (file, st) = fs::checked_regular(&name, &st?).ok()?;
         let len = st.size as usize;
         let mut end = [0; 22];
-        file.at(len.checked_sub(22)?, &mut end)?;
+        fs::pread(file.0, len.checked_sub(22)?, &mut end).ok()?;
         let mut note = Vec::new();
         let sig = b"PK\x05\x06";
         if !end.starts_with(sig) || word(&end, 20) != 0 {
             let n = len.min(65535 + 22);
             let mut tail = vec![0; n];
-            file.at(len - n, &mut tail)?;
+            fs::pread(file.0, len - n, &mut tail).ok()?;
             let i = tail.windows(4).rposition(|b| b == sig)?;
             end.copy_from_slice(tail.get(i..i + 22)?);
             note.extend_from_slice(&tail[i + 22..]);
@@ -41,7 +41,7 @@ impl Archive {
         if long(&end, 4) != 0 || word(&end, 8) != count || count == 65535 || size > 16 << 20
             || count * 46 > size || start + size + 22 + note.len() != len { return None; }
         let mut dir = vec![0; size];
-        file.at(start, &mut dir)?;
+        fs::pread(file.0, start, &mut dir).ok()?;
         Some(Self { file, name, len, count, comment: note, start, dir })
     }
     pub fn select(&self, opts: &mut Options, r: &mut Reader) -> Option<Vec<Entry<'_>>> {

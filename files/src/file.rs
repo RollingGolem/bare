@@ -239,23 +239,18 @@ fn escape(mut s: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-struct Input { fd: i32, size: usize, mode: u32 }
-impl Drop for Input { fn drop(&mut self) { unsafe { sys::close(self.fd); } } }
+struct Input { fd: bare::fs::Fd, size: usize, mode: u32 }
 impl Input {
     fn open(p: &[u8], s: sys::Stat) -> Result<Input, i32> {
-        let fd = unsafe { sys::open(sys::cstr(p).as_ptr(), sys::O_CLOEXEC | 0o4000 | 0o400, 0) }; // nonblocking, no controlling tty
-        if fd < 0 { return Err(sys::errno()); }
-        let file = Input { fd, size: s.size as usize, mode: s.mode };
-        let t = sys::do_fstat(fd).ok_or(0)?;
-        if t.mode & sys::S_IFMT != sys::S_IFREG || (s.dev, s.ino, s.size, s.mode) != (t.dev, t.ino, t.size, t.mode) { return Err(0); }
+        let (fd, t) = bare::fs::checked_regular(p, &s)?;
         // Kernel interfaces can report a regular file with no allocated blocks.
         // Only sample an empty or sparse file on a known storage filesystem.
         if t.blocks == 0 {
             let mut fs = [0u64; 15];
-            if unsafe { rt::call(138, fd as usize, fs.as_mut_ptr() as usize, 0, 0, 0, 0) } != 0 ||
+            if unsafe { rt::call(138, fd.0 as usize, fs.as_mut_ptr() as usize, 0, 0, 0, 0) } != 0 ||
                 !matches!(fs[0], 0xef53 | 0x9123683e | 0x58465342 | 0x01021994 | 0x794c7630 | 0x858458f6 | 0xf2f52010) { return Err(0); }
         }
-        Ok(file)
+        Ok(Input { fd, size: s.size as usize, mode: s.mode })
     }
     fn read(&self, off: usize, n: usize, buf: &mut Vec<u8>) -> Option<()> {
         buf.clear();
@@ -266,7 +261,7 @@ impl Input {
         let len = buf.len();
         buf.reserve(n);
         // pread64 never advances a shared descriptor. Expose only initialized bytes.
-        let r = unsafe { rt::call(17, self.fd as usize, buf.as_mut_ptr().add(len) as usize, n, off, 0, 0) };
+        let r = unsafe { rt::call(17, self.fd.0 as usize, buf.as_mut_ptr().add(len) as usize, n, off, 0, 0) };
         if r != n as isize { return None; }
         unsafe { buf.set_len(len + n); }
         Some(())

@@ -2,7 +2,7 @@
 #[macro_use]
 extern crate alloc;
 
-use bare::{cli, crc::Mode, prelude::*, rt, sys, time};
+use bare::{cli, crc::Mode, fs::{self, Fd}, prelude::*, rt, sys, time};
 use zip::Input;
 
 mod gzip;
@@ -23,32 +23,6 @@ pub fn main(args: Args) -> i32 {
 
 fn word(b: &[u8], i: usize) -> usize { u16::from_le_bytes([b[i], b[i + 1]]) as usize }
 fn long(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) }
-
-struct Fd(i32);
-impl Drop for Fd { fn drop(&mut self) { unsafe { sys::close(self.0); } } }
-impl Fd {
-    fn open(path: &[u8]) -> Option<(Fd, sys::Stat)> {
-        Self::regular(path, sys::do_stat(path, true)?)
-    }
-    fn regular(path: &[u8], s: sys::Stat) -> Option<(Fd, sys::Stat)> {
-        if s.mode & sys::S_IFMT != sys::S_IFREG { return None; }
-        let fd = unsafe { sys::open(sys::cstr(path).as_ptr(), sys::O_CLOEXEC | 0o4000, 0) }; // O_NONBLOCK
-        if fd < 0 { return None; }
-        let file = Fd(fd);
-        let st = sys::do_fstat(fd)?;
-        if fd < 3 || (s.dev, s.ino) != (st.dev, st.ino) || st.size < 0 { return None; }
-        Some((file, st))
-    }
-    fn at(&self, mut pos: usize, mut buf: &mut [u8]) -> Option<()> {
-        while !buf.is_empty() {
-            let n = unsafe { read(self.0, pos, buf.as_mut_ptr(), buf.len()) }.ok()?;
-            if n == 0 { return None; }
-            pos += n;
-            buf = &mut buf[n..];
-        }
-        Some(())
-    }
-}
 
 // Named inputs use pread. Only a committed stdin operation advances a shared offset.
 unsafe fn read(fd: i32, pos: usize, buf: *mut u8, len: usize) -> Result<usize, i32> {

@@ -1,6 +1,6 @@
 use super::*;
 
-pub const CWD: i32 = -100;
+pub use bare::fs::CWD;
 const DIRECTORY: usize = 0o200000;
 const TMPFILE: usize = 0o20000000 | DIRECTORY;
 
@@ -28,8 +28,5 @@ pub fn temporary(dir: i32, mode: usize) -> Result<Fd, i32> {
 }
 pub fn publish(file: Fd, dir: i32, name: &[u8]) -> Result<(), i32> {
     check(unsafe { rt::call(265, file.0 as usize, c"".as_ptr() as usize, dir as usize, sys::cstr(name).as_ptr() as usize, 0x1000, 0) })?;
-    let fd = file.0;
-    core::mem::forget(file);
-    if unsafe { sys::close(fd) } < 0 { return Err(sys::errno()); }
-    Ok(())
+    file.finish()
 }
