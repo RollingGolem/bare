@@ -33,6 +33,7 @@ pub mod tr;
 pub mod transfer;
 pub mod unexpand;
 pub mod uniq;
+pub mod util;
 pub mod values;
 pub mod wc;
 pub mod which;

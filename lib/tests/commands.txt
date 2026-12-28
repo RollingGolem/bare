@@ -39,6 +39,7 @@ env -i A=1 B=2 /bin/sh -c :
 expand tabs
 expr 123 + 456
 false
+flock -n work/lock /bin/sh -c :
 fmt -w72 text
 fold -w40 text
 free -m
@@ -49,10 +50,12 @@ hostid
 id -u
 id
 install -m644 text work/copy
+ionice
 join keys keys
 link small work/link
 ln -s small work/link
 logname
+look 012 keys
 ls -la text
 md5sum big
 mkdir work/dir
@@ -85,6 +88,7 @@ rm work/f
 rmdir work/dir
 sdiff -s text other
 seq 1000000
+setsid -w /bin/sh -c :
 sha1sum big
 sha224sum big
 sha256sum small
@@ -105,6 +109,7 @@ sum -s big
 sync -d work/f
 tac text
 tail -n 5000 text
+taskset -pc 1
 tee work/copy <text
 test -f small
 time -f %x /bin/sh -c :
