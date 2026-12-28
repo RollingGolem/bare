@@ -44,7 +44,7 @@ const fn l(c: u8) -> u32 { c as u32 }
 const LONG: &[Long] = &[Long("all", l(b'a'), 0), Long("almost-all", l(b'A'), 0), Long("author", 300, 0), Long("escape", l(b'b'), 0), Long("block-size", 301, 1), Long("ignore-backups", l(b'B'), 0), Long("color", 302, 2), Long("directory", l(b'd'), 0), Long("dired", l(b'D'), 0), Long("file-type", 303, 0), Long("classify", l(b'F'), 2), Long("format", 304, 1), Long("full-time", 305, 0), Long("group-directories-first", 306, 0), Long("no-group", l(b'G'), 0), Long("human-readable", l(b'h'), 0), Long("dereference-command-line", l(b'H'), 0), Long("dereference-command-line-symlink-to-dir", 308, 0), Long("hide", 309, 1), Long("hyperlink", 310, 2), Long("indicator-style", 311, 1), Long("inode", l(b'i'), 0), Long("ignore", l(b'I'), 1), Long("kibibytes", l(b'k'), 0), Long("dereference", l(b'L'), 0), Long("numeric-uid-gid", l(b'n'), 0), Long("literal", l(b'N'), 0), Long("hide-control-chars", l(b'q'), 0), Long("size", l(b's'), 0), Long("si", 307, 0), Long("show-control-chars", 312, 0), Long("quote-name", l(b'Q'), 0), Long("quoting-style", 313, 1), Long("reverse", l(b'r'), 0), Long("recursive", l(b'R'), 0), Long("sort", 314, 1), Long("time", 315, 1), Long("time-style", 316, 1), Long("tabsize", l(b'T'), 1), Long("width", l(b'w'), 1), Long("context", l(b'Z'), 0), Long("zero", 317, 0), Long("help", 256, 0), Long("version", 257, 0)];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Format { Long, One, Down, Across, Commas }
+enum Format { Default, Long, One, Down, Across, Commas }
 #[derive(Clone, Copy, PartialEq)]
 enum Sort { Name, None, Size, Time, Version, Ext, Width }
 #[derive(Clone, Copy, PartialEq)]
@@ -78,8 +78,14 @@ struct Ls { o: Opts, out: Out, status: i32, names: Names, now: i64, /** Colour h
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
     let tty = unsafe { sys::isatty(1) } == 1;
-    let mut o = Opts { all: 0, dir: false, recurse: false, deref: 9, format: if tty { Format::Down } else { Format::One }, owner: true, group: true, author: false, numeric: false, inode: false, blocks: false, context: false, mark: 0, hyper: false, size: Unit::Block(1, ""), room: Unit::Block(1024, ""),
-        time: 0, fresh: vec![], old: vec![], style: if tty { Style::ShellEscape } else { Style::Literal }, control: !tty, width: usize::MAX, tab: 8, sort: Sort::Name, reverse: false, first: false, zero: false, dired: false, ignore: vec![], hide: vec![], colors: None };
+    let (format, style) = match cli::base(args[0]) {
+        b"dir" => (Format::Down, Style::Escape),
+        b"vdir" => (Format::Long, Style::Escape),
+        _ if tty => (Format::Down, Style::ShellEscape),
+        _ => (Format::One, Style::Literal),
+    };
+    let mut o = Opts { all: 0, dir: false, recurse: false, deref: 9, format: Format::Default, owner: true, group: true, author: false, numeric: false, inode: false, blocks: false, context: false, mark: 0, hyper: false, size: Unit::Block(1, ""), room: Unit::Block(1024, ""),
+        time: 0, fresh: vec![], old: vec![], style, control: !tty, width: usize::MAX, tab: 8, sort: Sort::Name, reverse: false, first: false, zero: false, dired: false, ignore: vec![], hide: vec![], colors: None };
     let pat = |g: &[u8]| bare::pattern::Pat::name(g, false);
     let (mut style, mut sort, mut color, mut time_set, mut explicit, mut one, mut width, mut kib) = (None::<Vec<u8>>, None, false, false, false, false, None, false);
     for v in [&b"LS_BLOCK_SIZE"[..], b"BLOCK_SIZE", b"BLOCKSIZE"] { if let Some(u) = env(v).and_then(unit) { o.room = u; if v != b"BLOCKSIZE" { o.size = u; } break; } }
@@ -90,7 +96,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     while let Some((c, a)) = p.next() {
         let arg = a.unwrap_or(b"");
         match c {
-            256 => { cli::write(HELP); return 0; }
+            256 => { cli::write(&[b"Usage: ", cli::base(args[0]), &HELP[9..]].concat()); return 0; }
             257 => return about(),
             300 => o.author = true,
             301 => { let u = unit(arg).unwrap_or_else(|| die(2, &[b"invalid --block-size argument ", &cli::quote(arg)])); (o.size, o.room) = (u, u); }
@@ -128,6 +134,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         }
         if one { if o.format != Format::Long { o.format = Format::One; } one = false; }
     }
+    if o.format == Format::Default { o.format = format; }
     if kib { o.room = Unit::Block(1024, ""); }
     // Times asked for without -l are for sorting.
     o.sort = sort.unwrap_or(if time_set && o.format != Format::Long { Sort::Time } else { Sort::Name });
@@ -353,7 +360,7 @@ impl Ls {
                     col += w;
                 }
                 self.put(&t);
-                self.name(&v[i], pad && self.o.format == Format::One && false, None);
+                self.name(&v[i], false, None);
                 if self.o.format == Format::One { self.put(eol); }
             }
             if self.o.format == Format::Commas && !v.is_empty() { self.put(eol); }

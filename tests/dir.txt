@@ -1,0 +1,5 @@
+dir dir
+dir -1 odd
+dir -l dir/good
+dir -xw30 dir
+dir -D dir

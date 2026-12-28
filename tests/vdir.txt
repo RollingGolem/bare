@@ -1,0 +1,5 @@
+vdir dir
+vdir -1 odd
+vdir -l1 dir/good
+vdir --zero dir
+vdir -D dir

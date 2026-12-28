@@ -1,0 +1,9 @@
+dircolors -p
+TERM=xterm-256color dircolors -b
+TERM=linux dircolors -c
+COLORTERM=truecolor dircolors --print-ls-colors
+printf 'DIR 01;34\nTERM *\n*~ 00;90\nTERM no-such-terminal\nDIR 0\n' | dircolors -b -
+printf 'TERM *\nbad invalid\nMISSING\n' | dircolors -b -
+printf '.a=b left:right\n*# 44\n' | dircolors --csh -
+dircolors -pb
+dircolors -p t
