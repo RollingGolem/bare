@@ -1,0 +1,11 @@
+id
+POSIXLY_CORRECT=1 id
+id -Gnz root nobody
+id -ur 0 +0
+id -z
+id -Zu root
+id -Gnr
+groups root nobody
+groups
+whoami
+logname

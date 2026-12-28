@@ -1,31 +1,102 @@
-// Users and groups.
+// User and group records. Read each file once, index it only for lookups by number.
 use crate::{prelude::*, sys};
+use core::ops::Range;
 
-/// Names of users and groups, each looked up once. Those without one go by their number, and with `numeric` all do.
+const PASSWD: &[u8] = b"/etc/passwd";
+const GROUP: &[u8] = b"/etc/group";
 #[derive(Default)]
-pub struct Names { pub numeric: bool, users: Vec<Id>, groups: Vec<Id> }
-struct Id { id: u32, text: Vec<u8>, named: bool }
-impl Names {
-    fn get(&mut self, group: bool, id: u32) -> &Id {
-        let (v, file) = if group { (&mut self.groups, &b"/etc/group"[..]) } else { (&mut self.users, &b"/etc/passwd"[..]) };
-        let k = v.iter().position(|u| u.id == id).unwrap_or_else(|| {
-            let n = id.to_string().into_bytes();
-            let name = if self.numeric { None } else { entry(file, 2, &n, 0) };
-            v.push(Id { id, named: name.is_some(), text: name.unwrap_or(n) });
-            v.len() - 1
-        });
-        &v[k]
+pub struct Names { pub numeric: bool, users: File, groups: File }
+#[derive(Default)]
+struct File { data: Option<Vec<u8>>, index: Option<Vec<(u32, usize, usize)>>, digits: Vec<u8>, last: Option<(u32, Range<usize>)> }
+
+pub struct Account<'a> {
+    pub name: &'a [u8], pub uid: u32, pub gid: u32, pub gecos: &'a [u8], pub home: &'a [u8], pub shell: &'a [u8],
+}
+fn number(s: &[u8]) -> Option<u32> { core::str::from_utf8(s).ok()?.parse().ok() }
+fn lines(s: &[u8]) -> impl Iterator<Item=&[u8]> {
+    s.split(|&c| c == b'\n').filter(|s| !s.is_empty() && s[0] != b'#')
+}
+fn field(s: &[u8], n: usize) -> Option<&[u8]> { s.split(|&c| c == b':').nth(n) }
+fn id(s: &[u8]) -> Option<u32> { number(field(s, 2)?) }
+fn by_name<'a>(data: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    lines(data).find(|l| l.starts_with(name) && l.get(name.len()) == Some(&b':') && id(l).is_some())
+}
+impl File {
+    fn load(&mut self, path: &[u8]) -> &[u8] { self.data.get_or_insert_with(|| sys::read_file(path).unwrap_or_default()) }
+    fn find(&mut self, path: &[u8], n: u32) -> Option<Range<usize>> {
+        if let Some((k, range)) = &self.last { if *k == n && !range.is_empty() { return Some(range.clone()); } }
+        if self.index.is_none() {
+            let data = self.load(path);
+            let mut index: Vec<_> = lines(data).filter_map(|l| {
+                let start = l.as_ptr() as usize - data.as_ptr() as usize;
+                Some((id(l)?, start, start + field(l, 0)?.len()))
+            }).collect();
+            index.sort_unstable();
+            self.index = Some(index);
+        }
+        let index = self.index.as_ref()?;
+        let &(key, start, end) = index.get(index.partition_point(|e| e.0 < n))?;
+        if key != n { return None; }
+        self.last = Some((n, start..end));
+        Some(start..end)
     }
-    pub fn user(&mut self, id: u32) -> &[u8] { &self.get(false, id).text }
-    pub fn group(&mut self, id: u32) -> &[u8] { &self.get(true, id).text }
-    pub fn named(&mut self, group: bool, id: u32) -> bool { self.get(group, id).named }
+    fn name(&mut self, path: &[u8], n: u32) -> Option<&[u8]> {
+        let r = self.find(path, n)?;
+        Some(&self.data.as_deref()?[r])
+    }
+    fn text(&mut self, path: &[u8], n: u32, numeric: bool) -> &[u8] {
+        if !numeric {
+            if let Some(r) = self.find(path, n) { return &self.data.as_deref().unwrap()[r]; }
+        }
+        if !matches!(&self.last, Some((k,r)) if *k == n && r.is_empty()) {
+            self.digits = n.to_string().into_bytes();
+            self.last = Some((n, 0..0));
+        }
+        &self.digits
+    }
 }
-/// Field `get` of the line whose field `by` is `is`.
-fn entry(file: &[u8], by: usize, is: &[u8], get: usize) -> Option<Vec<u8>> {
-    let t = sys::read_file(file).ok()?;
-    let field = |l: &[u8], k: usize| l.split(|c| *c == b':').nth(k).map(|f| f.to_vec());
-    let r = t.split(|c| *c == b'\n').find(|l| field(l, by).map_or(false, |f| f == is)).and_then(|l| field(l, get)); r
+impl Names {
+    pub fn user(&mut self, id: u32) -> &[u8] { self.users.text(PASSWD, id, self.numeric) }
+    pub fn group(&mut self, id: u32) -> &[u8] { self.groups.text(GROUP, id, self.numeric) }
+    pub fn name(&mut self, group: bool, id: u32) -> Option<&[u8]> {
+        if group { self.groups.name(GROUP, id) } else { self.users.name(PASSWD, id) }
+    }
+    pub fn named(&mut self, group: bool, id: u32) -> bool { !self.numeric && self.name(group, id).is_some() }
+    /// Names take precedence over numbers. A leading '+' forces a numeric lookup.
+    pub fn account(&mut self, s: &[u8], allow_id: bool) -> Option<Account<'_>> {
+        let data = self.users.load(PASSWD);
+        let line = (!allow_id || !s.starts_with(b"+")).then(|| by_name(data, s)).flatten().or_else(|| {
+            let n = number(s).filter(|_| allow_id)?;
+            lines(data).find(|l| id(l) == Some(n))
+        })?;
+        let mut fields = line.split(|&c| c == b':');
+        Some(Account { name: fields.next()?, uid: number(fields.nth(1)?)?, gid: number(fields.next()?)?,
+            gecos: fields.next()?, home: fields.next()?, shell: fields.next()? })
+    }
+    pub fn memberships(&mut self, name: &[u8], groups: &mut Vec<u32>) {
+        for l in lines(self.groups.load(GROUP)) {
+            if field(l, 3).is_some_and(|v| v.split(|&c| c == b',').any(|x| x == name)) {
+                if let Some(n) = id(l) { if !groups.contains(&n) { groups.push(n); } }
+            }
+        }
+    }
 }
-fn number(file: &[u8], name: &[u8]) -> Option<u32> { core::str::from_utf8(&entry(file, 0, name, 2)?).ok()?.parse().ok() }
-pub fn user(name: &[u8]) -> Option<u32> { number(b"/etc/passwd", name) }
-pub fn group(name: &[u8]) -> Option<u32> { number(b"/etc/group", name) }
+pub fn user(name: &[u8]) -> Option<u32> { id(by_name(&sys::read_file(PASSWD).ok()?, name)?) }
+pub fn group(name: &[u8]) -> Option<u32> { id(by_name(&sys::read_file(GROUP).ok()?, name)?) }
+
+/// Only resolve files-first configurations with no external account or group merging.
+pub fn local(memberships: bool) -> bool {
+    let Ok(conf) = sys::read_file(b"/etc/nsswitch.conf") else { return false };
+    let mut seen = 0;
+    for line in lines(&conf) {
+        let mut words = line.split(|&c| c == b'#').next().unwrap().split(|c| c.is_ascii_whitespace()).filter(|s| !s.is_empty());
+        match words.next() {
+            Some(b"passwd:") => seen |= 1,
+            Some(b"group:") => seen |= 2,
+            Some(b"initgroups:") if memberships => (),
+            _ => continue,
+        }
+        if words.next() != Some(b"files") || words.any(|x| x != b"systemd") { return false; }
+    }
+    seen == 3
+}

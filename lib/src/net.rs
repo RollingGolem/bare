@@ -199,3 +199,58 @@ pub fn connect_to(host: &[u8], port: &[u8], tcp: bool) -> Result<i32, Vec<u8>> {
     Err(err)
 }
 pub fn show(s: &[u8]) -> Vec<u8> { match numeric(s) { Some(Ip::V4(a)) => format!("{:?}", a).into_bytes(), Some(Ip::V6(a, _)) => format!("{:?}", a).into_bytes(), None => b"none".to_vec() } }
+
+/// Local host as seen by 'files myhostname'. Leave other resolvers to NSS.
+pub fn host_ipv4(host: &[u8]) -> Option<[u8; 4]> {
+    if let Some(Ip::V4(a)) = numeric(host) { return Some(a); }
+    let conf = lines(b"/etc/nsswitch.conf");
+    let order = conf.iter().find(|l| l[0] == b"hosts:")?;
+    if order.get(1)? != b"files" { return None; }
+    for row in lines(b"/etc/hosts") {
+        if row[1..].iter().any(|s| s.eq_ignore_ascii_case(host)) {
+            if let Some(a) = v4(&row[0]) { return Some(a); }
+        }
+    }
+    if order.get(2)? != b"myhostname" { return None; }
+    if matches!(host, b"localhost" | b"localhost.localdomain") { return Some([127,0,0,1]); }
+    if host.is_empty() || host.starts_with(b"_") || host.ends_with(b".localhost") || host.ends_with(b".localhost.localdomain") { return None; }
+    // Netlink RTM_GETADDR. Sort global addresses first, then by link number.
+    unsafe {
+        let fd = call(41, 16, 3 | sys::O_CLOEXEC as usize, 0, 0, 0, 0);
+        if fd < 0 { return None; }
+        let result = local_address(fd as usize);
+        sys::close(fd as i32);
+        result
+    }
+}
+unsafe fn local_address(fd: usize) -> Option<[u8; 4]> {
+    let query = [24u32, 22 | 0x301 << 16, 1, 0, 2, 0];
+    if call(44, fd, query.as_ptr() as usize, 24, 0, 0, 0) != 24 { return None; }
+    let mut buf = [0u32; 8192];
+    let mut best = (255u8, u32::MAX, [127,0,0,2]);
+    loop {
+        let n = call(45, fd, buf.as_mut_ptr() as usize, core::mem::size_of_val(&buf), 0x40, 0, 0);
+        if n <= 0 { return None; }
+        let mut msg = &buf[..n as usize / 4];
+        while msg.len() >= 4 {
+            let size = (msg[0] as usize).div_ceil(4);
+            if size < 4 || size > msg.len() || msg[1] >> 16 & 16 != 0 { return None; }
+            let (record, rest) = msg.split_at(size);
+            msg = rest;
+            match record[1] & 65535 {
+                3 => return Some(best.2),
+                20 if size >= 6 => (),
+                _ => return None,
+            }
+            let [family, _, flags, scope] = record[4].to_ne_bytes();
+            if family != 2 || scope >= 254 || flags & 0x68 != 0 { continue; }
+            let mut attrs = &record[6..];
+            while let Some(&tag) = attrs.first() {
+                let len = (tag as usize & 65535).div_ceil(4);
+                if len == 0 || len > attrs.len() { return None; }
+                if tag == 2 << 16 | 8 { best = best.min((scope, record[5], attrs[1].to_ne_bytes())); }
+                attrs = &attrs[len..];
+            }
+        }
+    }
+}

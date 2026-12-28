@@ -1,0 +1,7 @@
+uname
+uname -aspi
+uname -snrvmpio
+uname --sysname --release
+uname --kernel
+arch
+hostid

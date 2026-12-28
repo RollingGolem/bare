@@ -9,6 +9,7 @@ type Main = fn(&[&'static [u8]]) -> i32;
 // The package uses these same groups to install links and restore the previous programs.
 type Tool = (&'static str, &'static str, Main);
 static TOOLS: &[Tool] = &[
+    ("arch", "coreutils", files::identity::main),
     ("basename", "coreutils", files::names::main),
     ("cat", "coreutils", files::cat::main),
     ("dir", "coreutils", files::ls::main),
@@ -20,7 +21,11 @@ static TOOLS: &[Tool] = &[
     ("find", "bundled", find::main),
     ("git", "git-core", git::main),
     ("grep", "bundled", grep::main),
+    ("groups", "coreutils", files::identity::main),
     ("head", "coreutils", files::head::main),
+    ("hostid", "coreutils", files::identity::main),
+    ("id", "coreutils", files::identity::main),
+    ("logname", "coreutils", files::identity::main),
     ("ls", "coreutils", files::ls::main),
     ("pathchk", "coreutils", files::names::main),
     ("pwd", "coreutils", files::names::main),
@@ -31,8 +36,10 @@ static TOOLS: &[Tool] = &[
     ("rg", "bundled", grep::rg::main),
     ("sed", "bundled", sed::main),
     ("tail", "coreutils", files::tail::main),
+    ("uname", "coreutils", files::identity::main),
     ("vdir", "coreutils", files::ls::main),
     ("wc", "coreutils", files::wc::main),
+    ("whoami", "coreutils", files::identity::main),
     ("xargs", "bundled", find::xargs::main),
 ];
 

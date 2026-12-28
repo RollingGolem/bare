@@ -56,6 +56,7 @@ syscalls! {
     fork() -> i32 = 57;
     execve(p: CStr0, argv: *const CStr0, envp: *const CStr0) -> i32 = 59;
     kill(p: i32, s: i32) -> i32 = 62;
+    uname(buf: *mut [[u8; 65]; 6]) -> i32 = 63;
     chdir(p: CStr0) -> i32 = 80;
     umask(m: u32) -> u32 = 95;
     getrlimit(r: i32, l: *mut [u64; 2]) -> i32 = 97;
@@ -95,9 +96,10 @@ pub unsafe fn isatty(fd: i32) -> i32 { let mut t = [0u32; 16]; (tcgetattr(fd, &m
 pub unsafe fn tcgetattr(fd: i32, t: *mut [u32; 16]) -> i32 { sc!(16, fd, 0x5401, t) as i32 }
 pub unsafe fn tcsetattr(fd: i32, a: i32, t: *const [u32; 16]) -> i32 { sc!(16, fd, 0x5402 + a, t) as i32 }
 pub unsafe fn gethostname(b: *mut u8, n: usize) -> i32 {
-    let mut u = [0u8; 65 * 6];
-    let r = sc!(63, u.as_mut_ptr()) as i32;
-    let h = &u[65..];
+    let mut u = [[0u8; 65]; 6];
+    let r = uname(&mut u);
+    let h = &u[1];
+    if n == 0 { return r; }
     let k = strlen(h.as_ptr()).min(n - 1);
     core::ptr::copy_nonoverlapping(h.as_ptr(), b, k);
     *b.add(k) = 0;
