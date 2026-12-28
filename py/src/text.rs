@@ -186,7 +186,11 @@ pub fn line_end(b: &[u8], i: usize) -> (usize, usize) {
     }
     (k, k)
 }
-pub fn arg<'a>(a: &'a [V], kw: &'a [(u32, V)], i: usize, n: N) -> Option<&'a V> { a.get(i).or_else(|| kw.iter().find(|k| k.0 == n as u32).map(|k| &k.1)) }
+pub fn arg<'a>(a: &'a [V], kw: &'a [(u32, V)], i: usize, n: N) -> Option<&'a V> {
+    let named = kw.iter().find(|k| k.0 == n as u32);
+    if named.is_some() && i < a.len() { over("a repeated argument") }
+    a.get(i).or_else(|| named.map(|k| &k.1))
+}
 /// Hands over if there are arguments beyond the known ones.
 pub fn only(a: &[V], most: usize, kw: &[(u32, V)], n: &[N]) { if a.len() > most || kw.iter().any(|k| !n.iter().any(|n| *n as u32 == k.0)) { over("an argument") } }
 /// Lazy: whether an iterator will do where the original makes a list.

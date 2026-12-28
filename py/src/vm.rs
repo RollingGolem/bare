@@ -930,7 +930,8 @@ pub fn method(o: &V, n: u32, a: Vec<V>, kw: Kw, lazy: bool) -> Py<V> {
     let sym = n; let n = known(n).ok_or_else(|| err::no_attr(o, sym))?; if n == N::__class__ { return call(&attr(o, sym)?, a, kw); }
     Ok(match o {
         V::Short(..) | V::Str(_) => text::method(o, n, &a, &kw, lazy)?,
-        V::Path(p) => files::path(p, n, &a, &kw)?, V::File(l) => files::method(l, n, &a)?,
+        V::Path(p) => files::path(p, n, &a, &kw)?, V::File(l) if kw.is_empty() => files::method(l, n, &a)?,
+        V::File(_) => over("file keyword arguments"),
         V::Re(r) => crate::re::method(r, n, &a, &kw)?, V::Match(m) => m.method(n, &a, &kw)?,
         V::Fn(Mo::Builtin, N::dict) if n == N::fromkeys && !a.is_empty() => { let mut d = Dict::new(); let v = a.get(1).cloned().unwrap_or(V::None); each(&a[0], &mut |k| { d.put(k, v.clone())?; Ok(true) })?; V::Dict(Shared::new(d)) }
         V::Fn(Mo::Environ, _) if n == N::get => crate::builtin::of(Mo::Os, N::getenv, a, kw)?,

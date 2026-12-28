@@ -34,13 +34,31 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
             ("".into(), "before!".into(), b"input\n".to_vec())
         });
     }
+    // Invalid file options must not stage a truncation. CPython owns those errors.
+    for code in [
+        "open('log','wbb')", "open('log','wb',encoding='utf8')",
+        "open('log','w',mode='r')", "open('log','a',newline='\\r\\n')",
+        "from pathlib import Path; Path('log').write_bytes(b'x',1)",
+    ] {
+        let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+            .current_dir(&dir).env_clear().env("BARE_PY_ONLY", "1")
+            .args(["-c", code]).output().unwrap();
+        assert_eq!(r.status.code(), Some(125), "{code}");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "before!");
+    }
+    // A failed stdout flush happens after the append. Replaying would append twice.
+    let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+        .current_dir(&dir).env_clear().stdout(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+        .args(["-c", "open('log','a').write('!'); print(1)"]).output().unwrap();
+    assert_eq!(r.status.code(), Some(120));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "before!!");
     // A normal file can also be a live stream for this process.
     let alias = fs::OpenOptions::new().append(true).open(&log).unwrap();
     let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
         .current_dir(&dir).env_clear().env("BARE_PY_ONLY", "1").stdout(alias)
         .args(["-c", "open('log','w').write('wrong')"]).output().unwrap();
     assert_eq!(r.status.code(), Some(125));
-    assert_eq!(fs::read_to_string(&log).unwrap(), "before!");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "before!!");
     fs::remove_file(log).unwrap();
     fs::remove_dir(dir).unwrap();
 }
