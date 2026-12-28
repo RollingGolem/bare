@@ -1,6 +1,12 @@
 // Build the multicall binary first. Uses private files and a closed pipe.
 use std::{fs, io::{self, Read, Write}, os::unix::fs::MetadataExt, process::Command};
 
+fn python() -> Command {
+    let bin = std::env::var_os("OURS").map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin"));
+    Command::new(std::path::absolute(bin.join("python3")).unwrap())
+}
+
 #[test]
 fn handoff_preserves_input_and_never_publishes_a_prefix() {
     let dir = std::env::temp_dir().join(format!("bare-python-{}", std::process::id()));
@@ -19,7 +25,7 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         let (mut input, mut writer) = io::pipe().unwrap();
         writer.write_all(b"input").unwrap();
         drop(writer);
-        let mut cmd = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"));
+        let mut cmd = python();
         cmd.current_dir(&dir).env_clear().env("LC_ALL", "C.UTF-8").stdin(input.try_clone().unwrap());
         if native_only { cmd.env("BARE_PY_ONLY", "1"); }
         let code = format!("import sys; print(sys.stdin.read()); open('log','a').write('!'){suffix}");
@@ -45,21 +51,21 @@ fn handoff_preserves_input_and_never_publishes_a_prefix() {
         "open('log','w',mode='r')", "open('log','a',newline='\\r\\n')",
         "from pathlib import Path; Path('log').write_bytes(b'x',1)",
     ] {
-        let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+        let r = python()
             .current_dir(&dir).env_clear().env("BARE_PY_ONLY", "1")
             .args(["-c", code]).output().unwrap();
         assert_eq!(r.status.code(), Some(125), "{code}");
         assert_eq!(fs::read_to_string(&log).unwrap(), "before!");
     }
     // A failed stdout flush happens after the append. Replaying would append twice.
-    let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+    let r = python()
         .current_dir(&dir).env_clear().stdout(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
         .args(["-c", "open('log','a').write('!'); print(1)"]).output().unwrap();
     assert_eq!(r.status.code(), Some(120));
     assert_eq!(fs::read_to_string(&log).unwrap(), "before!!");
     // A normal file can also be a live stream for this process.
     let alias = fs::OpenOptions::new().append(true).open(&log).unwrap();
-    let r = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+    let r = python()
         .current_dir(&dir).env_clear().env("BARE_PY_ONLY", "1").stdout(alias)
         .args(["-c", "open('log','w').write('wrong')"]).output().unwrap();
     assert_eq!(r.status.code(), Some(125));
@@ -75,7 +81,7 @@ fn live_socket_is_left_to_the_original() {
         let (mut peer, mut input) = UnixStream::pair().unwrap();
         peer.write_all(b"message").unwrap();
         peer.shutdown(Shutdown::Write).unwrap();
-        let mut cmd = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"));
+        let mut cmd = python();
         cmd.env_clear().stdin(OwnedFd::from(input.try_clone().unwrap()))
             .stdout(OwnedFd::from(input.try_clone().unwrap()));
         if native { cmd.env("BARE_PY_ONLY", "1"); }
@@ -115,7 +121,7 @@ for j in range(160):
     except RecursionError: s += recurse(2)
 print(v, s)
 "#;
-    let result = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/python3"))
+    let result = python()
         .env_clear().env("LC_ALL", "C.UTF-8").env("BARE_PY_ONLY", "1")
         .args(["-c", code]).output().unwrap();
     assert!(result.status.success(), "{result:?}");

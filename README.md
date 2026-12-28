@@ -46,7 +46,7 @@ python3 tests/compare.py cut wc sort cp patch jq tar zstd
 N=61 target/release/examples/bench wc sort patch awk jq tar zstd
 ```
 
-The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Set `BASELINE` to a second build’s bin directory to compare builds with the same reference fixtures. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
+The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Set `OURS=/usr/bin` to check an installed package, including the Rust hardening and handoff tests. Set `ORIG` to change the reference directory. Set `BASELINE` to a second build’s bin directory to compare builds with the same reference fixtures. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
 
 ## Speed and memory
 

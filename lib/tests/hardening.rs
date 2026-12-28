@@ -1,5 +1,5 @@
 // A static executable has no loader to enforce PT_GNU_RELRO for it.
-use std::{fs, io::{Read, Write}, path::Path, process::{Command, Stdio}};
+use std::{fs, io::{Read, Write}, os::unix::fs::MetadataExt, path::{Path, PathBuf}, process::{Command, Stdio}};
 
 fn image(path: &Path) -> (u64, u64) {
     let b = fs::read(path).unwrap();
@@ -41,19 +41,25 @@ fn image(path: &Path) -> (u64, u64) {
 
 #[test]
 fn static_pie_protects_relocations_before_dispatch() {
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin");
+    let bin = std::env::var_os("OURS").map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin"));
     let separate = Command::new(bin.join("bare")).args(["--list", "separate"]).output().unwrap();
     assert!(separate.status.success());
     for tool in std::str::from_utf8(&separate.stdout).unwrap().lines() { image(&bin.join(tool)); }
     if bin.join("agentsh").exists() { image(&bin.join("agentsh")); }
-    let exe = bin.join("bare").canonicalize().unwrap();
-    let (at, len) = image(&exe);
+    let (at, len) = image(&bin.join("bare"));
+    let expected = bin.join("bare").metadata().unwrap();
     let mut child = Command::new(bin.join("cat")).env("BARE_ONLY", "1")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
     child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
-    let maps = fs::read_to_string(format!("/proc/{}/maps", child.id())).unwrap();
+    // The RPM uses hard links, so Linux may name the mapping after the applet.
+    let proc = PathBuf::from(format!("/proc/{}", child.id()));
+    let exe = fs::read_link(proc.join("exe")).unwrap();
+    let actual = proc.join("exe").metadata().unwrap();
+    let maps = fs::read_to_string(proc.join("maps")).unwrap();
     assert!(child.wait().unwrap().success());
+    assert_eq!((actual.dev(), actual.ino()), (expected.dev(), expected.ino()));
     for line in maps.lines() {
         let mode = line.split_ascii_whitespace().nth(1).unwrap();
         assert!(!mode.contains("wx"), "{line}");
@@ -64,6 +70,6 @@ fn static_pie_protects_relocations_before_dispatch() {
         let (a,b) = fields.next().unwrap().split_once('-').unwrap();
         (u64::from_str_radix(a,16).unwrap(), u64::from_str_radix(b,16).unwrap(), fields.next().unwrap())
     }).collect();
-    let start = ranges[0].0 + at;
+    let start = ranges.first().expect("no executable mapping").0 + at;
     assert!(ranges.iter().any(|&(a,b,mode)| a <= start && b >= start + len && mode == "r--p"), "{ranges:?}");
 }
