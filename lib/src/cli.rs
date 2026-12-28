@@ -13,6 +13,28 @@ pub fn message(m: &[&[u8]]) -> Vec<u8> { [&[name(), b": "], m, &[b"\n"]].concat(
 pub fn say(m: &[&[u8]]) { let _ = sys::write_all(2, &message(m)); }
 pub fn exit(st: i32) -> ! { unsafe { sys::_exit(st) } }
 pub fn die(st: i32, m: &[&[u8]]) -> ! { say(m); exit(st) }
+
+/// Hand off before consuming input, changing state or writing output. BARE_ONLY makes tests catch handoffs.
+#[cold]
+pub fn original(args: &[&[u8]]) -> ! {
+    if rt::getenv(b"BARE_ONLY").is_some() { die(125, &[b"not done here"]); }
+    let tool = base(name());
+    let words: Vec<_> = args.iter().map(|a| sys::cstr(a)).collect();
+    let mut argv: Vec<_> = words.iter().map(|a| a.as_ptr()).collect();
+    argv.push(core::ptr::null());
+    let saved = [b"/usr/libexec/bare/", tool, b"\0"].concat();
+    unsafe { sys::execve(saved.as_ptr(), argv.as_ptr(), rt::ENVP); }
+    // Before installation the system copy still has its usual name.
+    if sys::errno() == sys::ENOENT {
+        let p = [b"/usr/bin/", tool].concat();
+        if let (Some(a), Some(b)) = (sys::do_stat(&p, true), sys::do_stat(b"/proc/self/exe", true)) {
+            if (a.dev, a.ino) != (b.dev, b.ino) {
+                unsafe { sys::execve(sys::cstr(&p).as_ptr(), argv.as_ptr(), rt::ENVP); }
+            }
+        }
+    }
+    die(127, &[b"cannot run the original ", tool, b": ", &sys::strerr(sys::errno())])
+}
 /// The user's locale from the environment, for character types, sorting and dates.
 pub fn locale() {
     let env = |n: &[u8]| rt::getenv(n).filter(|v| !v.is_empty());
