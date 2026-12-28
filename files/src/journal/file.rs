@@ -340,6 +340,12 @@ impl File {
         None
     }
 }
+impl Part {
+    fn read(&self, f: &mut File, i: usize) -> Option<usize> {
+        let at = word(f.bytes(self.at + (i - self.first)*4, 4)?, 0);
+        valid(at, f.tail()).then_some(at)
+    }
+}
 impl Chain {
     pub fn len(&self) -> usize { self.hi - self.lo }
     // sd-journal tests array boundaries when seeking. A damaged boundary can
@@ -349,7 +355,7 @@ impl Chain {
         for part in &self.parts {
             let mut i = part.first;
             loop {
-                let pos = self.get(f, i)?;
+                let pos = part.read(f, i)?;
                 let e = f.entry(pos)?;
                 if last.is_some_and(|p| p.pos > pos || p.seq > e.seq || p.realtime > e.realtime
                     || p.boot == e.boot && p.mono > e.mono) { return None; }
@@ -363,8 +369,7 @@ impl Chain {
     }
     fn get(&self, f: &mut File, i: usize) -> Option<usize> {
         let a = self.parts.get(self.parts.partition_point(|p| p.end <= i))?;
-        let at = word(f.bytes(a.at + (i - a.first)*4, 4)?, 0);
-        valid(at, f.tail()).then_some(at)
+        a.read(f, i)
     }
     fn partition(&self, f: &mut File, mut before: impl FnMut(&mut File, usize) -> Option<bool>) -> Option<usize> {
         let (mut lo, mut hi) = (self.lo, self.hi);

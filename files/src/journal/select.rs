@@ -50,22 +50,24 @@ impl Index {
     #[inline(never)]
     fn select(f: &mut File, q: &Query, boot: Option<u128>) -> Option<Self> {
         let mut b = Builder { f, q, nodes: vec![Node { op: Op::Rows(Chain::default()), len: 0 }] };
-        let mut groups = vec![];
+        let mut groups = [0; 5];
+        let mut count = 0;
+        let mut group = |i| { groups[count] = i; count += 1; };
         if let Some(id) = boot {
             let t = b.part(b"_BOOT_ID", &hex(id))?;
             if t == 0 { return Some(Self::default()); }
-            groups.push(t);
+            group(t);
         }
-        if q.kernel { groups.push(b.part(b"_TRANSPORT", b"kernel")?); }
+        if q.kernel { group(b.part(b"_TRANSPORT", b"kernel")?); }
         if !q.tags.is_empty() {
             let mut tags = 0;
             for tag in &q.tags { tags = b.or_field(tags, b"SYSLOG_IDENTIFIER", tag)?; }
-            groups.push(tags);
+            group(tags);
         }
         if let Some(p) = q.priority {
             let mut levels = 0;
             for i in 0..=p { levels = b.or_field(levels, b"PRIORITY", &[b'0'+i])?; }
-            groups.push(levels);
+            group(levels);
         }
         let mut units = 0;
         for u in &q.units {
@@ -96,7 +98,8 @@ impl Index {
             let unit = b.any(own, extra);
             units = b.any(units, unit);
         }
-        if !q.units.is_empty() || !q.user_units.is_empty() { groups.push(units); }
+        if !q.units.is_empty() || !q.user_units.is_empty() { group(units); }
+        let groups = &mut groups[..count];
         let root = if groups.is_empty() {
             let rows = b.f.entries()?;
             b.rows(rows)?
@@ -169,17 +172,18 @@ impl Selection {
                 Some(v.get(i)?.id)
             }
         };
-        let mut pick = Self { index: vec![], heads: BinaryHeap::new(), ends: vec![], back: q.reverse || q.tail() };
+        let mut pick = Self { index: Vec::with_capacity(j.files.len()), heads: BinaryHeap::new(), ends: vec![], back: q.reverse || q.tail() };
         for f in &j.files {
             let last = span(&mut pick.ends, f.boot(), 0);
             if f.mono() >= last.first { last.first = f.mono(); last.last = f.last(); }
         }
         for (file, f) in j.files.iter_mut().enumerate() {
-            if f.last() == 0 || q.since > f.last() || q.until < f.first() { continue; }
-            let idx = Index::select(f, q, boot)?;
-            if idx.root == 0 { continue; }
-            pick.index.resize_with(file, Index::default);
+            let idx = if f.last() == 0 || q.since > f.last() || q.until < f.first() {
+                Index::default()
+            } else { Index::select(f, q, boot)? };
+            let empty = idx.root == 0;
             pick.index.push(idx);
+            if empty { continue; }
             pick.advance(f, file, if pick.back { usize::MAX } else { 0 })?;
         }
         Some(pick)
