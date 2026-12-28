@@ -12,6 +12,7 @@ pub mod identity;
 pub mod ls;
 pub mod mode;
 pub mod names;
+pub mod paths;
 pub mod sessions;
 pub mod tail;
 pub mod wc;
