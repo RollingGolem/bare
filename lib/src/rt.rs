@@ -20,19 +20,38 @@ unsafe extern "C" fn start(sp: *const usize) -> ! {
     let argc = *sp;
     let argv = sp.add(1) as *const *const u8;
     ENVP = argv.add(argc + 1);
-    WIDE = wide();
+    CPU = detect();
     extern "Rust" { fn bare_main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32; }
     crate::sys::_exit(bare_main(argc as i32, argv, ENVP))
 }
 
-/// 1 if the processor and the kernel have AVX2, 2 if they also have AVX-512 with byte permutations (VBMI, VBMI2).
-static mut WIDE: u8 = 0;
+/// CPUID words used by several commands. Check the OS state too before using AVX.
+#[derive(Clone, Copy)]
+pub struct Cpu { pub one: u32, pub seven_b: u32, pub seven_c: u32, pub avx: bool, width: u8 }
+impl Cpu {
+    #[inline]
+    pub fn sha(self) -> bool {
+        self.seven_b & (1 << 29) != 0 && self.one & (1 << 9) != 0 && self.one & (1 << 19) != 0
+    }
+}
+static mut CPU: Cpu = Cpu { one: 0, seven_b: 0, seven_c: 0, avx: false, width: 0 };
 #[inline]
-pub fn has(w: u8) -> bool { unsafe { WIDE >= w } }
-unsafe fn wide() -> u8 {
-    if __cpuid(1).ecx >> 27 & 1 == 0 { return 0; }
-    let (x, on): (_, u32) = (__cpuid_count(7, 0), { let lo; asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") _, options(nomem, nostack)); lo });
-    if x.ebx >> 5 & 1 == 0 || on & 6 != 6 { 0 } else if x.ebx >> 16 & x.ebx >> 30 & x.ecx >> 1 & x.ecx >> 6 & 1 == 0 || on & 0xe6 != 0xe6 { 1 } else { 2 }
+pub fn cpu() -> Cpu { unsafe { CPU } }
+/// 1 for AVX2, 2 for AVX-512 with byte permutations (VBMI, VBMI2).
+#[inline]
+pub fn has(w: u8) -> bool { unsafe { CPU.width >= w } }
+unsafe fn detect() -> Cpu {
+    let (one, x) = (__cpuid(1).ecx, __cpuid_count(7, 0));
+    let on: u32 = if one >> 27 & 1 == 0 { 0 } else {
+        let lo;
+        asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") _, options(nomem, nostack));
+        lo
+    };
+    let avx = on & 6 == 6 && one >> 28 & 1 != 0;
+    let width = if x.ebx >> 5 & 1 == 0 || !avx { 0 }
+        else if x.ebx >> 16 & x.ebx >> 30 & x.ecx >> 1 & x.ecx >> 6 & 1 == 0 || on & 0xe6 != 0xe6 { 1 }
+        else { 2 };
+    Cpu { one, seven_b: x.ebx, seven_c: x.ecx, avx, width }
 }
 
 #[inline]

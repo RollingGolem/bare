@@ -53,10 +53,7 @@ impl Sha {
 }
 fn blocks(h: &mut [u32; 5], b: &[u8]) {
     if b.is_empty() { return; }
-    static KNOWN: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-    let mut k = KNOWN.load(core::sync::atomic::Ordering::Relaxed);
-    if k == 0 { k = 1 + (__cpuid_count(7, 0).ebx >> 29 & 1 == 1 && __cpuid(1).ecx >> 19 & 1 == 1) as u8; KNOWN.store(k, core::sync::atomic::Ordering::Relaxed); }
-    if k == 2 { unsafe { blocks_ni(h, b) } } else { for c in b.chunks_exact(64) { block(h, c); } }
+    if rt::cpu().sha() { unsafe { blocks_ni(h, b) } } else { for c in b.chunks_exact(64) { block(h, c); } }
 }
 fn block(h: &mut [u32; 5], c: &[u8]) {
     let mut w = [0u32; 80];

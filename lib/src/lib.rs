@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate alloc;
 pub mod cli;
+pub mod crc;
 pub mod crew;
 pub mod date;
 pub mod heap;

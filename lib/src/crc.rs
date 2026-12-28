@@ -1,28 +1,6 @@
+//! Ethernet CRC-32 for POSIX checksums and archive integrity checks.
 use core::arch::x86_64::*;
-
-pub(super) fn bsd(mut sum: u16, bytes: &[u8]) -> u16 {
-    for &b in bytes { sum = sum.rotate_right(1).wrapping_add(b as u16); }
-    sum
-}
-pub(super) fn sysv(bytes: &[u8]) -> u32 {
-    unsafe {
-        let mut v = _mm_setzero_si128();
-        let (parts, rest) = bytes.as_chunks::<16>();
-        for p in parts { v = _mm_add_epi64(v, _mm_sad_epu8(_mm_loadu_si128(p.as_ptr().cast()), _mm_setzero_si128())); }
-        let [a, b]: [u64; 2] = core::mem::transmute(v);
-        rest.iter().fold((a + b) as u32, |s, &b| s + b as u32)
-    }
-}
-
-#[target_feature(enable = "avx512f,avx512bw")]
-pub(super) unsafe fn sysv_wide(bytes: &[u8]) -> u32 {
-    let mut v = _mm512_setzero_si512();
-    let (parts, rest) = bytes.as_chunks::<64>();
-    for p in parts {
-        v = _mm512_add_epi64(v, _mm512_sad_epu8(_mm512_loadu_si512(p.as_ptr().cast()), _mm512_setzero_si512()));
-    }
-    _mm512_reduce_add_epi64(v) as u32 + sysv(rest)
-}
+use crate::rt;
 
 const fn bit(x: u32) -> u32 { (x << 1) ^ if x >> 31 == 0 { 0 } else { 0x04c11db7 } }
 const TABLE: [u32; 256] = {
@@ -37,7 +15,7 @@ const TABLE: [u32; 256] = {
     }
     t
 };
-pub(super) fn tail(mut sum: u32, bytes: &[u8], reflect: bool) -> u32 {
+fn tail(mut sum: u32, bytes: &[u8], reflect: bool) -> u32 {
     for &b in bytes {
         let x = if reflect { b.reverse_bits() } else { b };
         sum = (sum << 8) ^ TABLE[((sum >> 24) as u8 ^ x) as usize];
@@ -135,17 +113,23 @@ unsafe fn wide<const REFLECT: bool>(sum: u32, bytes: &[u8]) -> u32 {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode { Table, Pclmul, Avx2, Avx512 }
-use Mode::*;
+enum Engine { Table, Pclmul, Avx2, Avx512 }
+use Engine::*;
+
+#[derive(Clone, Copy)]
+pub struct Mode(Engine);
 impl Mode {
-    pub fn new(mut pclmul: bool, vector: bool, debug: bool, reflect: bool) -> Self {
-        if !pclmul { return Table; }
-        let mut avx512 = vector && bare::rt::has(2);
-        let mut avx2 = vector && bare::rt::has(1);
+    pub fn new(debug: bool, reflect: bool) -> Self {
+        let cpu = rt::cpu();
+        let mut pclmul = cpu.one & (1 << 1) != 0 && cpu.one & (1 << 9) != 0;
+        if !pclmul { return Self(Table); }
+        let vector = cpu.seven_c & (1 << 10) != 0;
+        let mut avx512 = vector && rt::has(2);
+        let mut avx2 = vector && rt::has(1);
         if debug {
             // GNU's CRC32B probe only tests PCLMUL. Respect explicit CPU masks in diagnostics.
             if reflect { avx512 = false; avx2 = false; }
-            let options = bare::rt::getenv(b"GLIBC_TUNABLES").unwrap_or_default();
+            let options = rt::getenv(b"GLIBC_TUNABLES").unwrap_or_default();
             for list in options.split(|&b| b == b':').filter_map(|s| s.strip_prefix(b"glibc.cpu.hwcaps=")) {
                 for feature in list.split(|&b| b == b',') {
                     match feature {
@@ -158,21 +142,25 @@ impl Mode {
                 }
             }
         }
-        if avx512 { Avx512 } else if avx2 { Avx2 } else if pclmul { Pclmul } else { Table }
+        Self(if avx512 { Avx512 } else if avx2 { Avx2 } else if pclmul { Pclmul } else { Table })
     }
-    pub fn debug(self, reflect: bool) {
+    pub fn debug(self, reflect: bool, say: fn(&[&[u8]])) {
         for (mode, name) in [(Avx512, &b"avx512"[..]), (Avx2, b"avx2"), (Pclmul, b"pclmul")] {
             if reflect && mode != Pclmul { continue; }
-            if mode == self { super::say(&[b"using ", name, b" hardware support"]); break; }
-            super::say(&[name, b" support not detected"]);
+            if mode == self.0 { say(&[b"using ", name, b" hardware support"]); break; }
+            say(&[name, b" support not detected"]);
         }
+    }
+    /// Incremental ZIP/gzip CRC. Start with zero.
+    pub fn crc32b(self, crc: u32, data: &[u8]) -> u32 {
+        !self.update::<true>(!crc.reverse_bits(), data).reverse_bits()
     }
     pub fn update<const REFLECT: bool>(self, sum: u32, data: &[u8]) -> u32 {
         unsafe {
-            match self {
+            match self.0 {
                 Avx512 if data.len() >= 256 => wide::<REFLECT>(sum, data),
                 Avx2 if data.len() >= 128 => avx2::<REFLECT>(sum, data),
-                _ if self != Table && data.len() >= 64 => narrow::<REFLECT>(sum, data),
+                _ if self.0 != Table && data.len() >= 64 => narrow::<REFLECT>(sum, data),
                 _ => tail(sum, data, REFLECT),
             }
         }

@@ -15,7 +15,7 @@ pub(super) fn run(fd: i32, decoding: bool, ignore: bool, width: usize) {
     let data = &input[zeros..];
     let chunks = data.len().div_ceil(128).next_power_of_two();
     let leaf = data.len().div_ceil(chunks).max(1);
-    let vector = chunks > 1 && rt::has(2) && core::arch::x86_64::__cpuid_count(7, 0).ebx >> 21 & 1 != 0;
+    let vector = chunks > 1 && rt::has(2) && rt::cpu().seven_b >> 21 & 1 != 0;
     // Split large products into bounded exact convolutions above the Karatsuba levels.
     let large = vector && data.len() > (if decoding { 40 } else { 64 }) << 10;
     let levels = if large { 8 } else { chunks.ilog2() as usize };

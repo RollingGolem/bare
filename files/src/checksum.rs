@@ -8,7 +8,7 @@ mod sha;
 mod md5;
 mod blake;
 mod sha3;
-mod crc;
+mod sum;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Bsd, Sysv, Crc, Crc32b, Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha2, Sha3, Blake, Sm3 }
@@ -206,7 +206,7 @@ impl Run {
         let fd = self.open(name)?;
         if self.f.debug && matches!(d.kind, Crc | Crc32b) {
             self.flush_pending();
-            self.input.crc.debug(d.kind == Crc32b);
+            self.input.crc.debug(d.kind == Crc32b, say);
             if d.kind == Crc { self.f.debug = false; }
         }
         let result = self.input.hash(fd, d);

@@ -1,5 +1,5 @@
 use super::*;
-use core::arch::x86_64::{__cpuid, __cpuid_count};
+use bare::crc;
 
 const SIZE: usize = 128 << 10;
 pub(super) struct Input {
@@ -13,14 +13,13 @@ pub(super) struct Value { pub bytes: [u8; 64], pub len: u64 }
 
 impl Input {
     pub fn new(debug: bool, kind: Kind) -> Self {
-        let (one, seven) = (__cpuid(1).ecx, __cpuid_count(7, 0));
-        let pclmul = one & (1 << 1) != 0 && one & (1 << 9) != 0;
+        let cpu = rt::cpu();
         Self {
             buf: Vec::with_capacity(SIZE + 256),
-            sha: seven.ebx & (1 << 29) != 0 && one & (1 << 9) != 0 && one & (1 << 19) != 0,
-            crc: crc::Mode::new(pclmul, seven.ecx & (1 << 10) != 0, debug, kind == Crc32b),
-            wide_bmi: rt::has(2) && seven.ebx & (1 << 3) != 0 && seven.ebx & (1 << 8) != 0,
-            avx512vl: rt::has(2) && seven.ebx & (1 << 31) != 0,
+            sha: cpu.sha(),
+            crc: crc::Mode::new(debug, kind == Crc32b),
+            wide_bmi: rt::has(2) && cpu.seven_b & (1 << 3) != 0 && cpu.seven_b & (1 << 8) != 0,
+            avx512vl: rt::has(2) && cpu.seven_b & (1 << 31) != 0,
         }
     }
     pub fn hash(&mut self, fd: i32, d: Digest) -> Result<Value, i32> {
@@ -90,8 +89,8 @@ impl Input {
                 }
                 Crc => sum = self.crc.update::<false>(sum, data),
                 Crc32b => sum = self.crc.update::<true>(sum, data),
-                Sysv => sum = sum.wrapping_add(if rt::has(2) { unsafe { crc::sysv_wide(data) } } else { crc::sysv(data) }),
-                Bsd => sum = crc::bsd(sum as u16, data) as u32,
+                Sysv => sum = sum.wrapping_add(if rt::has(2) { unsafe { sum::sysv_wide(data) } } else { sum::sysv(data) }),
+                Bsd => sum = sum::bsd(sum as u16, data) as u32,
                 Sha2 => unreachable!(),
             }
             if end { break; }
@@ -103,7 +102,7 @@ impl Input {
             Crc | Crc32b => {
                 if k == Crc {
                     let count = (64 - len.leading_zeros() as usize).div_ceil(8);
-                    sum = crc::tail(sum, &len.to_le_bytes()[..count], false);
+                    sum = self.crc.update::<false>(sum, &len.to_le_bytes()[..count]);
                 } else { sum = sum.reverse_bits(); }
                 bytes[..4].copy_from_slice(&(!sum).to_be_bytes());
             }

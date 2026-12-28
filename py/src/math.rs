@@ -1,13 +1,14 @@
 // Powers and logarithms, rounded just as the original's: Arm's optimized routines, which glibc has as well, down to which steps
 // are done in one. Copyright (c) 2018-2024 Arm Limited, MIT.
 use crate::over;
-use core::arch::x86_64::*;
 
 /// a * b + c in one go.
 #[inline(always)]
 fn m(a: f64, b: f64, c: f64) -> f64 { unsafe { let r; core::arch::asm!("vfmadd213sd {0}, {1}, {2}", inlateout(xmm_reg) a => r, in(xmm_reg) b, in(xmm_reg) c, options(pure, nomem, nostack)); r } }
-static mut ABLE: bool = false;
-fn able() { unsafe { if !ABLE { if __cpuid(1).ecx >> 12 & 1 == 0 { over("a power without the processor's help") } ABLE = true; } } }
+fn able() {
+    let cpu = bare::rt::cpu();
+    if !cpu.avx || cpu.one >> 12 & 1 == 0 { over("a power without the processor's help") }
+}
 #[inline(always)]
 fn f(t: &[u64], i: usize) -> f64 { f64::from_bits(t[i]) }
 const LN2: (f64, f64) = (f64::from_bits(0x3fe62e42fefa3800), f64::from_bits(0x3d2ef35793c76730));
