@@ -4,3 +4,4 @@ realpath -mL dir/bad/../a.c dir/tosub/../a.c
 realpath -s missing/file missing/../x
 realpath --relative-to=dir/sub --relative-base=dir dir/good dir/tosub t
 realpath -z --relative-base=. dir/tosub/deep ../
+!ln -s b a; ln -s c b; ln -s a c; realpath -m --relative-to=. a b c

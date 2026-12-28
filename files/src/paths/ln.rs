@@ -1,5 +1,5 @@
 use super::*;
-use alloc::borrow::Cow;
+use bare::path;
 use alloc::collections::{BTreeMap, BTreeSet};
 
 const HELP: &[u8] = b"[OPTION]... TARGET [LINK_NAME]
@@ -318,61 +318,18 @@ fn readlinkat(d: i32, p0: &[u8]) -> Option<Vec<u8>> {
     let n = unsafe { rt::call(267, d as usize, p0.as_ptr() as usize, b.as_mut_ptr() as usize, b.len(), 0, 0) };
     (n > 0 && n < b.len() as isize).then(|| b[..n as usize].to_vec())
 }
-// Like realpath -m, expand links before '..' and keep missing components literal.
-fn resolve(src: &[u8], out: &mut Vec<u8>) {
-    let (mut path, mut pos) = (Cow::Borrowed(src), 0);
-    let (mut stack, mut active) = (Vec::new(), BTreeSet::new());
-    let mut links = 0;
-    loop {
-        if pos == 0 && path.starts_with(b"/") { out.truncate(1); }
-        if pos >= path.len() {
-            let Some((prev, next, link)) = stack.pop() else { break; };
-            if let Some(link) = link { active.remove(&link); }
-            (path, pos) = (prev, next);
-            continue;
-        }
-        let rest = &path[pos..];
-        let part = &rest[..sys::find_byte(rest, b'/').unwrap_or(rest.len())];
-        pos += part.len() + 1;
-        if part.is_empty() || part == b"." { continue; }
-        if part == b".." { out.truncate(rt::memrchr(out, b'/').unwrap_or(0).max(1)); continue; }
-        let at = out.len();
-        if at > 1 { out.push(b'/'); }
-        out.extend_from_slice(part);
-        if let Some(text) = readlink(out) {
-            // GNU starts cycle detection after 20 expansions. Track only unfinished links.
-            links += 1;
-            let key = if links <= 20 { None } else {
-                if !active.insert(out.clone()) { continue; }
-                Some(out.clone())
-            };
-            stack.push((path, pos, key));
-            (path, pos) = (Cow::Owned(text), 0);
-            out.truncate(at);
-        }
-    }
-}
 struct Relative { cwd: Vec<u8>, dir: Vec<u8> }
 impl Relative {
     fn new(d: i32, leaf: &[u8]) -> Option<Self> {
         let cwd = sys::cwd()?;
         let dir = if d == CWD {
-            let mut dir = cwd.clone();
-            if let Some(i) = rt::memrchr(trim(leaf), b'/') { resolve(&leaf[..=i], &mut dir); }
-            dir
-        } else { readlink(format!("/proc/self/fd/{}", d).as_bytes())? };
+            path::missing(&cwd, path::dir(leaf))
+        } else { path::readlink(format!("/proc/self/fd/{}", d).as_bytes()).ok()? };
         (cwd.starts_with(b"/") && dir.starts_with(b"/")).then_some(Self { cwd, dir })
     }
     fn path(&self, src: &[u8]) -> Option<Vec<u8>> {
         if src.is_empty() { return None; }
-        let mut target = if src.starts_with(b"/") { b"/".to_vec() } else { self.cwd.clone() };
-        resolve(src, &mut target);
-        fn parts(p: &[u8]) -> Vec<&[u8]> { p.split(|&c| c == b'/').filter(|s| !s.is_empty()).collect() }
-        let (from, to) = (parts(&self.dir), parts(&target));
-        let k = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-        let mut out = vec![b"..".as_slice(); from.len() - k];
-        out.extend_from_slice(&to[k..]);
-        let path = if out.is_empty() { b".".to_vec() } else { out.join(&b'/') };
+        let path = path::relative(&path::missing(&self.cwd, src), &self.dir);
         if path.len() >= PATH_MAX { say(&[b"generating relative path: ", &sys::strerr(36)]); None }
         else { Some(path) }
     }
