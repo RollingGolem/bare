@@ -122,6 +122,8 @@ nvidia-smi -L
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits
 od -Ax -tx1 small
 paste text other
+patch -s --dry-run -i change.diff
+patch -so - -i change.diff
 pathchk -p src/lib.rs
 pdftotext -layout report.pdf -
 pdftotext -raw -f 2 -l 4 report.pdf -

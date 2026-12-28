@@ -107,6 +107,8 @@ fn fixtures() {
         report(50);
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
+        write("source", b"one\ntwo\nthree\n");
+        write("change.diff", b"--- source\n+++ source\n@@ -1,3 +1,3 @@\n one\n-two\n+second\n three\n");
         write("calc.bc", b"scale=40; 4*a(1); sqrt(2); l(2); e(1); 1/7\n");
         write("small", &text.as_bytes()[..8192]);
         write("test.png", include_bytes!("../../tests/gradient.png"));

@@ -31,6 +31,7 @@ pub mod nvidia;
 pub mod objects;
 pub mod pager;
 pub mod paste;
+pub mod patch;
 pub mod paths;
 pub mod procs;
 pub mod psmisc;

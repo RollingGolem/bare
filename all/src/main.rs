@@ -107,6 +107,7 @@ static TOOLS: &[Tool] = &[
     ("nvidia-smi", "!xorg-x11-drv-nvidia-cuda", separate),
     ("od", "coreutils", files::streams::main),
     ("paste", "coreutils", files::paste::main),
+    ("patch", "patch", files::patch::main),
     ("pathchk", "coreutils", files::names::main),
     ("pdftotext", "poppler-utils", pdf::main),
     ("pgrep", "procps-ng", files::procs::main),
