@@ -18,7 +18,7 @@ Most names share one static executable. `journalctl`, `nvidia-smi`, `rsync` and 
 | Search | [grep and rg](grep), [find and xargs](find), [fd](fd), [sed](sed) |
 | Files and text | [Coreutils, patch and system tools](files), [diff](diff), [awk](awk), [jq](jq), [bc](bc) |
 | Archives | [tar](tar), [ZIP, gzip, Zstandard and RPM](archive), [XZ](xz), [bzip2](bzip2), [cpio](files/src/cpio.rs) |
-| Development | [Git](git), [Python](py), [sqlite3](sqlite), [curl](curl), [systemctl](systemctl) |
+| Development | [Git](git), [Python](py), [sqlite3](sqlite), [curl](curl), [perf](perf), [systemctl](systemctl) |
 | Images and media | [ImageMagick](image), [ffmpeg](ffmpeg), [ffprobe](media), [pdftotext](pdf) |
 
 ## Installation and compatibility

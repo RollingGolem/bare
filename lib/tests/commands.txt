@@ -134,6 +134,10 @@ patch -so - -i change.diff
 pathchk -p src/lib.rs
 pdftotext -layout report.pdf -
 pdftotext -raw -f 2 -l 4 report.pdf -
+perf evlist -v -i perf.data
+perf report --stdio --stats -i perf.data
+perf report --stdio -qn --show-total-period -i perf.data
+perf script --ns -F comm,tid,cpu,time,event,period,ip -i perf.data
 pgrep -x bash
 pidof -s bash
 pidwait -p 2147483647

@@ -83,6 +83,24 @@ fn report(pages: usize) {
     file.extend(format!("xref\n0 {count}\n{rows}trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", file.len()).as_bytes());
     write("report.pdf", &file);
 }
+// One cycles event, a COMM record and weighted samples on two CPUs.
+fn perf(samples: u64) {
+    let size = 24 + 48 * samples;
+    let mut data = b"PERFILE2".to_vec();
+    data.extend([104, 80, 104, 80, 184, size, 0, 0, 128, 0, 0, 0].into_iter().flat_map(u64::to_le_bytes));
+    data.extend([0, 64].into_iter().flat_map(u32::to_le_bytes));
+    data.extend([0, 1, 0x187].into_iter().flat_map(u64::to_le_bytes));
+    data.resize(184, 0);
+    data.extend([3, 24 << 16, 42, 42].into_iter().flat_map(u32::to_le_bytes));
+    data.extend(b"worker\0\0");
+    for i in 0..samples {
+        data.extend([9, 2 | 48 << 16].into_iter().flat_map(u32::to_le_bytes));
+        data.extend([64 + 8 * (i % 32), 42 | 42 << 32, 1_000_000_000 + 1000 * i, i % 2, 1 + i % 7]
+            .into_iter().flat_map(u64::to_le_bytes));
+    }
+    data.extend([200 + size, 8, 2 | 2 << 32].into_iter().flat_map(u64::to_le_bytes));
+    write("perf.data", &data);
+}
 // Generate in a child so its pages never set a lower bound for measured RSS.
 fn fixtures() {
     let pid = unsafe { sys::fork() };
@@ -105,6 +123,7 @@ fn fixtures() {
         write("text", text.as_bytes());
         archives(text.as_bytes());
         report(50);
+        perf(16384);
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("sum.awk", b"function sq(x) { return x*x }\n{ total+=sq($1) }\nEND { print total }\n");
