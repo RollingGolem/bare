@@ -116,6 +116,8 @@ realpath link
 rev utf8
 rm work/f
 rmdir work/dir
+rpm2archive -nfcpio core.rpm
+rpm2cpio core.rpm
 sdiff -s text other
 seq 1000000
 setsid -w /bin/sh -c :

@@ -7,6 +7,7 @@ use zip::Input;
 
 mod gzip;
 mod output;
+mod rpm;
 mod unzip;
 mod zst;
 
@@ -18,6 +19,7 @@ pub fn main(args: Args) -> i32 {
     match tool {
         b"unzip" | b"zipinfo" => unzip::run(args, tool == b"zipinfo"),
         b"gzip" | b"gunzip" | b"zcat" => gzip::run(args, tool),
+        b"rpm2cpio" | b"rpm2archive" => rpm::run(args),
         b"zstd" | b"unzstd" | b"zstdcat" | b"zstdmt" => zst::run(args, tool),
         _ => None,
     }.unwrap_or_else(|| cli::original(args))

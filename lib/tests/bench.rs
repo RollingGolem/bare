@@ -206,6 +206,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     mkdir("work");
     cli::write(b"command\tbare_ns\tbare_median_ns\tbare_cpu_us\tbare_median_cpu_us\tbare_KiB\tref_ns\tref_median_ns\tref_cpu_us\tref_median_cpu_us\tref_KiB\n");
     let mut total = 0;
+    let mut rpm_ready = false;
     let mut tar_ready = false;
     let mut cpio_ready = false;
     let mut zstd_ready = false;
@@ -220,6 +221,15 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             cli::say(&[b"missing ", tool.as_bytes()]);
             failed = true;
             continue;
+        }
+        if !rpm_ready && matches!(tool, "rpm2cpio" | "rpm2archive") {
+            let cache = format!("{reference}/../../core");
+            let files = bare::fs::entries(cache.as_bytes(), true).unwrap();
+            let name = sys::entries(&files).map(|(_, _, n)| &n[..n.len()-1])
+                .filter(|n| n.starts_with(b"coreutils-") && n.ends_with(b".rpm")).max().unwrap();
+            let rpm = sys::cstr(&[cache.as_bytes(), b"/", name].concat());
+            assert_eq!(rt::call(88, rpm.as_ptr() as usize, c"core.rpm".as_ptr() as usize, 0, 0, 0, 0), 0);
+            rpm_ready = true;
         }
         if tool == "tar" && !tar_ready {
             for (flags, name) in [("-cf", "text.tar"), ("-czf", "text.tgz")] {

@@ -10,12 +10,15 @@ fn input(args: Args) -> Option<Arg> {
     if [b"POSIXLY_CORRECT".as_slice(), b"POSIX_ME_HARDER", b"RPM_CONFIGDIR"].iter().any(|k| rt::getenv(k).is_some()) {
         return None;
     }
+    let mut plain = cli::base(args[0]) == b"rpm2cpio";
+    let mut cpio = plain;
     let mut args = args[1..].iter().copied();
     let mut path = None;
     while let Some(s) = args.next() {
         match s {
-            b"--nocompression" | b"--format=cpio" => {}
-            b"--format" if args.next()? == b"cpio" => {}
+            b"--nocompression" => plain = true,
+            b"--format=cpio" => cpio = true,
+            b"--format" if args.next()? == b"cpio" => cpio = true,
             b"--" => {
                 if path.is_none() { path = args.next(); }
                 if args.next().is_some() { return None; }
@@ -24,17 +27,18 @@ fn input(args: Args) -> Option<Arg> {
             _ => {
                 let mut short = s.strip_prefix(b"-")?;
                 if short.is_empty() { return None; }
-                while let Some(rest) = short.strip_prefix(b"n") { short = rest; }
+                while let Some(rest) = short.strip_prefix(b"n") { plain = true; short = rest; }
                 match short {
-                    b"" | b"fcpio" | b"f=cpio" => {}
-                    b"f" if args.next()? == b"cpio" => {}
+                    b"" => {}
+                    b"fcpio" | b"f=cpio" => cpio = true,
+                    b"f" if args.next()? == b"cpio" => cpio = true,
                     _ => return None,
                 }
             }
         }
     }
     let name = path.unwrap_or(b"-");
-    (!name.contains(&b':') && !name.is_empty()).then_some(name)
+    (plain && cpio && !name.contains(&b':') && !name.is_empty()).then_some(name)
 }
 
 fn be(bytes: &[u8], at: usize) -> u32 {

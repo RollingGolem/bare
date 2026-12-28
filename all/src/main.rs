@@ -113,6 +113,8 @@ static TOOLS: &[Tool] = &[
     ("rg", "bundled", grep::rg::main),
     ("rm", "coreutils", files::paths::main),
     ("rmdir", "coreutils", files::paths::main),
+    ("rpm2archive", "rpm", archive::main),
+    ("rpm2cpio", "alias", archive::main),
     ("sdiff", "diffutils", diff::main),
     ("sed", "bundled", sed::main),
     ("seq", "coreutils", files::values::main),
