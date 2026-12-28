@@ -1,0 +1,10 @@
+!umask 077; install -vm 640 t new
+!install -vD -m 755 dir/run.sh new/bin/tool
+!install -vD -t new/bin t nonl
+!install -dvm u=rwx,g=rx,o= new/a/b new/c
+!install -vCp -m 644 t new && install -vCp -m 644 t new
+!install -v -b -m 600 t nonl
+!install -vp dir/run.sh other && test ! dir/run.sh -nt other && test ! other -nt dir/run.sh
+!install -v t dir/good && test dir/a.c -ef dir/hard
+!install -d dir/a.c
+!install -m 888 t out

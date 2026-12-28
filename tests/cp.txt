@@ -1,0 +1,17 @@
+!cp -a dir tree && test tree/a.c -ef tree/hard && test -p tree/pipe && test -L tree/tosub
+!cp -v --parents dir/sub/deep/z.c dir/good odd
+!printf keep > odd/t; cp -v --parents dir/a.c t odd
+!cp -r dir/sub/.. odd && test -f odd/a.c
+!cp --debug --reflink=never --sparse=always long out
+!cp -vp --attributes-only dir/run.sh nonl && test ! dir/run.sh -nt nonl && test ! nonl -nt dir/run.sh
+!cp -v --backup=numbered t nonl && cp -v --backup=numbered empty nonl
+!cp -l t hard && test t -ef hard && cp --remove-destination -v nonl hard
+!cp -P dir/bad out && cp -v t out
+!cp -v -rL dir/pipe t
+!cp -v dir/good dir/hard
+!cp --debug -lui dir/a.c dir/hard
+!cp --debug -n dir/a.c nonl
+!cp -v dir/a.c dir/a.c odd
+!printf 'n\n' | cp -i t nonl
+!umask 027; cp -p dir/run.sh out && cp dir/run.sh masked
+!chmod g+s odd && cp -r --no-preserve=mode dir odd

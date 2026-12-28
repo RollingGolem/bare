@@ -1,0 +1,11 @@
+!mv -v --no-copy t new
+!mv -v -fT nonl dir/good && test dir/a.c -ef dir/hard
+!mv -v -S.orig nonl t
+!mv --debug -n t nonl
+!mv --update=none-fail dir/a.c nonl
+!mv -v -t odd dir/a.c dir/b.h
+!mv -vT --exchange dir/a.c dir/b.h
+!ln -s good dir/middle && mv dir/middle dir/a.c
+!mv -v dir/good dir/hard
+!printf 'n\n' | mv -i t nonl
+!mv -v dir/sub dir/sub/deep
