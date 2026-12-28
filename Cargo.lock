@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "agentsh"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "all"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
  "files",
@@ -24,25 +24,25 @@ dependencies = [
 
 [[package]]
 name = "bare"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "files"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "find"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "git"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
  "zip",
@@ -50,25 +50,25 @@ dependencies = [
 
 [[package]]
 name = "grep"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "py"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "sed"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bare",
 ]
 
 [[package]]
 name = "zip"
-version = "0.6.0"
+version = "0.7.0"

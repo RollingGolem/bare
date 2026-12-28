@@ -18,7 +18,7 @@ pub fn die(st: i32, m: &[&[u8]]) -> ! { say(m); exit(st) }
 #[cold]
 pub fn original(args: &[&[u8]]) -> ! {
     if rt::getenv(b"BARE_ONLY").is_some() { die(125, &[b"not done here"]); }
-    let tool = base(name());
+    let tool = match base(name()) { b"awk" => b"gawk", n => n };
     let words: Vec<_> = args.iter().map(|a| sys::cstr(a)).collect();
     let mut argv: Vec<_> = words.iter().map(|a| a.as_ptr()).collect();
     argv.push(core::ptr::null());
@@ -28,7 +28,8 @@ pub fn original(args: &[&[u8]]) -> ! {
     if sys::errno() == sys::ENOENT {
         let p = [b"/usr/bin/", tool].concat();
         if let (Some(a), Some(b)) = (sys::do_stat(&p, true), sys::do_stat(b"/proc/self/exe", true)) {
-            if (a.dev, a.ino) != (b.dev, b.ino) {
+            let same = |s: sys::Stat| (a.dev, a.ino) == (s.dev, s.ino);
+            if !same(b) && !sys::do_stat(b"/usr/bin/bare", true).is_some_and(same) {
                 unsafe { sys::execve(sys::cstr(&p).as_ptr(), argv.as_ptr(), rt::ENVP); }
             }
         }

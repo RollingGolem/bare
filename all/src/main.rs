@@ -51,7 +51,12 @@ fn list(args: &[&[u8]]) -> i32 {
     for &(name, group, _) in TOOLS {
         if prev >= name { cli::die(1, &[b"unordered tool list at ", name.as_bytes()]); }
         prev = name;
-        if !raw || args.get(2).is_none_or(|g| *g == group.as_bytes()) { out.extend(name.as_bytes()); out.push(b'\n'); }
+        let include = match args.get(2).copied() {
+            None => true,
+            Some(b"system") => !matches!(group, "bundled" | "alias" | "trial"),
+            Some(g) => group.as_bytes() == g,
+        };
+        if !raw || include { out.extend(name.as_bytes()); out.push(b'\n'); }
     }
     if bare::sys::write_all(if bad { 2 } else { 1 }, &out).is_err() { return 1; }
     if bad { 127 } else { 0 }
@@ -74,7 +79,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32
     let arg = args.first().copied().unwrap_or_default();
     cli::set_name(arg);
     let supported = cli::locale();
-    if !matches!(group, "bundled" | "git-core" | "python3" | "alias") && (!supported || cli::base(arg) != name.as_bytes()) {
+    if !matches!(group, "bundled" | "git-core" | "python3") && name != "python" && (!supported || cli::base(arg) != name.as_bytes()) {
         cli::set_name(name.as_bytes());
         cli::original(&args)
     }
