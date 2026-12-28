@@ -287,16 +287,19 @@ impl Block {
 
 /// Raw DEFLATE with gzip's search effort, block boundaries and Huffman tie breaking.
 #[derive(Default)]
-pub struct Encoder { window: Vec<u8> }
+pub struct Encoder { window: Vec<u8>, member: bool }
 impl Encoder {
+    /// Info-ZIP stops at the first match reaching the end of the member.
+    pub fn for_zip() -> Self { Self { window: Vec::new(), member: true } }
+
     pub fn deflate(&mut self, input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
         self.window.resize(2 * W + 258, 0);
-        encode(&mut self.window, input, level, emit)
+        encode(&mut self.window, input, level, emit, self.member)
     }
 }
 
 #[inline(never)]
-fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit) -> Option<()> {
+fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit, member: bool) -> Option<()> {
     if !(1..=9).contains(&level) { return None; }
     let mut dict = Dictionary::new(level);
     let mut b = Block::new();
@@ -331,6 +334,7 @@ fn encode(window: &mut [u8], input: &mut dyn Input, level: u8, emit: &mut Emit) 
         if p + 2 < have && p <= W + MAX_DIST {
             let q = dict.insert(&s[p..], p);
             if pending.0 < dict.lazy {
+                if member { dict.nice = dict.nice.min(have - p); }
                 best = dict.search(s, p, q, pending.0);
                 best.0 = best.0.min(have - p);
                 if level > 3 && best.0 == 3 && best.1 > 4096 { best = (1, 0); }

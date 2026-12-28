@@ -230,6 +230,8 @@ xxd -l 4096 text
 xxd -p text
 yes
 zcat text.gz
+zip -qX - text
+zip -q0X - big
 zipinfo -1 text.zip
 zstd -dc text.zst
 zstd -t text.zst

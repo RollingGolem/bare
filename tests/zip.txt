@@ -1,0 +1,4 @@
+!zip -0X book.zip t nonl empty && unzip -t book.zip
+!zip -r9X book dir/sub && unzip -p book.zip dir/sub/deep/z.c
+zip -q1X - num
+!printf '\1\1\1\0\0\0\0\1\1\0\0\0\1\0\0\0' > bits && touch -d @1700000000 bits && zip -6X book bits

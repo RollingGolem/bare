@@ -230,7 +230,7 @@ pub(super) fn archive(entries: &[Member], o: &Options, file: &Fd) -> Io<Vec<u8>>
         fd: file.0, start: 0, buf: Vec::with_capacity(128 << 10), central: Vec::new(), messages: Vec::new(),
         files: 0, size: 0, packed: 0, latest: 0,
     };
-    let mut pack = Pack { reader: Reader::new(-1), encoder: zip::Encoder::default(), mode: Mode::new(false, true) };
+    let mut pack = Pack { reader: Reader::new(-1), encoder: zip::Encoder::for_zip(), mode: Mode::new(false, true) };
     for e in entries { out.member(e, o, &mut pack)?; }
     out.flush()?;
     let len = out.central.len() as u32;

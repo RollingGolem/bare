@@ -1,6 +1,6 @@
 # archive
 
-`zip` creates fresh archives from files and directories with levels 0 through 9, recursion and simple include and exclude patterns. It rechecks pinned inputs before publishing the archive. Output to `-` is staged in memory with a 64 MiB limit. DEFLATE choices can change compressed bytes and reported savings.
+`zip` creates fresh archives from files and directories with levels 0 through 9, recursion and simple include and exclude patterns. It rechecks pinned inputs before publishing the archive. Output to `-` is staged in memory with a 64 MiB limit.
 
 `unzip` and `zipinfo` list, filter, test and read stored or deflated ZIP members. Extraction checks member paths, file types, destination collisions and CRCs before creating directories. It publishes complete files without following symlinks or replacing existing names.
 

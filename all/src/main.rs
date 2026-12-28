@@ -190,6 +190,7 @@ static TOOLS: &[Tool] = &[
     ("xxd", "xxd", files::xxd::main),
     ("yes", "coreutils", files::values::main),
     ("zcat", "gzip", archive::main),
+    ("zip", "zip", archive::main),
     ("zipinfo", "unzip", archive::main),
     ("zstd", "zstd", archive::main),
     ("zstdcat", "alias", archive::main),
