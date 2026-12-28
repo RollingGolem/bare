@@ -71,6 +71,39 @@ pub fn consume_stdin(expected: &[u8]) -> Io<()> {
     Ok(())
 }
 
+/// Bounded batch input. Preflight can still hand off with the original offset.
+pub struct Snapshot {
+    pub data: Vec<u8>,
+    file: Option<(Id, i64, i64, i64)>,
+}
+impl Snapshot {
+    fn stamp(s: &Stat) -> (Id, i64, i64, i64) { (id(s), s.size, s.ctime, s.ctimensec) }
+
+    pub fn read(fd: i32, limit: usize) -> Option<Self> {
+        let st = sys::do_fstat(fd)?;
+        if fd == 0 && kind(&st) == sys::S_IFIFO {
+            let data = peek_closed_stdin()?;
+            return (data.len() <= limit).then_some(Self { data, file: None });
+        }
+        if kind(&st) != sys::S_IFREG || id(&st) == id(&sys::do_fstat(1)?) { return None; }
+        let start = usize::try_from(unsafe { sys::lseek(fd, 0, 1) }).ok()?;
+        let n = usize::try_from(st.size).ok()?.checked_sub(start)?;
+        if n > limit { return None; }
+        // Some virtual files report a size of zero even when they supply data.
+        let mut data = vec![0; n + 1];
+        if unsafe { rt::call(17, fd as usize, data.as_mut_ptr() as usize, n + 1, start, 0, 0) } != n as isize { return None; }
+        data.pop();
+        Some(Self { data, file: Some(Self::stamp(&st)) })
+    }
+
+    /// None still permits handoff. A read error after starting to drain a pipe does not.
+    pub fn commit_stdin(&self) -> Option<Io<()>> {
+        let Some(file) = self.file else { return Some(consume_stdin(&self.data)) };
+        if Self::stamp(&sys::do_fstat(0)?) != file || unsafe { sys::lseek(0, 0, 1) } != file.1 - self.data.len() as i64 { return None; }
+        Some(if unsafe { sys::lseek(0, file.1, 0) } == file.1 { Ok(()) } else { Err(sys::errno()) })
+    }
+}
+
 pub fn privileged() -> bool {
     let mut h = [0x20080522u32, 0];
     let mut cap = [0u32; 6];

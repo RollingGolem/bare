@@ -31,34 +31,15 @@ fn run(args: &[&[u8]]) -> Option<i32> {
             0 => usize::MAX, n if n < 3 => 68, n => n as usize - 2,
         },
     };
-    let stat = sys::do_fstat(0)?;
-    let pipe = fs::kind(&stat) == sys::S_IFIFO;
-    let src = if pipe {
-        fs::peek_closed_stdin()?
-    } else {
-        if fs::kind(&stat) != sys::S_IFREG || fs::id(&stat) == fs::id(&sys::do_fstat(1)?) { return None; }
-        let start = usize::try_from(unsafe { sys::lseek(0, 0, 1) }).ok()?;
-        let n = usize::try_from(stat.size).ok()?.checked_sub(start)?;
-        if n > 1 << 20 { return None; }
-        let mut data = vec![0; n + 1];
-        if unsafe { rt::call(17, 0, data.as_mut_ptr() as usize, n + 1, start, 0, 0) } != n as isize { return None; }
-        data.pop();
-        data
-    };
+    let input = fs::Snapshot::read(0, 1 << 20)?;
+    let src = &input.data;
     if src.contains(&0) { return None; }
     let out = Calc {
-        rest: &src, token: b"", math, scale: if math { 20 } else { 0 }, ibase: 10, obase: 10,
+        rest: src, token: b"", math, scale: if math { 20 } else { 0 }, ibase: 10, obase: 10,
         vars: BTreeMap::new(), last: Num::default(), active: true, left: 1 << 26,
         out: vec![], column: 0, width,
     }.eval()?;
-    if pipe {
-        if fs::consume_stdin(&src).is_err() { return Some(1); }
-    } else {
-        let now = sys::do_fstat(0)?;
-        if (stat.size, stat.ctime, stat.ctimensec) != (now.size, now.ctime, now.ctimensec) { return None; }
-        if unsafe { sys::lseek(0, 0, 1) } != stat.size - src.len() as i64 { return None; }
-        if unsafe { sys::lseek(0, stat.size, 0) } != stat.size { return Some(1); }
-    }
+    if input.commit_stdin()?.is_err() { return Some(1); }
     let _ = sys::write_all(1, &out);
     Some(0)
 }
