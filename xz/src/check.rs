@@ -1,10 +1,6 @@
 //! Block integrity checks, on the original bytes.
-use bare::{crc::Mode, rt};
+use bare::{crc::Mode, rt, sha};
 use core::arch::x86_64::*;
-
-#[allow(dead_code)]
-#[path = "../../files/src/checksum/sha.rs"]
-mod sha;
 
 pub fn crc32(data: &[u8]) -> u32 { Mode::new(false, true).crc32b(0, data) }
 
@@ -27,7 +23,7 @@ impl Check {
             Self::Crc32(x) => *x = Mode::new(false, true).crc32b(*x, chunk),
             Self::Crc64(x) => *x = crc64(*x, chunk),
             // The dictionary retains the end of the last incomplete SHA block.
-            Self::Sha256(h) => hash(h, &window[start - sent % 64..]),
+            Self::Sha256(h) => sha::sha256(h, &window[start - sent % 64..]),
         }
     }
     pub fn verify(self, window: &[u8], size: usize, expected: &[u8]) -> bool {
@@ -42,16 +38,11 @@ impl Check {
                 last[..n].copy_from_slice(&window[window.len() - n..]);
                 last[n] = 128;
                 last[pad - 8..pad].copy_from_slice(&(size * 8).to_be_bytes());
-                hash(&mut h, &last[..pad]);
+                sha::sha256(&mut h, &last[..pad]);
                 h.map(u32::to_be_bytes).as_flattened() == expected
             }
         }
     }
-}
-
-fn hash(h: &mut [u32; 8], bytes: &[u8]) {
-    if rt::cpu().sha() { unsafe { sha::sha256_ni(h, bytes) } }
-    else { sha::sha256(h, bytes); }
 }
 
 const POLY: u64 = 0xc96c5795d7870f42;

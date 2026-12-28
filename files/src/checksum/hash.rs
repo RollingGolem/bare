@@ -4,7 +4,6 @@ use bare::crc;
 const SIZE: usize = 128 << 10;
 pub(super) struct Input {
     buf: Vec<u8>,
-    sha: bool,
     pub crc: crc::Mode,
     avx512vl: bool,
     wide_bmi: bool,
@@ -16,7 +15,6 @@ impl Input {
         let cpu = rt::cpu();
         Self {
             buf: Vec::with_capacity(SIZE + 256),
-            sha: cpu.sha(),
             crc: crc::Mode::new(debug, kind == Crc32b),
             wide_bmi: rt::has(2) && cpu.seven_b & (1 << 3) != 0 && cpu.seven_b & (1 << 8) != 0,
             avx512vl: rt::has(2) && cpu.seven_b & (1 << 31) != 0,
@@ -25,7 +23,7 @@ impl Input {
     pub fn hash(&mut self, fd: i32, d: Digest) -> Result<Value, i32> {
         let k = d.kind;
         let mut h = match k {
-            Md5 | Sha1 => md5::INIT,
+            Md5 | Sha1 => sha::IV1,
             Sha224 => sha::IV384.map(|x| x as u32),
             Sha256 => sha::IV512.map(|x| (x >> 32) as u32),
             Sm3 => [0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600, 0xa96f30bc, 0x163138aa, 0xe38dee4d, 0xb0fb0e4e],
@@ -72,9 +70,7 @@ impl Input {
             let data = &buf[..full];
             match k {
                 Md5 => md5::blocks(&mut h, data),
-                Sha1 if self.sha => unsafe { sha::sha1_ni(&mut h, data) },
                 Sha1 => sha::sha1(&mut h, data),
-                Sha224 | Sha256 if self.sha => unsafe { sha::sha256_ni(&mut h, data) },
                 Sha224 | Sha256 => sha::sha256(&mut h, data),
                 Sha384 | Sha512 if self.wide_bmi && full >= 1024 => unsafe { sha::sha512_wide(&mut wide, data) },
                 Sha384 | Sha512 => sha::sha512(&mut wide, data),

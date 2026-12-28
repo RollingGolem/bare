@@ -53,7 +53,6 @@ fn parity(mut x: u32, b: u32) -> u32 {
     x
 }
 
-pub(super) const INIT: [u32; 8] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0, 0, 0, 0];
 
 pub(super) fn finish(state: &mut [u32; 8], tail: &mut [u8], len: u64) -> [u8; 16] {
     let n = len as usize & 63;

@@ -4,7 +4,7 @@ use bare::cli::{Long, Options, Out};
 
 mod check;
 mod hash;
-mod sha;
+use bare::sha;
 mod md5;
 mod blake;
 mod sha3;
@@ -285,7 +285,7 @@ fn encode<'a>(b: &[u8], base64: bool, out: &'a mut [u8; 128]) -> &'a [u8] {
 
 /// GNU sort -R hashes each key after a 16-byte seed.
 pub(crate) fn md5_pair(seed: &[u8; 16], key: &[u8]) -> [u8; 16] {
-    let mut state = md5::INIT;
+    let mut state = sha::IV1;
     let mut tail = [0; 128];
     tail[..16].copy_from_slice(seed);
     let first = key.len().min(48);

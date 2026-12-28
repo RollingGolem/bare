@@ -1,11 +1,12 @@
 // SHA-1, SHA-2 (FIPS 180-4) and SM3.
 use core::arch::x86_64::*;
 
-pub(super) const IV384: [u64; 8] = [
+pub const IV1: [u32; 8] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0, 0, 0, 0];
+pub const IV384: [u64; 8] = [
     0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
     0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
 ];
-pub(super) const IV512: [u64; 8] = [
+pub const IV512: [u64; 8] = [
     0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
     0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
 ];
@@ -41,7 +42,7 @@ const K256: [u32; 64] = {
 
 /// Keeping all four message vectors in registers lets the processor prepare words ahead of the rounds.
 #[target_feature(enable = "sha,ssse3,sse4.1")]
-pub(super) unsafe fn sha256_ni(h: &mut [u32; 8], data: &[u8]) {
+unsafe fn sha256_ni(h: &mut [u32; 8], data: &[u8]) {
     let flip = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
     let mut abef = _mm_set_epi32(h[0] as i32, h[1] as i32, h[4] as i32, h[5] as i32);
     let mut cdgh = _mm_set_epi32(h[2] as i32, h[3] as i32, h[6] as i32, h[7] as i32);
@@ -73,7 +74,7 @@ pub(super) unsafe fn sha256_ni(h: &mut [u32; 8], data: &[u8]) {
 }
 
 #[target_feature(enable = "sha,ssse3,sse4.1")]
-pub(super) unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
+unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
     let flip = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
     let mut abcd = _mm_shuffle_epi32(_mm_loadu_si128(h.as_ptr().cast()), 0x1b);
     let mut e = _mm_set_epi32(h[4] as i32, 0, 0, 0);
@@ -105,7 +106,8 @@ pub(super) unsafe fn sha1_ni(h: &mut [u32; 8], data: &[u8]) {
 fn initial(block: &[u8; 64], w: &mut [u32]) {
     for (word, &bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) { *word = u32::from_be_bytes(bytes); }
 }
-pub(super) fn sha1(state: &mut [u32; 8], data: &[u8]) {
+pub fn sha1(state: &mut [u32; 8], data: &[u8]) {
+    if crate::rt::cpu().sha() { unsafe { sha1_ni(state, data) } return; }
     for block in data.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         initial(block, &mut w);
@@ -126,8 +128,8 @@ pub(super) fn sha1(state: &mut [u32; 8], data: &[u8]) {
 }
 
 macro_rules! sha2 {
-    ($name:ident, $word:ty, $k:ident, $p:expr,$q:expr,$r:expr, $s:expr,$t:expr,$u:expr, $a:expr,$b:expr,$c:expr, $d:expr,$e:expr,$f:expr) => {
-        pub(super) fn $name(state: &mut [$word; 8], data: &[u8]) {
+    ($vis:vis $name:ident, $word:ty, $k:ident, $p:expr,$q:expr,$r:expr, $s:expr,$t:expr,$u:expr, $a:expr,$b:expr,$c:expr, $d:expr,$e:expr,$f:expr) => {
+        $vis fn $name(state: &mut [$word; 8], data: &[u8]) {
             const SIZE: usize = core::mem::size_of::<$word>();
             for block in data.as_chunks::<{ SIZE * 16 }>().0 {
                 let mut w = [0 as $word; $k.len()];
@@ -151,10 +153,13 @@ macro_rules! sha2 {
         }
     }
 }
-sha2!(sha256, u32, K256, 7,18,3, 17,19,10, 2,13,22, 6,11,25);
-sha2!(sha512, u64, K, 1,8,7, 19,61,6, 28,34,39, 14,18,41);
+pub fn sha256(state: &mut [u32; 8], data: &[u8]) {
+    if crate::rt::cpu().sha() { unsafe { sha256_ni(state, data) } } else { sha256_soft(state, data); }
+}
+sha2!(sha256_soft, u32, K256, 7,18,3, 17,19,10, 2,13,22, 6,11,25);
+sha2!(pub sha512, u64, K, 1,8,7, 19,61,6, 28,34,39, 14,18,41);
 
-pub(super) fn sm3(state: &mut [u32; 8], data: &[u8]) {
+pub fn sm3(state: &mut [u32; 8], data: &[u8]) {
     for block in data.as_chunks::<64>().0 {
         let mut w = [0u32; 68];
         initial(block, &mut w);
@@ -193,7 +198,7 @@ fn sm3_rounds(state: &mut [u32; 8], word: impl Fn(usize) -> u32) {
 }
 
 #[target_feature(enable = "bmi1,bmi2,avx512f,avx512bw")]
-pub(super) unsafe fn sm3_wide(state: &mut [u32; 8], data: &[u8]) {
+pub unsafe fn sm3_wide(state: &mut [u32; 8], data: &[u8]) {
     let index = _mm512_setr_epi32(0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960);
     let flip = _mm512_broadcast_i32x4(_mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203));
     let (groups, rest) = data.as_chunks::<1024>();
@@ -242,7 +247,7 @@ unsafe fn seed(group: &[u8; 1024], w: &mut [__m512i; 80]) {
 
 // One vector of the next group's schedule per eight scalar rounds of this one.
 #[target_feature(enable = "bmi1,bmi2,avx512f,avx512bw")]
-pub(super) unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
+pub unsafe fn sha512_wide(state: &mut [u64; 8], data: &[u8]) {
     let (groups, rest) = data.as_chunks::<1024>();
     let (mut packed, mut next) = (&mut [_mm512_setzero_si512(); 80], &mut [_mm512_setzero_si512(); 80]);
     let advance = |w: &mut [__m512i; 80], i: usize| {

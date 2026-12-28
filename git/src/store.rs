@@ -1,8 +1,7 @@
 // Where a repository keeps its objects: loose files and packs, which are read in place.
 use crate::{graph::{multi_index, Graph}, repo::Commit};
-use bare::{prelude::*, rt, sys, thread::{self, Lock}};
+use bare::{prelude::*, rt, sha, sys, thread::{self, Lock}};
 use alloc::{collections::BTreeMap, sync::Arc};
-use core::arch::x86_64::*;
 use zip::{inflate, some};
 
 pub type Oid = [u8; 20];
@@ -36,15 +35,15 @@ pub fn nibble(c: u8) -> Option<u8> { match NIBBLE[c as usize] { 255 => None, n =
 pub fn unhex(s: &[u8]) -> Option<Oid> { let s: &[u8; 40] = s.try_into().ok()?; let (mut o, mut bad) = ([0; 20], 0); for i in 0..20 { let (a, b) = (NIBBLE[s[2 * i] as usize], NIBBLE[s[2 * i + 1] as usize]); bad |= a | b; o[i] = a << 4 | b & 15; } if bad < 16 { Some(o) } else { None } }
 
 // ---- SHA-1 ----
-pub struct Sha { h: [u32; 5], buf: [u8; 64], n: u64 }
+pub struct Sha { h: [u32; 8], buf: [u8; 64], n: u64 }
 impl Sha {
-    pub fn new() -> Sha { Sha { h: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0], buf: [0; 64], n: 0 } }
+    pub fn new() -> Sha { Sha { h: sha::IV1, buf: [0; 64], n: 0 } }
     pub fn add(&mut self, mut b: &[u8]) {
         let k = (self.n % 64) as usize;
         self.n += b.len() as u64;
-        if k > 0 { let t = b.len().min(64 - k); self.buf[k..k + t].copy_from_slice(&b[..t]); b = &b[t..]; if k + t < 64 { return; } let x = self.buf; blocks(&mut self.h, &x); }
+        if k > 0 { let t = b.len().min(64 - k); self.buf[k..k + t].copy_from_slice(&b[..t]); b = &b[t..]; if k + t < 64 { return; } sha::sha1(&mut self.h, &self.buf); }
         let full = b.len() & !63;
-        blocks(&mut self.h, &b[..full]);
+        if full > 0 { sha::sha1(&mut self.h, &b[..full]); }
         self.buf[..b.len() - full].copy_from_slice(&b[full..]);
     }
     pub fn end(mut self) -> Oid {
@@ -55,48 +54,9 @@ impl Sha {
         pad[k..k + 8].copy_from_slice(&(n * 8).to_be_bytes());
         self.add(&pad[..k + 8]);
         let mut o = [0; 20];
-        for (i, w) in self.h.iter().enumerate() { o[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes()); }
+        for (i, w) in self.h[..5].iter().enumerate() { o[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes()); }
         o
     }
-}
-fn blocks(h: &mut [u32; 5], b: &[u8]) {
-    if b.is_empty() { return; }
-    if rt::cpu().sha() { unsafe { blocks_ni(h, b) } } else { for c in b.chunks_exact(64) { block(h, c); } }
-}
-fn block(h: &mut [u32; 5], c: &[u8]) {
-    let mut w = [0u32; 80];
-    for i in 0..16 { w[i] = be32(&c[i * 4..]); }
-    for i in 16..80 { w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1); }
-    let [mut a, mut b, mut c, mut d, mut e] = *h;
-    for (i, w) in w.iter().enumerate() {
-        let (f, k) = match i / 20 { 0 => (b & c | !b & d, 0x5A827999), 1 => (b ^ c ^ d, 0x6ED9EBA1), 2 => (b & c | b & d | c & d, 0x8F1BBCDC), _ => (b ^ c ^ d, 0xCA62C1D6u32) };
-        let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
-        (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
-    }
-    for (x, y) in h.iter_mut().zip([a, b, c, d, e]) { *x = x.wrapping_add(y); }
-}
-#[target_feature(enable = "sha,sse4.1,ssse3")]
-unsafe fn blocks_ni(h: &mut [u32; 5], b: &[u8]) {
-    let mask = _mm_set_epi64x(0x0001020304050607, 0x08090a0b0c0d0e0f);
-    let mut abcd = _mm_shuffle_epi32(_mm_loadu_si128(h.as_ptr() as *const __m128i), 0x1B);
-    let mut e = _mm_set_epi32(h[4] as i32, 0, 0, 0);
-    for c in b.chunks_exact(64) {
-        let (a0, e0) = (abcd, e);
-        let mut m = [_mm_setzero_si128(); 4];
-        for i in 0..4 { m[i] = _mm_shuffle_epi8(_mm_loadu_si128(c.as_ptr().add(i * 16) as *const __m128i), mask); }
-        let mut e1 = _mm_add_epi32(e, m[0]);
-        // Four rounds at a time, twenty groups.
-        for i in 0..20usize {
-            if i >= 4 { let k = i % 4; m[k] = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(m[k], m[(k + 1) % 4]), m[(k + 2) % 4]), m[(k + 3) % 4]); }
-            if i > 0 { e1 = _mm_sha1nexte_epu32(e, m[i % 4]); }
-            e = abcd;
-            abcd = match i / 5 { 0 => _mm_sha1rnds4_epu32(abcd, e1, 0), 1 => _mm_sha1rnds4_epu32(abcd, e1, 1), 2 => _mm_sha1rnds4_epu32(abcd, e1, 2), _ => _mm_sha1rnds4_epu32(abcd, e1, 3) };
-        }
-        e = _mm_sha1nexte_epu32(e, e0);
-        abcd = _mm_add_epi32(abcd, a0);
-    }
-    _mm_storeu_si128(h.as_mut_ptr() as *mut __m128i, _mm_shuffle_epi32(abcd, 0x1B));
-    h[4] = _mm_extract_epi32(e, 3) as u32;
 }
 pub fn hash(kind: Kind, b: &[u8]) -> Oid { let mut s = Sha::new(); s.add(format!("{} {}\0", kind.name(), b.len()).as_bytes()); s.add(b); s.end() }
 
