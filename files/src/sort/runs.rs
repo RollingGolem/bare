@@ -17,8 +17,7 @@ impl<'a> Output<'a> {
     // Validate -o early but retain its contents until every input alias has been consumed.
     fn truncate(&self, named: bool) {
         if named && sys::do_fstat(self.fd).is_some_and(|s| s.mode & sys::S_IFMT == sys::S_IFREG) {
-            let r = unsafe { rt::call(77, self.fd as usize, 0, 0, 0, 0, 0) };
-            if r < 0 { error(b"cannot truncate", self.name, -r as i32); }
+            if let Err(e) = bare::fs::truncate(self.fd, 0) { error(b"cannot truncate", self.name, e); }
         }
     }
     fn fail(&self, why: &[u8], e: i32) -> ! {

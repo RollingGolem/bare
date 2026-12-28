@@ -52,7 +52,10 @@ syscalls! {
 }
 #[inline] pub fn chdir(p: &[u8]) -> i32 { unsafe { sc!(80, terminated(p).as_ptr()) as i32 } }
 #[inline] pub fn fstat(fd: i32, st: &mut Stat) -> i32 { unsafe { sc!(5, fd, st as *mut _) as i32 } }
-#[inline] pub fn lseek(fd: i32, off: i64, wh: i32) -> i64 { unsafe { sc!(8, fd, off, wh) as i64 } }
+#[inline] pub fn seek(fd: i32, off: i64, wh: i32) -> i64 { unsafe { rt::call(8, fd as usize, off as usize, wh as usize, 0, 0, 0) as i64 } }
+#[inline] pub fn lseek(fd: i32, off: i64, wh: i32) -> i64 { rt::ret(seek(fd, off, wh) as isize) as i64 }
+#[inline] pub fn getpgrp() -> i32 { unsafe { sc!(111) as i32 } }
+#[inline] pub fn getsid(pid: i32) -> i32 { unsafe { sc!(124, pid) as i32 } }
 #[inline] pub fn getpid() -> i32 { unsafe { sc!(39) as i32 } }
 #[inline] pub fn kill(p: i32, s: i32) -> i32 { unsafe { sc!(62, p, s) as i32 } }
 #[inline] pub fn uname(buf: &mut [[u8; 65]; 6]) -> i32 { unsafe { sc!(63, buf as *mut _) as i32 } }
@@ -73,6 +76,11 @@ syscalls! {
 #[inline] pub fn poll(p: &mut [Pollfd], t: i32) -> i32 { unsafe { sc!(7, p.as_mut_ptr(), p.len(), t) as i32 } }
 impl Pollfd {
     pub fn poll(&mut self, timeout: i32) -> i32 { poll(core::slice::from_mut(self), timeout) }
+}
+pub fn total_ram() -> Option<usize> {
+    // Linux x86-64 sysinfo, totalram in units of mem_unit.
+    let mut info = [0usize; 14];
+    (unsafe { sc!(99, info.as_mut_ptr()) } == 0).then(|| info[4].saturating_mul(info[13] as u32 as usize))
 }
 pub fn getgroups(g: &mut [u32]) -> i32 { unsafe { sc!(115, g.len(), g.as_mut_ptr()) as i32 } }
 pub fn getrandom(b: &mut [u8]) -> isize { unsafe { sc!(318, b.as_mut_ptr(), b.len(), 0) } }
@@ -215,8 +223,20 @@ pub fn limit(resource: i32) -> Option<u64> {
     let mut pair = [0; 2];
     (getrlimit(resource, &mut pair) == 0).then_some(pair[0])
 }
-fn terminated(p: &[u8]) -> alloc::borrow::Cow<'_, [u8]> {
+pub(crate) fn terminated(p: &[u8]) -> alloc::borrow::Cow<'_, [u8]> {
     if p.last() == Some(&0) { p.into() } else { cstr(p).into() }
+}
+pub fn chmod_at(dir: i32, path: &[u8], mode: u32, flags: usize) -> isize {
+    unsafe { rt::call(if flags == 0 { 268 } else { 452 }, dir as usize, terminated(path).as_ptr() as usize, mode as usize, flags, 0, 0) }
+}
+pub fn chown_at(dir: i32, path: &[u8], uid: u32, gid: u32, flags: usize) -> isize {
+    unsafe { rt::call(260, dir as usize, terminated(path).as_ptr() as usize, uid as usize, gid as usize, flags, 0) }
+}
+pub fn fchmod(fd: i32, mode: u32) -> Result<(), i32> {
+    crate::fs::check(unsafe { rt::call(91, fd as usize, mode as usize, 0, 0, 0, 0) }).map(drop)
+}
+pub fn fchown(fd: i32, uid: u32, gid: u32) -> Result<(), i32> {
+    crate::fs::check(unsafe { rt::call(93, fd as usize, uid as usize, gid as usize, 0, 0, 0) }).map(drop)
 }
 pub fn faccessat(dir: i32, path: &[u8], mode: i32, flags: i32) -> i32 {
     unsafe { sc!(if flags == 0 { 269 } else { 439 }, dir, terminated(path).as_ptr(), mode, flags) as i32 }
@@ -339,10 +359,17 @@ pub fn visit(dir: &[u8], mut f: impl FnMut(&[u8], u8)) -> Result<(), i32> {
 }
 /// A folder's raw entries; on an error, those before it.
 pub fn list(fd: i32) -> Result<Vec<u8>, (Vec<u8>, i32)> {
-    let mut l = vec![0; 4096];
+    list_bounded(fd, usize::MAX)
+}
+pub(crate) fn list_bounded(fd: i32, limit: usize) -> Result<Vec<u8>, (Vec<u8>, i32)> {
+    // getdents64 can leave padding untouched even within its returned size.
+    let mut l = vec![0; limit.min(4096)];
     let mut at = 0;
     loop {
-        if l.len() - at < 1024 { l.resize(l.len() * 2, 0); }
+        if l.len() - at < 512 {
+            if limit - at < 512 { l.truncate(at); return Err((l, 75)); }
+            l.resize(limit.min(l.len() * 2), 0);
+        }
         match getdents(fd, &mut l[at..]) {
             Ok(0) => { l.truncate(at); return Ok(l); }
             Ok(n) => at += n,

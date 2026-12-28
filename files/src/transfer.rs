@@ -1,18 +1,9 @@
 // cp, mv and install. Only option parsing and inspection can hand a call to GNU.
+#![forbid(unsafe_code)]
 use crate::{Backup, die, named, say, usage1};
 use alloc::collections::{BTreeMap, BTreeSet};
 use bare::{cli, prelude::*, rt, sys::{self, Stat, S_IFDIR as DIR, S_IFREG as REG}};
 
-macro_rules! call {
-    ($n:expr, $a:expr) => { call!($n, $a, 0) };
-    ($n:expr, $a:expr, $b:expr) => { call!($n, $a, $b, 0) };
-    ($n:expr, $a:expr, $b:expr, $c:expr) => { call!($n, $a, $b, $c, 0) };
-    ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr) => { call!($n, $a, $b, $c, $d, 0) };
-    ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr) => { call!($n, $a, $b, $c, $d, $e, 0) };
-    ($n:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr) => {
-        unsafe { rt::call($n, $a as usize, $b as usize, $c as usize, $d as usize, $e as usize, $f as usize) }
-    };
-}
 mod args;
 mod attrs;
 mod backup;

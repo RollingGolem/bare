@@ -7,27 +7,7 @@ const DEFAULT_ACL: &[u8] = b"system.posix_acl_default\0";
 #[derive(PartialEq)]
 pub enum Target { New, Existing, Parent }
 
-/// Linux bounds both the names list and each attribute at 64 KiB.
-fn read_attr(buf: &mut Vec<u8>, read: impl Fn(*mut u8, usize) -> isize) -> Io<()> {
-    buf.clear();
-    loop {
-        let r = read(buf.as_mut_ptr(), buf.capacity());
-        if r == -34 && buf.capacity() < 65536 { buf.reserve(65536); continue; }
-        check(r)?;
-        if r as usize > buf.capacity() { return Err(34); }
-        unsafe { buf.set_len(r as usize); }
-        return Ok(());
-    }
-}
-// Linux rejects O_PATH in f*xattr. Its proc entry still names the pinned inode.
-fn proc_fd(fd: i32) -> Vec<u8> { format!("/proc/self/fd/{fd}\0").into_bytes() }
-fn get(fd: i32, key: &[u8], buf: &mut Vec<u8>) -> Io<()> {
-    read_attr(buf, |p, n| {
-        let r = if key.is_empty() { call!(196, fd, p, n) } else { call!(193, fd, key.as_ptr(), p, n) };
-        if r != -9 { return r; }
-        if key.is_empty() { call!(194, proc_fd(fd).as_ptr(), p, n) } else { call!(191, proc_fd(fd).as_ptr(), key.as_ptr(), p, n) }
-    })
-}
+use bare::fs::attrs::{load as get, set};
 pub type Policy = Vec<(bare::pattern::Pat, bool)>;
 pub fn policy() -> Option<Policy> {
     let conf = sys::read_file(b"/etc/xattr.conf").ok()?;
@@ -42,13 +22,8 @@ pub fn policy() -> Option<Policy> {
     }
     Some(rules)
 }
-fn set(fd: &Fd, key: &[u8], value: &[u8]) -> Io<()> {
-    let r = call!(190, fd.0, key.as_ptr(), value.as_ptr(), value.len(), 0);
-    check(if r == -9 { call!(188, proc_fd(fd.0).as_ptr(), key.as_ptr(), value.as_ptr(), value.len(), 0) } else { r })
-}
 fn clear_acl(fd: &Fd) -> Io<()> {
-    let r = call!(199, fd.0, ACL.as_ptr());
-    match check(if r == -9 { call!(197, proc_fd(fd.0).as_ptr(), ACL.as_ptr()) } else { r }) { Err(61 | 95) => Ok(()), r => r }
+    match bare::fs::attrs::remove(fd, ACL) { Err(61 | 95) => Ok(()), r => r }
 }
 fn attributes(input: &Fd, output: &Fd, dst: &Path, f: &Flags, rules: &Policy) -> Done {
     let mut keys = Vec::with_capacity(512);
@@ -92,14 +67,11 @@ impl Run {
         let mut v = Vec::with_capacity(256);
         if let Some(fd) = fd.filter(|_| !follow) { let _ = get(fd.0, LABEL, &mut v); }
         else {
-            let _ = read_attr(&mut v, |p, n| {
-                let args = [p as u64, n as u64];
-                call!(464, src.dir, src.ptr(), 0x100, LABEL.as_ptr(), args.as_ptr(), 16)
-            });
+            let _ = bare::fs::attrs::nofollow(src.dir, src.path(), LABEL, &mut v);
         }
         if v == self.label { return Ok(()); }
         let attr = Path::new(b"/proc/thread-self/attr/fscreate");
-        let r = attr.open(sys::O_WRONLY, 0).and_then(|out| check(call!(1, out.0, v.as_ptr(), v.len())));
+        let r = attr.open(sys::O_WRONLY, 0).and_then(|out| if sys::write(out.0, &v) < 0 { Err(sys::errno()) } else { Ok(()) });
         match r {
             Ok(()) => self.label = v,
             Err(e) if !self.label.is_empty() => return Err(src.err(b"cannot change creation context for", e)),

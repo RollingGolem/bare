@@ -80,7 +80,10 @@ extern "C" fn child(s: *mut c_void) -> i32 {
         if let Err(e) = sys::fchdir(s.dir) { s.error = e; return 127; }
     }
     for (k, &fd) in s.io.iter().enumerate() {
-        if fd >= 0 && fd != k as i32 && sys::dup2(fd, k as i32) < 0 { s.error = sys::errno(); return 127; }
+        if fd < 0 { continue; }
+        // A CLOEXEC pipe can land directly on a closed standard descriptor.
+        let r = if fd == k as i32 { sys::fcntl(fd, sys::F_SETFD, 0) } else { sys::dup2(fd, k as i32) };
+        if r < 0 { s.error = sys::errno(); return 127; }
     }
     let mut why = sys::ENOENT;
     let run = |p: *const u8, v: &[*const u8]| {

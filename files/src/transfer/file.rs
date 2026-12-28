@@ -162,8 +162,9 @@ fn link_error(src: &Path, dst: &Path, symbolic: bool, e: i32) {
 
 /// Make a replacement link alongside the old name, then install it atomically.
 fn replace_link(dst: &Path, make: impl Fn(&Path) -> Io<()>) -> Io<()> {
-    let mut n = 0u64;
-    if call!(318, &mut n as *mut _, 8, 0) != 8 { return Err(5); }
+    let mut bytes = [0; 8];
+    if sys::getrandom(&mut bytes) != 8 { return Err(5); }
+    let n = u64::from_ne_bytes(bytes);
     let mut tmp = Path::new(parent(dst.rel())).child(CWD, format!(".cp-{n:x}").as_bytes());
     tmp.dir = dst.dir;
     make(&tmp)?;

@@ -1,6 +1,6 @@
 // Keep both the input and its directory pinned while the script runs.
 use alloc::borrow::Cow;
-use bare::{cli, fs::{self, Fd, Io, CWD}, path, prelude::*, rt, sys};
+use bare::{cli, fs::{self, Fd, Io, CWD}, path, prelude::*, sys};
 
 pub fn follow(file: &'static [u8]) -> Cow<'static, [u8]> {
     let mut p = Cow::Borrowed(file);
@@ -29,25 +29,21 @@ fn backup(f: &[u8], suffix: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-const NOREPLACE: usize = 1;
-fn rename(dir: i32, from: &[u8], to_dir: i32, to: &[u8], flags: usize) -> Io<()> {
-    fs::check(unsafe { rt::call(316, dir as usize, sys::cstr(from).as_ptr() as usize, to_dir as usize, sys::cstr(to).as_ptr() as usize, flags, 0) }).map(drop)
-}
-
+use fs::rename;
+const NOREPLACE: u32 = 1;
 const EFTYPE: i32 = 134;
 fn regular(dir: i32, path: &[u8], flags: i32) -> Io<Fd> {
     let mode = if flags & sys::O_CREAT == 0 { 0 } else { 0o666 };
-    let name = sys::cstr(path);
-    // OPENAT2_REGULAR rejects devices and FIFOs before opening them.
-    let how = [(flags | sys::O_CLOEXEC) as u64 | 1 << 32, mode, 0];
-    let fd = unsafe { rt::call(437, dir as usize, name.as_ptr() as usize, how.as_ptr() as usize, 24, 0, 0) };
-    if !matches!(fd, -22 | -38) { return fs::check(fd).map(|n| Fd(n as i32)); }
-    if let Ok(s) = sys::stat_at(dir, &name, true) {
+    match fs::open2(dir, path, flags as u64 | fs::REGULAR, mode, 0) {
+        Err(22 | 38) => (),
+        r => return r,
+    }
+    if let Ok(s) = sys::stat_at(dir, path, true) {
         if fs::kind(&s) != sys::S_IFREG {
             return Err(if fs::kind(&s) == sys::S_IFDIR && mode != 0 { 21 } else { EFTYPE });
         }
     }
-    fs::open(dir, path, flags | 0o4400, mode as u32) // O_NONBLOCK | O_NOCTTY
+    fs::open(dir, path, flags | 0o4400, mode) // O_NONBLOCK | O_NOCTTY
 }
 
 fn copy(src: &Fd, dir: i32, path: &[u8], expected: Option<fs::Id>) -> Io<()> {
@@ -75,32 +71,29 @@ fn copy(src: &Fd, dir: i32, path: &[u8], expected: Option<fs::Id>) -> Io<()> {
 }
 
 fn attr(fd: i32, name: &[u8]) -> Io<Vec<u8>> {
-    let mut v = Vec::<u8>::with_capacity(256);
-    loop {
-        let n = unsafe { rt::call(193, fd as usize, name.as_ptr() as usize, v.as_mut_ptr() as usize, v.capacity(), 0, 0) };
-        if matches!(n, -61 | -95) { return Ok(vec![]); }
-        if n == -34 && v.capacity() < 65536 { v.reserve(65536); continue; }
-        unsafe { v.set_len(fs::check(n)?) };
-        return Ok(v);
+    let mut v = Vec::new();
+    match fs::attrs::load(fd, name, &mut v) {
+        Ok(()) | Err(61 | 95) => Ok(v),
+        Err(e) => Err(e),
     }
 }
 
 fn permissions(src: &Fd, dst: &Fd, st: &sys::Stat, nonempty: bool) -> Io<()> {
-    let owner = unsafe { rt::call(93, dst.0 as usize, st.uid as usize, st.gid as usize, 0, 0, 0) };
-    if owner < 0 { unsafe { rt::call(93, dst.0 as usize, usize::MAX, st.gid as usize, 0, 0, 0); } }
+    let owner = sys::fchown(dst.0, st.uid, st.gid);
+    if owner.is_err() { let _ = sys::fchown(dst.0, u32::MAX, st.gid); }
     let mut mode = st.mode & 0o7777;
-    if nonempty || owner < 0 { mode &= if mode & 0o010 != 0 { !0o6000 } else { !0o4000 }; }
+    if nonempty || owner.is_err() { mode &= if mode & 0o010 != 0 { !0o6000 } else { !0o4000 }; }
     for name in [b"security.selinux\0".as_slice(), b"system.posix_acl_access\0"] {
         let v = attr(src.0, name)?;
         if v.is_empty() && name == b"security.selinux\0" { continue; }
         if attr(dst.0, name)? == v { continue; }
         if !v.is_empty() {
-            fs::check(unsafe { rt::call(190, dst.0 as usize, name.as_ptr() as usize, v.as_ptr() as usize, v.len(), 0, 0) })?;
+            fs::attrs::set(dst, name, &v)?;
         } else if name.starts_with(b"system.") {
-            fs::check(unsafe { rt::call(199, dst.0 as usize, name.as_ptr() as usize, 0, 0, 0, 0) })?;
+            fs::attrs::remove(dst, name)?;
         }
     }
-    fs::check(unsafe { rt::call(91, dst.0 as usize, mode as usize, 0, 0, 0, 0) }).map(drop)
+    sys::fchmod(dst.0, mode)
 }
 
 struct Temp { dir: Fd, path: Vec<u8>, linked: Option<fs::Id> }

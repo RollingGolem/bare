@@ -173,8 +173,7 @@ impl Names {
                 let s = sys::do_fstat(fd).unwrap_or_else(|| file_error(&name, sys::errno()));
                 if self.input == Some((s.dev, s.ino)) { die(1, &[&named(&name), b" would overwrite input; aborting"]); }
                 if s.mode & sys::S_IFMT == sys::S_IFREG {
-                    let r = unsafe { rt::call(77, fd as usize, 0, 0, 0, 0, 0) }; // ftruncate
-                    if r != 0 { file_error(&name, -r as i32); }
+                    if let Err(e) = bare::fs::truncate(fd, 0) { file_error(&name, e); }
                 }
             }
         }

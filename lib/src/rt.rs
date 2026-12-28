@@ -103,7 +103,7 @@ pub unsafe fn call(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f
 }
 /// Turns a kernel result into the C convention: -1 with errno set.
 #[inline]
-pub unsafe fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { crate::sys::set_errno(-r as i32); -1 } else { r } }
+pub fn ret(r: isize) -> isize { if r as usize > -4096isize as usize { crate::sys::set_errno(-r as i32); -1 } else { r } }
 // Initial stack strings are NUL-terminated and immutable for the life of the process.
 pub fn envp() -> *const *const u8 { unsafe { ENVP } }
 fn variables(first: Option<u8>) -> impl Iterator<Item = &'static [u8]> {

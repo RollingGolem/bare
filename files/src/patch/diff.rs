@@ -175,9 +175,7 @@ impl Body {
             let mut pos = start;
             // Let copy_file_range share aligned extents where the filesystem supports it.
             if start % 4096 == 0 && end - start >= BLOCK {
-                let mut off = start;
-                let n = unsafe { rt::call(326, src as usize, &mut off as *mut _ as usize, fd as usize, 0, end - start, 0) };
-                if n > 0 { pos += n as usize; }
+                pos += fs::copy_range(src, fd, Some(start), end - start).max(0) as usize;
             }
             pos += fs::send(src, fd, pos, end - pos)?;
             if pos < end {

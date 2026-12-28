@@ -1,4 +1,5 @@
 //! Preflight the entire patch before consuming stdin, publishing files or reporting progress.
+#![forbid(unsafe_code)]
 use bare::{cli, fs::{self, Fd, Io, CWD}, path, prelude::*, quote::{quote, Style}, rt, sys::{self, Stat}};
 
 mod diff;

@@ -78,7 +78,7 @@ impl Change {
         };
         let Some(size) = size else { say(&[b"overflow extending size of file ", &named(file)]); return false; };
         let size = size.max(0);
-        if let Err(e) = result(unsafe { rt::call(77, fd as usize, size as usize, 0, 0, 0, 0) }) {
+        if let Err(e) = bare::fs::truncate(fd, size) {
             say(&[b"failed to truncate ", &named(file), b" at ", size.to_string().as_bytes(), b" bytes: ", &sys::strerr(e)]); return false;
         }
         true

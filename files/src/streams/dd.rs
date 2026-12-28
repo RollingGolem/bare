@@ -254,8 +254,7 @@ impl Config {
 }
 
 fn truncate(end: usize) -> Result<(), i32> {
-    let r = unsafe { rt::call(77, 1, end, 0, 0, 0, 0) };
-    if r < 0 { Err(-r as i32) } else { Ok(()) }
+    bare::fs::truncate(1, end as i64)
 }
 
 // Keep nocache's working set bounded. At EOF an empty length includes the rest of the file.
@@ -264,8 +263,7 @@ fn discard(fd: i32, total: usize, pending: usize, size: usize) -> Result<(), i32
     let end = sys::lseek(fd, 0, 1);
     if end < 0 { return Err(sys::errno()); }
     let start = if size == 0 && total < CACHE_CHUNK { 0 } else { (end as usize).saturating_sub(pending) };
-    let r = unsafe { rt::call(221, fd as usize, start, size, 4, 0, 0) }; // POSIX_FADV_DONTNEED
-    if r < 0 { Err(-r as i32) } else { Ok(()) }
+    bare::fs::discard(fd, start, size)
 }
 fn release(fd: i32, total: usize, added: usize) {
     let pending = added + (total - added) % CACHE_CHUNK;
@@ -284,11 +282,11 @@ fn aligned(mem: &mut [u8], n: usize) -> &mut [u8] {
 
 fn zero(b: &[u8]) -> bool {
     #[target_feature(enable = "avx2")]
-    unsafe fn all_zero(chunks: &[[u8; 128]]) -> bool {
+    fn all_zero(chunks: &[[u8; 128]]) -> bool {
         use core::arch::x86_64::*;
         chunks.iter().all(|c| {
-            let load = |i| _mm256_loadu_si256(c.as_ptr().add(i).cast());
-            let x = _mm256_or_si256(_mm256_or_si256(load(0), load(32)), _mm256_or_si256(load(64), load(96)));
+            let load = |i| bare::simd::load32(&c.as_chunks::<32>().0[i]);
+            let x = _mm256_or_si256(_mm256_or_si256(load(0), load(1)), _mm256_or_si256(load(2), load(3)));
             _mm256_testz_si256(x, x) != 0
         })
     }

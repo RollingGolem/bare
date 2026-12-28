@@ -176,9 +176,10 @@ fn skip(fd: i32, mut n: u64, eol: u8, b: &mut Buf) -> Result<(), i32> {
 }
 /// Follows the files. The kernel says when something may have happened; then everything is looked at.
 fn watch(mut files: Vec<File>, by_name: bool, retry: bool, pids: &[i32], wait: i32, heads: bool, mut first: bool) {
-    let note = unsafe { rt::call(294, 0o2004000, 0, 0, 0, 0, 0) } as i32; // inotify_init1, CLOEXEC|NONBLOCK
+    let watch = bare::fs::inotify().unwrap_or(bare::fs::Fd(-1));
+    let note = watch.0;
     // MODIFY|ATTRIB|DELETE_SELF|MOVE_SELF on files; for names also what happens in their folders
-    let add = |p: &[u8], mask: usize| unsafe { rt::call(254, note as usize, sys::cstr(p).as_ptr() as usize, mask, 0, 0, 0) >= 0 };
+    let add = |p: &[u8], mask| bare::fs::watch(note, p, mask).is_ok();
     let mut all = note >= 0;
     for f in &files {
         if f.name == b"-" { all = false; continue; }

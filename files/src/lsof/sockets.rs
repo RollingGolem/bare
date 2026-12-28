@@ -240,8 +240,7 @@ impl Tables {
         if !self.data.contains_key(&ino) {
             // The socket inode exposes the protocol without a network request or a TCP table walk.
             let mut buf = [0u8; 32];
-            let n = unsafe { rt::call(191, sys::cstr(link).as_ptr() as usize, c"system.sockprotoname".as_ptr() as usize,
-                buf.as_mut_ptr() as usize, buf.len(), 0, 0) };
+            let n = sys::getxattr(link, true, b"system.sockprotoname\0", &mut buf);
             let (bit, path, protocol, v6): (u8, Arg, Arg, _) = match buf.get(..n as usize)?.strip_suffix(&[0])? {
                 UNIX | b"UNIX-STREAM" => (1, b"/proc/net/unix", UNIX, false),
                 TCP => (2, b"/proc/net/tcp", TCP, false), b"TCPv6" => (4, b"/proc/net/tcp6", TCP, true),

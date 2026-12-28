@@ -260,15 +260,15 @@ impl Links {
     }
 }
 
-fn rename(d: i32, a: &[u8], b: &[u8], flags: usize) -> Result<i32, i32> {
-    result(unsafe { rt::call(316, d as usize, a.as_ptr() as usize, d as usize, b.as_ptr() as usize, flags, 0) })
+fn rename(d: i32, a: &[u8], b: &[u8], flags: u32) -> Result<(), i32> {
+    bare::fs::rename(d, a, d, b, flags)
 }
 
 struct Destination<'a> { d: i32, dest: &'a [u8], old: &'a sys::Stat, display: &'a [u8], private: Option<u32> }
 // Publish a finished link atomically. An exchange keeps the old name available
 // for rollback after a prompt or if the requested backup fails.
 fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive: bool, backup: Option<&BackupName>,
-           random: &mut temp::Random, make: impl Fn(&[u8]) -> Result<i32, i32>) -> Result<(), (i32, bool)> {
+           random: &mut temp::Random, make: impl Fn(&[u8]) -> Result<(), i32>) -> Result<(), (i32, bool)> {
     let Destination { d, dest, old, display, private } = dst;
     let matches = |p, s| sys::stat_at(d, p, false).is_ok_and(|cur| same(&cur, s));
     if backup.is_none() && source.is_some_and(|s| same(s, old)) {
@@ -296,7 +296,7 @@ fn replace(dst: Destination, source: Option<&sys::Stat>, src: &[u8], interactive
     if !exchange { return Ok(()); }
     let saved = if !matches(&tmp, old) || !matches(dest, &new) { Err(ESTALE) }
         else if let Some((name, numbered)) = backup {
-            if name == dest { Err(EEXIST) } else { rename(d, &tmp, name, *numbered as usize) } // RENAME_NOREPLACE
+            if name == dest { Err(EEXIST) } else { rename(d, &tmp, name, *numbered as u32) } // RENAME_NOREPLACE
         } else { unlinkat(d, &tmp, false) };
     if let Err(e) = saved {
         if matches(dest, &new) && rename(d, &tmp, dest, 2).is_ok() { cleanup(); }

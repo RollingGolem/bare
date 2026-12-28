@@ -1,10 +1,11 @@
+#![forbid(unsafe_code)]
 // chmod visits directories on the way in, chown and chgrp on the way out.
 mod bits;
 mod owner;
 
 use crate::{about, die, named, prefix, say, usage1};
 use alloc::collections::BTreeSet;
-use bare::{cli::{self, Long, Options, Out}, prelude::*, quote::{quote, Style}, rt, sys::{self, Stat}};
+use bare::{cli::{self, Long, Options, Out}, prelude::*, quote::{quote, Style}, sys::{self, Stat}};
 use bare::fs::{Fd, Id, id, CWD, PATH, DIRECTORY};
 use bits::Mode;
 use owner::{Accounts, Outcome::*, Owner, Pair, ANY};
@@ -108,7 +109,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         if !recursive && links == b'P' && deref.is_none() { cli::original(args); }
         if recursive || deref == Some(false) {
             // Probe fchmodat2 with an invalid descriptor before changing anything.
-            if unsafe { rt::call(452, usize::MAX, b"\0".as_ptr() as usize, 0, NOFOLLOW | EMPTY, 0, 0) } != -9 { cli::original(args); }
+            if sys::chmod_at(-1, b"\0", 0, NOFOLLOW | EMPTY) != -9 { cli::original(args); }
         }
     }
     let group = tool == b"chgrp";
@@ -276,8 +277,8 @@ impl Run {
                 return;
             }
             let Ok(pin) = file.open(PATH) else { return; };
-            let mut s: Stat = unsafe { core::mem::zeroed() };
-            if unsafe { rt::call(5, pin.0 as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) } != 0 || s.mode & sys::S_IFMT != sys::S_IFREG || s.nlink != 1 { return; }
+            let Ok(s) = pin.stat() else { return };
+            if s.mode & sys::S_IFMT != sys::S_IFREG || s.nlink != 1 { return; }
             // A kernel directory entry has a spare seek cookie. Preserve failures in directory order.
             let r = if from.matches(&s) { dest.set(file.pinned(&pin)) } else { 0 };
             e[8..16].copy_from_slice(&r.to_ne_bytes());

@@ -65,7 +65,7 @@ pub(super) fn run(args: Args) -> i32 {
     if !foreground {
         // Never broadcast into the caller's group, even if setpgid is denied.
         let r = unsafe { rt::ret(rt::call(109, 0, 0, 0, 0, 0, 0)) };
-        if r < 0 && unsafe { rt::call(111, 0, 0, 0, 0, 0, 0) != sys::getpid() as isize } {
+        if r < 0 && sys::getpgrp() != sys::getpid() {
             die(125, &[b"cannot create process group: ", &sys::strerr(sys::errno())]);
         }
     }

@@ -493,16 +493,14 @@ impl Run {
         self.flush_trace();
         for d in &mut self.outs { d.flush(); }
         let mut o = vec![];
-        let mut p = [0i32; 2];
-        unsafe {
-            if sys::pipe2(&mut p, 0) < 0 { return o; }
-            let pid = sys::fork();
-            if pid == 0 { sys::dup2(p[1], 1); sys::close(p[0]); sys::close(p[1]); let c = sys::cstr(c); sys::execve(b"/bin/sh\0".as_ptr(), [b"sh\0".as_ptr(), b"-c\0".as_ptr(), c.as_ptr(), core::ptr::null()].as_ptr(), rt::envp()); sys::_exit(127); }
-            sys::close(p[1]);
-            let _ = sys::read_all(p[0], &mut o);
-            sys::close(p[0]);
-            sys::waitpid(pid, &mut 0, 0);
-        }
+        let Some((from, to)) = sys::pipe() else { return o };
+        let pid = bare::proc::start_exact(core::iter::once(b"/bin/sh".as_slice()), &[b"sh", b"-c", c], [-1, to]);
+        sys::close(to);
+        if let Ok(pid) = pid {
+            let _ = sys::read_all(from, &mut o);
+            sys::close(from);
+            bare::proc::wait(pid);
+        } else { sys::close(from); }
         o
     }
 

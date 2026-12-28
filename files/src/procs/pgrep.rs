@@ -113,8 +113,8 @@ fn numbers(a: Arg, kind: u8, args: Args) -> Vec<u32> {
             }
         };
         let n = match (kind, n) {
-            (b'g', 0) => unsafe { rt::call(111, 0, 0, 0, 0, 0, 0) as u32 }, // getpgrp
-            (b's', 0) => unsafe { rt::call(124, 0, 0, 0, 0, 0, 0) as u32 }, // getsid
+            (b'g', 0) => sys::getpgrp() as u32,
+            (b's', 0) => sys::getsid(0) as u32,
             _ => n,
         };
         v.push(n);

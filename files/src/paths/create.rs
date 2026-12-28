@@ -67,9 +67,7 @@ fn mode(s: &[u8], dir: bool, mask: u32) -> Option<Mode> {
 }
 
 // fchmodat2 on a pinned descriptor also works on a directory with mode 000.
-fn set_mode(fd: i32, bits: u32) -> Result<i32, i32> {
-    result(unsafe { rt::call(452, fd as usize, c"".as_ptr() as usize, bits as usize, AT_EMPTY_PATH, 0, 0) })
-}
+use bare::fs::chmod as set_mode;
 impl Mode {
     fn initial(&self) -> u32 {
         // Avoid granting group/other write access before the special bits are set.
@@ -231,6 +229,6 @@ fn node(p: &[u8], mode: &Mode, kind: u32, dev: Option<u32>) -> Result<(), i32> {
     let dev = dev.ok_or(22)?;
     let (d, leaf) = if mode.change != 0 { parent(p)? } else { (Fd(CWD), p) };
     let name = sys::cstr(leaf);
-    result(unsafe { rt::call(259, d.0 as usize, name.as_ptr() as usize, (kind | mode.bits) as usize, dev as usize, 0, 0) })?;
+    bare::fs::mknod(d.0, &name, kind | mode.bits, dev as u64)?;
     mode.finish(d.0, &name, kind)
 }

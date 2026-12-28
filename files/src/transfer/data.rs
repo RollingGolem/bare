@@ -15,11 +15,10 @@ impl Data {
     }
     pub fn copy(&mut self, f: &Flags, src: &Path, dst: &Path, s: &Stat, a: &Fd, b: &Fd) -> Done {
         if f.reflink != When::Never {
-            let r = call!(16, b.0, 0x40049409, a.0); // FICLONE
-            if r == 0 { self.cloned = b"yes"; return Ok(()); }
+            let Err(e) = bare::fs::clone_file(a.0, b.0) else { self.cloned = b"yes"; return Ok(()); };
             self.cloned = UNSUPPORTED;
-            if f.reflink == When::Always || matches!(-r, 5 | 12 | 28 | 122) {
-                return fail(&[b"failed to clone ", &dst.q(), b" from ", &src.q(), b": ", &sys::strerr(-r as i32)]);
+            if f.reflink == When::Always || matches!(e, 5 | 12 | 28 | 122) {
+                return fail(&[b"failed to clone ", &dst.q(), b" from ", &src.q(), b": ", &sys::strerr(e)]);
             }
         }
         self.bytes(f, s, a, b).map_err(|(read, e)| {
@@ -36,7 +35,7 @@ impl Data {
             let mut end = i64::MAX;
             if holes {
                 if pos == s.size { break; }
-                let next = call!(8, a.0, pos, 3) as i64; // SEEK_DATA
+                let next = sys::seek(a.0, pos, 3); // SEEK_DATA
                 if next < 0 && next != -6 {
                     if pos != 0 { return Err((true, -next as i32)); }
                     holes = false;
@@ -53,7 +52,7 @@ impl Data {
                             let size = a.stat().map_err(|e| (true, e))?.size.min(s.size);
                             return b.truncate(size).map_err(|e| (false, e));
                         }
-                        let hole = call!(8, a.0, next, 4) as i64; // SEEK_HOLE
+                        let hole = sys::seek(a.0, next, 4); // SEEK_HOLE
                         if hole <= next { return Err((true, if hole < 0 { -hole as i32 } else { 5 })); }
                         seek(a, next).map_err(|e| (true, e))?;
                         if next != pos { seek(b, next).map_err(|e| (false, e))?; }
@@ -64,7 +63,7 @@ impl Data {
             }
             if !zeros && f.reflink != When::Never && self.offload != UNSUPPORTED {
                 while pos < end {
-                    let n = call!(326, a.0, 0, b.0, 0, (end - pos).min(1 << 30), 0); // copy_file_range
+                    let n = bare::fs::copy_range(a.0, b.0, None, (end - pos).min(1 << 30) as usize);
                     if n == -4 { continue; }
                     if n < 0 {
                         if matches!(-n, 5 | 12 | 27 | 28 | 122) { return Err((false, -n as i32)); }
@@ -94,7 +93,7 @@ impl Data {
         Ok(())
     }
 }
-fn seek(fd: &Fd, pos: i64) -> Io<()> { check(call!(8, fd.0, pos, 0)) }
+fn seek(fd: &Fd, pos: i64) -> Io<()> { bare::fs::check(sys::seek(fd.0, pos, 0) as isize).map(drop) }
 fn fill(fd: &Fd, mut n: i64) -> Io<()> {
     let zero = vec![0u8; BLOCK];
     while n > 0 { let k = (n as usize).min(BLOCK); sys::write_all(fd.0, &zero[..k])?; n -= k as i64; }

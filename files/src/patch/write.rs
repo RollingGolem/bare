@@ -7,20 +7,15 @@ pub(super) struct Staged<'a> {
 
 // Accept only ordinary files with no extra attributes except an identical SELinux label.
 fn label(fd: i32, buf: &mut [u8; 512]) -> Option<&[u8]> {
-    let n = fs::check(unsafe { rt::call(196, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) }).ok()?;
+    let n = fs::attrs::get(fd, b"", buf).ok()?;
     if n == 0 { return Some(&[]); }
     if &buf[..n] != b"security.selinux\0" { return None; }
-    let n = fs::check(unsafe { rt::call(193, fd as usize, c"security.selinux".as_ptr() as usize,
-        buf.as_mut_ptr() as usize, buf.len(), 0, 0) }).ok()?;
+    let n = fs::attrs::get(fd, b"security.selinux\0", buf).ok()?;
     Some(&buf[..n])
 }
 
 fn attributes(fd: i32) -> Option<(u64, [u32; 7])> {
-    let mut flags = 0u64;
-    let mut x = [0; 7];
-    // FS_IOC_GETFLAGS and FS_IOC_FSGETXATTR, including the project ID.
-    fs::check(unsafe { rt::call(16, fd as usize, 0x80086601, &mut flags as *mut _ as usize, 0, 0, 0) }).ok()?;
-    fs::check(unsafe { rt::call(16, fd as usize, 0x801c581f, x.as_mut_ptr() as usize, 0, 0, 0) }).ok()?;
+    let (flags, mut x) = fs::attrs::flags(fd).ok()?;
     x[2] = 0; // extent count
     Some((flags, x))
 }
@@ -48,9 +43,9 @@ pub(super) fn stage<'a>(dir: &'a Fd, name: &'a [u8], files: &'a [Patched<'a>], o
     let tmp = fs::open(dir.0, b".", 0o20200000 | sys::O_WRONLY, create).ok()?; // O_TMPFILE
     if let Some(src) = src {
         // Exchange resets ctime, so watch for a same-size edit that restores mtime.
-        watch = Fd(fs::check(unsafe { rt::call(294, 0o2004000, 0, 0, 0, 0, 0) }).ok()? as i32);
+        watch = fs::inotify().ok()?;
         let fd = [&b"/proc/self/fd/"[..], bare::num::digits(src.fd.0 as u64, &mut [0; 20]), b"\0"].concat();
-        fs::check(unsafe { rt::call(254, watch.0 as usize, fd.as_ptr() as usize, 0xe, 0, 0, 0) }).ok()?;
+        fs::watch(watch.0, &fd, 0xe).ok()?;
         let s = &src.stat;
         let t = tmp.stat().ok()?;
         if (s.uid, s.gid) != (t.uid, t.gid) || attributes(src.fd.0)? != attributes(tmp.0)?
@@ -80,9 +75,8 @@ impl Staged<'_> {
         let at = |p: &[u8]| sys::stat_at(dir.0, p, false);
         let version = |s: Stat| (fs::id(&s), s.nlink, s.mode, s.uid, s.gid, s.size, s.mtime, s.mtimensec);
         let matches = |p: &[u8], s: Stat| at(p).is_ok_and(|now| version(now) == version(s));
-        let d = dir.0 as usize;
-        let swap = || fs::check(unsafe { rt::call(316, d, backup.as_ptr() as usize, d, path.as_ptr() as usize, 2, 0) }).map(drop);
-        let unlink = || fs::check(sys::unlink_at(d as i32, &backup, false) as isize).map(drop);
+        let swap = || fs::rename(dir.0, &backup, dir.0, &path, 2);
+        let unlink = || fs::unlink(dir.0, &backup, false);
 
         // Defer termination only while the scratch name is visible.
         let mask = sys::signal_mask(0, Some(&!0))?;

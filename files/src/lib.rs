@@ -165,11 +165,11 @@ fn copy_bytes(fd: i32, b: &mut Buf, mut n: u64, check_writes: bool) -> Result<()
         // A file's pages are gathered in a pipe of our own, because the reader has to wait while they go straight into its.
         let mut own = [-1i32; 2];
         if !file { sys::fcntl(1, 1031, ROOM as i32); if from == sys::S_IFREG && sys::pipe2(&mut own, sys::O_CLOEXEC) == 0 { sys::fcntl(own[1], 1031, ROOM as i32); } } // F_SETPIPE_SZ
-        let splice = |a: i32, b: i32, n: usize| unsafe { rt::call(275, a as usize, 0, b as usize, 0, n, 0) };
+        use bare::fs::splice;
         let mut any = false;
         let mut end = false;
         while n > 0 {
-            let r = if file { unsafe { rt::call(326, fd as usize, 0, 1, 0, n.min(1 << 30) as usize, 0) } } else { splice(fd, if own[1] >= 0 { own[1] } else { 1 }, n.min(ROOM) as usize) }; // copy_file_range
+            let r = if file { bare::fs::copy_range(fd, 1, None, n.min(1 << 30) as usize) } else { splice(fd, if own[1] >= 0 { own[1] } else { 1 }, n.min(ROOM) as usize) }; // copy_file_range
             // Nothing at all may also mean that this kind of file can't be copied so.
             if r <= 0 { end = r == 0 && any; break; }
             let mut left = if own[1] >= 0 { r } else { 0 };

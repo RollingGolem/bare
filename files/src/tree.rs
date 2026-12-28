@@ -79,9 +79,7 @@ impl Entry {
     fn attributes(&mut self, path: &[u8], o: &Options) {
         let p = sys::cstr(path);
         let m = self.meta.get_or_insert_default();
-        let get = |key: &[u8], buf: &mut [u8]| unsafe {
-            rt::call(191, p.as_ptr() as usize, key.as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0)
-        };
+        let get = |key: &[u8], buf: &mut [u8]| sys::getxattr(&p, true, key, buf);
         if o.acl { m.acl = get(b"system.posix_acl_access\0", &mut []) > 0; }
         if o.selinux {
             let mut buf = [0u8; 1024];

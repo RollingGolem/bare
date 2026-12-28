@@ -150,7 +150,7 @@ fn setsid(args: Args) -> i32 {
         }
     }
     if o.free.is_empty() { mistake(b"no command specified"); }
-    if fork || unsafe { rt::call(111, 0, 0, 0, 0, 0, 0) == sys::getpid() as isize } {
+    if fork || sys::getpgrp() == sys::getpid() {
         let pid = unsafe { sys::fork() };
         if pid < 0 { die(1, &[b"fork: ", &sys::strerr(sys::errno())]); }
         if pid > 0 {

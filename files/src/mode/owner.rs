@@ -1,6 +1,6 @@
 use super::{File, Report};
 use crate::named;
-use bare::{ids::{self, Names}, prelude::*, rt, sys::{self, Stat}};
+use bare::{ids::{self, Names}, prelude::*, sys::{self, Stat}};
 
 const KEEP: u32 = u32::MAX;
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -10,7 +10,7 @@ impl From<&Stat> for Pair { fn from(s: &Stat) -> Self { Pair { uid: s.uid, gid: 
 impl Pair {
     pub fn set(self, file: File) -> isize {
         // Even when the IDs match, the kernel can clear set-ID bits and file capabilities.
-        unsafe { rt::call(260, file.fd as usize, file.name.as_ptr() as usize, self.uid as usize, self.gid as usize, file.flags, 0) } // fchownat
+        sys::chown_at(file.fd, file.name, self.uid, self.gid, file.flags)
     }
     pub fn matches(self, s: &Stat) -> bool {
         (self.uid == KEEP || self.uid == s.uid) && (self.gid == KEEP || self.gid == s.gid)

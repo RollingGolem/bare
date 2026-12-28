@@ -1,5 +1,7 @@
 // File and directory changes. Only preflight may hand the invocation back.
+#![forbid(unsafe_code)]
 use crate::*;
+use bare::fs::{mkdir as mkdirat, unlink as unlinkat};
 use bare::cli::{Long, Options};
 use bare::fs::{Fd, Id, id, CWD, DIRECTORY as O_DIRECTORY, PATH as O_PATH, SYM as S_IFLNK};
 
@@ -51,17 +53,17 @@ fn join(dir: &[u8], file: &[u8]) -> Vec<u8> {
     [dir, sep, file].concat()
 }
 fn same(a: &sys::Stat, b: &sys::Stat) -> bool { id(a) == id(b) }
-fn result(r: isize) -> Result<i32, i32> { if r < 0 { Err(-r as i32) } else { Ok(r as i32) } }
 // An invalid descriptor tests the flag support without touching a file.
 fn access_supported() -> bool {
     sys::faccessat(-1, b"\0", 0, AT_EMPTY_PATH as i32 | 0x200) < 0 && sys::errno() == EBADF
 }
 
 fn openat(d: i32, p0: &[u8], flags: i32, mode: u32) -> Result<Fd, i32> {
-    let fd = Fd(result(sys::open_at(d, p0, flags | sys::O_CLOEXEC, mode) as isize)?);
+    let fd = bare::fs::open(d, p0, flags, mode)?;
     if fd.0 >= 3 { return Ok(fd); }
     // With stderr closed, an error message must never land in the file being changed.
-    result(unsafe { rt::call(72, fd.0 as usize, sys::F_DUPFD_CLOEXEC as usize, 3, 0, 0, 0) }).map(Fd)
+    let n = sys::fcntl(fd.0, sys::F_DUPFD_CLOEXEC, 3);
+    if n < 0 { Err(sys::errno()) } else { Ok(Fd(n)) }
 }
 fn pin(d: i32, p0: &[u8], expected: Id) -> Result<Fd, i32> {
     let fd = openat(d, p0, O_PATH | O_NOFOLLOW, 0)?;
@@ -74,24 +76,17 @@ fn parent(p: &[u8]) -> Result<(Fd, &[u8]), i32> {
         _ => Ok((Fd(CWD), p)),
     }
 }
-fn mkdirat(d: i32, p0: &[u8], mode: u32) -> Result<i32, i32> {
-    result(unsafe { rt::call(258, d as usize, p0.as_ptr() as usize, mode as usize, 0, 0, 0) })
-}
-fn unlinkat(d: i32, p0: &[u8], dir: bool) -> Result<i32, i32> {
-    result(sys::unlink_at(d, p0, dir) as isize)
-}
-fn linkat(src0: &[u8], d: i32, dest0: &[u8], symbolic: bool, follow: bool) -> Result<i32, i32> {
-    let (src, dst) = (src0.as_ptr() as usize, dest0.as_ptr() as usize);
-    result(unsafe { if symbolic { rt::call(266, src, d as usize, dst, 0, 0, 0) }
-                    else { rt::call(265, CWD as usize, src, d as usize, dst, if follow { 0x400 } else { 0 }, 0) } })
+fn linkat(src: &[u8], d: i32, dest: &[u8], symbolic: bool, follow: bool) -> Result<(), i32> {
+    if symbolic { bare::fs::symlink(src, d, dest) }
+    else { bare::fs::link(CWD, src, d, dest, follow) }
 }
 
 fn any_name(fd: i32, mut visit: impl FnMut(&[u8]) -> bool) -> Result<bool, i32> {
     let mut buf = [0u8; 16 << 10];
     loop {
-        let n = result(unsafe { rt::call(217, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) })?;
+        let n = sys::getdents(fd, &mut buf)?;
         if n == 0 { return Ok(false); }
-        if sys::entries(&buf[..n as usize]).any(|(_, _, p)| visit(p)) { return Ok(true); }
+        if sys::entries(&buf[..n]).any(|(_, _, p)| visit(p)) { return Ok(true); }
     }
 }
 

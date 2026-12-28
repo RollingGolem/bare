@@ -1,5 +1,6 @@
 // All changes below a directory use its open descriptor, even if the directory is renamed.
 use super::*;
+use bare::fs as os;
 
 pub use bare::fs::{Fd, CWD, DIRECTORY, PATH, SYM, Id, Io, id, kind, privileged};
 pub const NOFOLLOW: i32 = 0o400000;
@@ -12,7 +13,7 @@ pub fn parent(s: &[u8]) -> &[u8] { match rt::memrchr(trim(s), b'/') { None => b"
 pub fn relative(mut s: &[u8]) -> &[u8] { while s.starts_with(b"/") { s = &s[1..]; } s }
 pub fn leaf(s: &[u8]) -> &[u8] { cli::base(trim(s)) }
 
-pub fn check(r: isize) -> Io<()> { if r < 0 { Err(-r as i32) } else { Ok(()) } }
+
 
 /// One NUL-terminated path, with the suffix relative to dir at off.
 #[derive(Clone)]
@@ -44,37 +45,29 @@ impl Path {
     pub fn err(&self, what: &[u8], e: i32) { say(&[what, b" ", &self.q(), b": ", &sys::strerr(e)]) }
     pub fn set_leaf(&mut self, n: usize) { self.off = self.name().len() - n; }
     pub fn rel(&self) -> &[u8] { &self.name()[self.off..] }
-    pub fn ptr(&self) -> *const u8 { self.full[self.off..].as_ptr() }
-    pub fn stat(&self, follow: bool) -> Io<Stat> { sys::stat_at(self.dir, &self.full[self.off..], follow) }
+    pub fn path(&self) -> &[u8] { &self.full[self.off..] }
+    pub fn stat(&self, follow: bool) -> Io<Stat> { sys::stat_at(self.dir, self.path(), follow) }
     pub fn unchanged(&self, old: &Stat, follow: bool) -> Done {
         let now = self.stat(follow).map_err(|e| self.err(b"cannot stat", e))?;
         if (id(&now), now.ctime, now.ctimensec) == (id(old), old.ctime, old.ctimensec) { Ok(()) }
         else { Err(self.err(b"cannot stat", 116)) }
     }
-    pub fn open(&self, flags: i32, mode: u32) -> Io<Fd> {
-        let r = call!(257, self.dir, self.ptr(), flags | sys::O_CLOEXEC, mode); // openat
-        check(r).map(|_| Fd(r as i32))
-    }
+    pub fn open(&self, flags: i32, mode: u32) -> Io<Fd> { os::open(self.dir, self.path(), flags, mode) }
     pub fn open_dir(&self) -> Io<Fd> { self.open(DIRECTORY | PATH, 0) }
-    pub fn beneath(&self) -> Io<Fd> {
-        let how = [(DIRECTORY | PATH | sys::O_CLOEXEC) as u64, 0, 0x0c]; // RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS
-        let r = call!(437, self.dir, self.ptr(), how.as_ptr(), 24);
-        check(r).map(|_| Fd(r as i32))
-    }
-    pub fn mkdir(&self, m: u32) -> Io<()> { check(call!(258, self.dir, self.ptr(), m)) }
-    pub fn unlink(&self) -> Io<()> { check(call!(263, self.dir, self.ptr(), 0)) }
-    pub fn rename(&self, to: &Self, flags: u32) -> Io<()> { check(call!(316, self.dir, self.ptr(), to.dir, to.ptr(), flags)) }
-    pub fn link(&self, to: &Self, follow: bool) -> Io<()> { check(call!(265, self.dir, self.ptr(), to.dir, to.ptr(), if follow { 0x400 } else { 0 })) }
-    pub fn symlink(&self, target: &[u8]) -> Io<()> { check(call!(266, sys::cstr(target).as_ptr(), self.dir, self.ptr())) }
+    pub fn beneath(&self) -> Io<Fd> { os::open2(self.dir, self.path(), (DIRECTORY | PATH) as u64, 0, 0x0c) }
+    pub fn mkdir(&self, m: u32) -> Io<()> { os::mkdir(self.dir, self.path(), m) }
+    pub fn unlink(&self) -> Io<()> { os::unlink(self.dir, self.path(), false) }
+    pub fn rename(&self, to: &Self, flags: u32) -> Io<()> { os::rename(self.dir, self.path(), to.dir, to.path(), flags) }
+    pub fn link(&self, to: &Self, follow: bool) -> Io<()> { os::link(self.dir, self.path(), to.dir, to.path(), follow) }
+    pub fn symlink(&self, target: &[u8]) -> Io<()> { os::symlink(target, self.dir, self.path()) }
     pub fn readlink(&self, len: i64) -> Io<Vec<u8>> {
-        let mut t = Vec::<u8>::with_capacity(if len > 0 { (len as usize).min(4096) + 1 } else { 4096 });
-        let n = call!(267, self.dir, self.ptr(), t.as_mut_ptr(), t.capacity());
-        check(n)?;
-        if n as usize == t.capacity() { return Err(36); }
-        unsafe { t.set_len(n as usize); }
+        let mut t = vec![0; if len > 0 { (len as usize).min(4096) + 1 } else { 4096 }];
+        let n = os::check(sys::readlink_at(self.dir, self.path(), &mut t))?;
+        if n == t.len() { return Err(36); }
+        t.truncate(n);
         Ok(t)
     }
-    pub fn mknod(&self, mode: u32, dev: u64) -> Io<()> { check(call!(259, self.dir, self.ptr(), mode, dev)) }
+    pub fn mknod(&self, mode: u32, dev: u64) -> Io<()> { os::mknod(self.dir, self.path(), mode, dev) }
     pub fn parent(&self) -> Self { let mut p = Self::new(parent(self.rel())); p.dir = self.dir; p }
     pub fn in_cwd(&self) -> bool {
         !matches!((Path::new(b".").stat(true), self.parent().stat(true)), (Ok(a), Ok(b)) if id(&a) != id(&b))
@@ -84,12 +77,10 @@ impl Path {
         if self.name() == b.name() { return true; }
         match (self.parent().stat(true), b.parent().stat(true)) { (Ok(a), Ok(b)) => id(&a) == id(&b), _ => true }
     }
-    pub fn writable(&self) -> bool { sys::faccessat(self.dir, &self.full[self.off..], 2, 0x200) == 0 }
+    pub fn writable(&self) -> bool { sys::faccessat(self.dir, self.path(), 2, 0x200) == 0 }
     /// statx mount IDs distinguish bind mounts even on a single device.
     pub fn mount(&self, follow: bool) -> Option<(u64, u64)> {
-        let mut st = [0u64; 32];
-        check(call!(332, self.dir, self.ptr(), if follow { 0 } else { 0x100 }, 0x1000, st.as_mut_ptr())).ok()?;
-        if st[0] & 0x1000 == 0 { return None; }
-        Some((st[17], st[18]))
+        let st = sys::statx_at(self.dir, self.path(), if follow { 0 } else { 0x100 }, 0x1000).ok()?;
+        (st.mask & 0x1000 != 0).then_some((st.dev[0] as u64 | (st.dev[1] as u64) << 32, st.mount))
     }
 }

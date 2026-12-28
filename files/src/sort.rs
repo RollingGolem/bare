@@ -72,11 +72,7 @@ fn error(what: &[u8], f: &[u8], e: i32) -> ! { die(2, &[what, b": ", &prefix(f),
 fn rlimit(k: i32) -> usize {
     sys::limit(k).unwrap_or(u64::MAX) as usize
 }
-fn ram() -> usize {
-    let mut info = [0usize; 14];
-    if unsafe { rt::call(99, info.as_mut_ptr() as usize, 0, 0, 0, 0, 0) } != 0 { return 1 << 30; }
-    info[4].saturating_mul(info[13] as u32 as usize)
-}
+fn ram() -> usize { sys::total_ram().unwrap_or(1 << 30) }
 /// Read the leading count. A key position beyond the end still denotes the end.
 fn digits(s: &mut &[u8]) -> Option<usize> {
     let t = s.trim_ascii_start();

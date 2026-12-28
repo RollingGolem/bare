@@ -1,6 +1,6 @@
 use super::{File, Report};
 use crate::{named, prefix, say};
-use bare::{prelude::*, rt, sys};
+use bare::{prelude::*, sys};
 
 const ALL: u32 = 0o7777;
 enum Source { Bits, Conditional, Copy(u8), Exact }
@@ -91,7 +91,7 @@ impl Mode {
     pub fn change(&self, file: File, original: File, mode: u32, report: &mut Report) {
         let old = mode & ALL;
         let mut new = self.apply(mode, self.mask);
-        let r = unsafe { rt::call(if file.flags == 0 { 268 } else { 452 }, file.fd as usize, file.name.as_ptr() as usize, new as usize, file.flags, 0, 0) }; // fchmodat, fchmodat2
+        let r = sys::chmod_at(file.fd, file.name, new, file.flags);
         if r == -95 { return report.skip_link(file.path); }
         if r < 0 { report.error(b"changing permissions of ", file.path, -r as i32); }
         if report.verbose != 0 {

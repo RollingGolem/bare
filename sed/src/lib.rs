@@ -1,5 +1,6 @@
 // sed: GNU sed's options, commands and output, on our own library. See ../README.md.
 #![no_std]
+#![forbid(unsafe_code)]
 #[macro_use]
 extern crate alloc;
 mod debug;
