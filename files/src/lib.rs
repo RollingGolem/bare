@@ -42,6 +42,7 @@ pub mod tail;
 pub mod touch;
 pub mod tr;
 pub mod transfer;
+pub mod tree;
 pub mod unexpand;
 pub mod uniq;
 pub mod util;

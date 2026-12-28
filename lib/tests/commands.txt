@@ -153,6 +153,8 @@ top -b -n1 -H -p 1
 touch -d @1700000000 work/f
 tr a-z A-Z <big
 tr -s a-z <text
+tree -L 1 .
+tree --fromfile -J <small
 true
 truncate -s 1048576 work/f
 tsort pairs

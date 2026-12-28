@@ -144,6 +144,7 @@ static TOOLS: &[Tool] = &[
     ("top", "procps-ng", files::procs::main),
     ("touch", "coreutils", files::touch::main),
     ("tr", "coreutils", files::tr::main),
+    ("tree", "tree", files::tree::main),
     ("true", "coreutils", files::values::main),
     ("truncate", "coreutils", files::paths::main),
     ("tsort", "coreutils", files::lines::main),
