@@ -1,5 +1,5 @@
 [workspace]
-members = ["lib", "sh", "grep", "files", "py", "sed", "find", "git", "zip", "all"]
+members = ["lib", "awk", "sh", "grep", "files", "py", "sed", "find", "git", "zip", "all"]
 resolver = "2"
 
 [workspace.package]

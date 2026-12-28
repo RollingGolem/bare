@@ -13,6 +13,7 @@ dependencies = [
 name = "all"
 version = "0.7.0"
 dependencies = [
+ "awk",
  "bare",
  "files",
  "find",
@@ -20,6 +21,13 @@ dependencies = [
  "grep",
  "py",
  "sed",
+]
+
+[[package]]
+name = "awk"
+version = "0.7.0"
+dependencies = [
+ "bare",
 ]
 
 [[package]]

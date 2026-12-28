@@ -10,6 +10,7 @@ type Main = fn(&[&'static [u8]]) -> i32;
 type Tool = (&'static str, &'static str, Main);
 static TOOLS: &[Tool] = &[
     ("arch", "coreutils", files::identity::main),
+    ("awk", "alias", awk::main),
     ("b2sum", "coreutils", files::checksum::main),
     ("basename", "coreutils", files::names::main),
     ("cat", "coreutils", files::cat::main),
@@ -25,6 +26,7 @@ static TOOLS: &[Tool] = &[
     ("env", "coreutils", files::exec::main),
     ("fgrep", "bundled", grep::main),
     ("find", "bundled", find::main),
+    ("gawk", "gawk", awk::main),
     ("git", "git-core", git::main),
     ("grep", "bundled", grep::main),
     ("groups", "coreutils", files::identity::main),

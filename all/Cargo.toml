@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 bare = { path = "../lib" }
+awk = { path = "../awk" }
 files = { path = "../files" }
 sed = { path = "../sed" }
 find = { path = "../find" }
