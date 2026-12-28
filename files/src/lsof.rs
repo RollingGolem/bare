@@ -49,9 +49,12 @@ fn run(args: &[Arg]) -> Option<i32> {
     let mut users = ids::Names::default();
     let (mut opts, fmt) = Options::parse(args, &mut users)?;
     if sys::statfs(b"/proc").ok()?.kind != 0x9fa0 { return None; }
-    let data = if fmt.silent && opts.proc_only(&fmt) { vec![] }
-        else { sys::read_file(b"/proc/self/mountinfo").ok()? };
-    let mounts: Vec<_> = fs::mounts(&data).collect();
+    let data;
+    let mounts = if fmt.silent && opts.proc_only(&fmt) { vec![] } else {
+        data = sys::read_file(b"/proc/self/mountinfo").ok()?;
+        // A skipped or truncated row could hide a remote mount.
+        data.strip_suffix(b"\n")?.split(|&c| c == b'\n').map(|line| fs::mounts(line).next()).collect::<Option<Vec<_>>>()?
+    };
     mounts::run(&mounts, |worker| {
         let mut paths = Paths::new(&opts, &fmt, &mounts)?;
         let mut out = Report::new(fmt, users);

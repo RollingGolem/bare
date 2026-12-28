@@ -5,8 +5,9 @@ lsof -tap $$ -- no-such-file
 lsof -Q -ap $$ -- no-such-file
 set -o pipefail; exec 7<t; lsof -anP -p $$ -u "$UID" -d 7 | sed -E "s/ +PID / PID /;s/ +$$ / PID /"
 set -o pipefail; exec 8<>t; lsof -atp $$ -d 8 t | sed "s/^$$$/PID/"
-set -o pipefail; exec 8<dir/good; lsof -ap $$ -d8 -Fpfatnsik -- dir/hard | sed "1s/^p$$$/pPID/"
+set -o pipefail; exec 8<dir/good; lsof -ap $$ -d8 -FpfatnsikZ -- dir/hard | sed "1s/^p$$$/pPID/"
 set -o pipefail; exec 8<dir/sub/deep/z.c; lsof -ap $$ -d8 -Fpcfna +D dir/sub | sed "1s/^p$$$/pPID/"
 set -o pipefail; exec 7<t 8<>nonl; lsof -ap $$ -d 7-8 -F0fatDGiklons | sed "1s/^p$$/pPID/"
 set -o pipefail; exec 7<t; lsof -ap $$ -d7 -c bash -Fpcfan +L2 | sed "1s/^p$$$/pPID/"
 set -o pipefail; exec 8<dir/a.c; lsof -ap $$ -d8 -o +fg +L -l | sed -E "s/ +PID / PID /;s/ +$$ / PID /"
+bwrap --unshare-all --as-pid-1 --ro-bind /usr /usr --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --ro-bind-data 3 /proc/self/mountinfo --ro-bind "$(type -P lsof)" /tmp/lsof /tmp/lsof -ap1 -d0 -Ff 3<<<$'1 0 0:1 / / rw - tmpfs tmpfs rw\n2 1 0:2 / /tmp rw - fuse.portal portal rw\n3 1 0:3 / /proc/sys/fs/binfmt_misc rw - autofs systemd rw'
