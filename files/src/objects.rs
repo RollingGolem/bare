@@ -2,7 +2,7 @@
 use crate::*;
 use elf::{Elf, Section};
 mod archive;
-mod elf;
+pub(crate) mod elf;
 mod nm;
 mod options;
 mod size;
@@ -18,15 +18,15 @@ struct Config {
 
 // Positional reads leave shared file offsets alone. All offsets inside a member are relative to it.
 #[derive(Clone, Copy)]
-struct File { fd: i32, start: usize, len: usize }
+pub(crate) struct File { pub fd: i32, pub start: usize, pub len: usize }
 impl File {
-    fn part(self, at: usize, len: usize) -> Option<Self> {
+    pub fn part(self, at: usize, len: usize) -> Option<Self> {
         if len > self.len.checked_sub(at)? { return None; }
-        Some(Self { fd: self.fd, start: self.start + at, len })
+        Some(Self { fd: self.fd, start: self.start.checked_add(at)?, len })
     }
-    fn read(self, at: usize, len: usize) -> Option<Vec<u8>> {
+    pub fn read(self, at: usize, len: usize) -> Option<Vec<u8>> {
         let part = self.part(at, len)?;
-        if len > 64 << 20 { return None; }
+        if len > 64 << 20 || part.start.checked_add(len)? > i64::MAX as usize { return None; }
         let mut b = Vec::<u8>::new();
         b.try_reserve_exact(len).ok()?;
         while b.len() < len {
@@ -128,7 +128,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
 }
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
-fn digits(mut n: u64, radix: u8, buf: &mut [u8; 24]) -> &[u8] {
+pub(crate) fn digits(mut n: u64, radix: u8, buf: &mut [u8; 24]) -> &[u8] {
     if radix == b'd' { return bare::num::digits(n, (&mut buf[4..]).try_into().unwrap()); }
     let shift = if radix == b'x' { 4 } else { 3 };
     let mut pos = buf.len();
@@ -140,6 +140,6 @@ fn digits(mut n: u64, radix: u8, buf: &mut [u8; 24]) -> &[u8] {
     }
 }
 
-fn pad(out: &mut Vec<u8>, width: usize, used: usize, ch: u8) {
+pub(crate) fn pad(out: &mut Vec<u8>, width: usize, used: usize, ch: u8) {
     if width > used { out.resize(out.len() + (width - used), ch); }
 }
