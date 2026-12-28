@@ -14,7 +14,7 @@ pub struct File {
 #[derive(Default)]
 pub struct Fs {
     pub kind: u64, pub size: u64, pub blocks: u64, pub free: u64, pub avail: u64,
-    pub files: u64, pub ffree: u64, pub id: u64, pub name_len: u64, pub unit: u64, reserved: [u64; 5],
+    pub files: u64, pub ffree: u64, pub id: u64, pub name_len: u64, pub unit: u64, flags: u64, reserved: [u64; 4],
 }
 
 pub fn statx(path: &[u8], stdin: bool, flags: usize, mask: usize) -> Result<File, i32> {
@@ -27,6 +27,11 @@ pub fn statfs(path: &[u8]) -> Result<Fs, i32> {
     let mut s = Fs::default();
     let r = unsafe { rt::call(137, sys::cstr(path).as_ptr() as usize, &mut s as *mut _ as usize, 0, 0, 0, 0) };
     if r < 0 { Err(-r as i32) } else { Ok(s) }
+}
+/// libselinux ignores a read-only mount, even if the process still has a label.
+pub fn selinux() -> bool {
+    statfs(b"/sys/fs/selinux").is_ok_and(|s| s.kind == 0xf97cff8c && s.flags & 1 == 0)
+        && unsafe { sys::access(c"/etc/selinux/config".as_ptr().cast(), 0) == 0 }
 }
 pub fn device([a, b]: [u32; 2]) -> u64 {
     let (a, b) = (a as u64, b as u64);
