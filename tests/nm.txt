@@ -1,0 +1,15 @@
+nm
+nm missing empty dir dir/pipe t t/child -
+nm --quiet -A /usr/bin/nm /usr/bin/size
+nm -D -u -P /usr/bin/nm
+nm -DgUSr --size-sort --ifunc-chars=Ii /usr/lib64/libc.so.6
+nm -Do --without-symbol-versions /usr/bin/nm /usr/bin/size
+nm --dynamic --format=sysv --radix=d /usr/lib64/libz.so.1
+nm -D -p -j --no-weak /usr/bin/size
+nm --size-sort -u missing
+nm -X 32 t
+nm --radix=16 t
+!printf 'int b[9], A=1; static int z; extern int f(void); int g(void){return z++ + f();}' | cc -fcommon -c -x c - -o a.o && nm -aSn -to a.o
+!printf '.weak weak\n.long weak\n.globl first,second\nfirst: .long 0\nsecond: .byte 1\n' | as --32 -o small.o && nm -S --size-sort -r small.o
+!cc -c dir/a.c -o a.o && cp a.o 'another member with spaces.o' && ar rcsD lib.a a.o 'another member with spaces.o' t && nm -sA lib.a a.o
+!cc -c dir/a.c -o a.o && ar rcsD lib.a a.o && nm -P lib.a a.o

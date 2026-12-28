@@ -1,0 +1,11 @@
+size
+size missing empty dir dir/pipe t t/child -
+size -t missing t
+size -tx /usr/bin/nm /usr/bin/size
+size --format=GNU --radix=8 --totals /usr/bin/nm /usr/lib64/libc.so.6
+size -Ax /usr/bin/size
+size --format=sysv --radix=10 --common /usr/lib64/libz.so.1
+size --radix=2 t
+!printf 'int b[9], x=1; const int y=3; __thread int z; int f(void){return y;}' | cc -fcommon -c -x c - -o simple.o && size -Gtx --common simple.o
+!printf '.comm large,1234567,4\n.text\n.long ref\n' | as --32 -o s.o && size -Ao --common s.o
+!cc -c dir/a.c -o a.o && cp a.o 'a long member name.o' && ar rcsD lib.a a.o 'a long member name.o' t && size -Bot lib.a a.o
