@@ -1,0 +1,48 @@
+sort t nonl utf empty
+LC_ALL=C sort -r bin zero
+sort -zru zero zero
+sort -u utf utf
+sort -f -b -d utf t
+sort -i bin
+printf '%s\n' 'a:5:first' 'b:05:second' 'c:9:third' 'd:-4:last' | sort -s -t: -k2,2nr
+printf '%s\n' 'a:5:first' 'b:05:second' 'c:9:third' 'd:-4:last' | sort -u -t: -k2,2nr
+printf '%s\n' 'ab   17 35' 'ab   11 35' 'ab   3 58' | sort -k3,3nr -k2,2n
+printf '%s\n' ' yZ β' ' xA é' ' zY Α' | sort -k1.2b,1.2b -k2f,2 --debug
+printf '%s\n' 'aé2' 'bé10' 'cé-2' | sort -té -k2n
+printf 'abc\0d\nz\0c\n' | sort -t '\0' -k2
+printf '%s\n' 12345678901234567890 12345678901234567889 0.00000000000000000002 .00000000000000000001 -1,000 -20 -.02 000 | sort -n
+printf '%s\n' -inf 1e80 0x1.2p3 +inf NaN nonnumeric 1e-100 1.0000000000000000001 1 | sort -g
+printf '%s\n' 10G 2k 300 1000M -5T 1.9K 1M 2Q 1R | sort -hr
+printf '%s\n' May DEC '  jan' unknown september FEB | sort -M
+printf '%s\n' a.a a.2 a.10 a.0 a0 a00 a~ a-1.2.tar.gz . .. .b .a | sort -V
+sort -R --random-source=bin t
+LC_ALL=C sort --sort=random --random-source=bin -k1,1 t
+sort +1 -2 t
+sort -k2,1 -k1r t
+sort -c t
+sort -C t
+sort -c nonl
+sort -cu nonl
+sort -czu zero
+sort -c a b
+sort -c -o out nonl
+sort -k1,2nr --debug t
+printf '%s\n' '   m' ' b' a | sort -t ' ' -k1b,1 -k2 --debug
+sort -k0,1 t
+sort --parallel=0 t
+sort --batch-size=1 t
+sort --buffer-size=2MB t
+sort -ng t
+sort --random-source=empty -R t
+sort -m nonl nonl
+sort -mu nonl nonl
+sort -S4K --batch-size=3 -T . -T dir -rn num
+sort -S1 -u long long
+sort -S4K --compress-program=gzip long nonl
+printf 'nonl\0t\0' | sort --files0-from=-
+printf 't\0\0' | sort --files0-from=-
+sort missing
+sort dir
+!sort -o t t
+!ln nonl linked && sort -mu -o linked nonl nonl
+!sort --batch-size=2 -S32K -n -o num num num

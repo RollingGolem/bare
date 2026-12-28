@@ -1,0 +1,25 @@
+uniq t
+uniq -c t
+uniq -cd t
+uniq -cu t
+uniq -D t
+uniq -zw1 zero
+uniq -w0 -c t
+uniq -i utf
+uniq -c bin
+printf '%s\n' A a A b C C c d d | uniq -i --all-repeated=separate
+printf '%s\n' n n m q q | uniq --group=both
+printf 'a\0a\0B\0c\0c' | uniq -z --group=prepend
+printf '%s\n' 'x  hello' 'yy  hello' 'zz  HELLO' | uniq -icf1
+printf '%s\n' 'é12' 'A12' 'β15' 'Γ2' | uniq -cs1 -w1
+printf '%s\n' 'x y' 'z y' | uniq -1c
+printf '%s\n' abx cdx | _POSIX2_VERSION=199209 uniq +1 -s2 -c
+uniq -cD t
+uniq -s -1 t
+uniq --group -u t
+uniq --all-repeated=bad t
+uniq -c long
+uniq -c nonl
+uniq dir
+uniq missing
+!uniq -c t out

@@ -1,0 +1,19 @@
+comm nonl nonl
+comm -12 nonl nonl
+comm --total -123 nonl empty
+comm -z --output-delimiter=: zero zero
+comm -z --total --output-delimiter='' empty zero
+printf 'a\nb\nb\nj\n' | comm --total --output-delimiter=' <> ' - nonl
+printf 'a\na\nb\nb\n' | comm --total -23 nonl -
+printf 'a\na\nb\nc\n' | comm - -
+comm t t
+comm t nonl
+comm --check-order t t
+comm --nocheck-order --total -3 t nonl
+comm -12 long long
+comm -23 dir t
+comm missing t
+comm t
+comm t t t
+comm --output-delimiter=x --output-delimiter=y t t
+printf '%s\n' a b a | comm - nonl
