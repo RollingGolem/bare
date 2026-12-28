@@ -291,6 +291,7 @@ fn zero(b: &[u8]) -> bool {
         })
     }
     let (chunks, tail) = b.as_chunks::<128>();
+    #[expect(unsafe_code, reason = "AVX2 dispatch after CPU and OS checks")]
     let zero = if rt::has(1) { unsafe { all_zero(chunks) } } else { chunks.iter().all(|v| *v == [0; 128]) };
     zero && tail.iter().all(|&x| x == 0)
 }

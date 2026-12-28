@@ -27,7 +27,7 @@ const LONG: &[Long] = &[
 fn usage() -> ! { let _ = sys::write_all(2, HELP); cli::exit(1) }
 fn omit(arg: &[u8], ids: &mut Vec<u32>) {
     for s in arg.split(|c| b",;:".contains(c)).filter(|p| !p.is_empty()) {
-        if s == b"%PPID" { ids.push(unsafe { rt::call(110, 0, 0, 0, 0, 0, 0) } as u32); continue; }
+        if s == b"%PPID" { ids.push(sys::getppid() as u32); continue; }
         let t = s.trim_ascii_start();
         let digits = if matches!(t.first(), Some(b'+' | b'-')) { &t[1..] } else { t };
         if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {

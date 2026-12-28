@@ -73,6 +73,7 @@ Fields include %C command, %x exit status, %e seconds, %E elapsed,
         f
     } else { 2 };
     let start = proc::monotonic_ns();
+    #[expect(unsafe_code, reason = "fork from the single-threaded command before running the child")]
     let pid = unsafe { sys::fork() };
     if pid < 0 { cli::die(125, &[b"cannot fork: ", &sys::strerr(sys::errno())]); }
     if pid == 0 {

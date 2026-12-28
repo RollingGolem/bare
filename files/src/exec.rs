@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // The commands that run a program or inspect its environment or terminal.
 use crate::*;
 use bare::cli::{Long, Options};
@@ -146,11 +147,11 @@ fn nice(args: Args) -> i32 {
         if s[0] == b'-' { n = -n; }
         if rest.is_empty() { mistake(&[b"a command must be given with an adjustment"]); }
     }
-    let k = unsafe { rt::call(140, 0, 0, 0, 0, 0, 0) }; // getpriority returns 20 - niceness.
+    let k = sys::getpriority(); // getpriority returns 20 - niceness.
     if k < 0 { die(125, &[b"cannot get niceness: ", &sys::strerr(-k as i32)]); }
     let current = 20 - k as i32;
     if rest.is_empty() { write(format!("{current}\n").as_bytes()); return 0; }
-    let r = unsafe { rt::call(141, 0, 0, (current + n) as usize, 0, 0, 0) }; // setpriority, self
+    let r = sys::setpriority(current + n);
     if r < 0 {
         say(&[b"cannot set niceness: ", &sys::strerr(-r as i32)]);
         if !matches!(r, -13 | -1) { return 125; }

@@ -42,7 +42,7 @@ pub(super) fn window() -> (usize, usize) {
 }
 
 pub(super) fn wait(t: sys::Timespec) {
-    unsafe { rt::call(35, &t as *const _ as usize, 0, 0, 0, 0, 0); }
+    sys::nanosleep(t);
 }
 
 #[derive(Default)]

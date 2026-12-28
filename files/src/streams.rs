@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // Byte streams: base32, base64, basenc, dd, od, sync and tee.
 use crate::*;
 use bare::cli::{Long, Options, write};

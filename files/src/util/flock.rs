@@ -120,19 +120,13 @@ extern "C" fn alarm(_: i32, info: &[i32; 3], _: usize) {
     if info[2] == -2 { EXPIRED.store(true, Ordering::Relaxed); } // SI_TIMER, not an outside SIGALRM
 }
 
-fn arm(t: Timespec) -> i32 {
-    let fail = || die(71, &[b"cannot set up timer: ", &sys::strerr(sys::errno())]);
+fn arm(t: Timespec) -> sys::Timer {
+    let fail = |e| -> ! { die(71, &[b"cannot set up timer: ", &sys::strerr(e)]) };
     let action = sys::Sigaction::info(alarm);
-    let mut id = 0i32;
     // Repeat in case the first alarm arrives just before we enter the lock syscall.
     let interval = Timespec { sec: t.sec / 100, nsec: if t.sec == 0 { 1 } else { t.sec % 100 } * 10_000_000 };
-    let spec = [interval, t];
-    unsafe {
-        if !sys::set_signal(14, action) ||
-            rt::ret(rt::call(222, 1, 0, &mut id as *mut _ as usize, 0, 0, 0)) < 0 || // timer_create(CLOCK_MONOTONIC)
-            rt::ret(rt::call(223, id as usize, 0, spec.as_ptr() as usize, 0, 0, 0)) < 0 { fail(); }
-    }
-    id
+    if !sys::set_signal(14, action) { fail(sys::errno()); }
+    sys::Timer::arm(interval, t).unwrap_or_else(|e| fail(e))
 }
 
 fn open(path: Arg, mode: i32) -> (i32, i32) {
@@ -246,7 +240,7 @@ pub(super) fn run(args: Args) -> i32 {
         let label = if cmd.is_empty() { name = fd.to_string(); name.as_bytes() } else { target };
         die(if matches!(e, 12 | 37) { 71 } else { 65 }, &[label, b": ", &sys::strerr(e)]);
     }
-    if let Some(t) = timer { unsafe { rt::call(226, t as usize, 0, 0, 0, 0, 0); } } // timer_delete
+    drop(timer);
     let mut report = vec![];
     let mut failed = false;
     if verbose {
@@ -261,6 +255,7 @@ pub(super) fn run(args: Args) -> i32 {
     if !cmd.is_empty() {
         sys::set_signal(sys::SIGCHLD, sys::SIG_DFL);
         if replace { execute(cmd, false); }
+        #[expect(unsafe_code, reason = "fork from the single-threaded command before running the child")]
         let pid = unsafe { sys::fork() };
         if pid == 0 {
             if close { sys::close(fd); }

@@ -1,11 +1,22 @@
 // listmount(2) returns stable IDs. One statmount(2) per ID supplies all fields.
 use super::*;
 
-#[repr(C)]
 struct Header {
-    size: u32, options: u32, mask: u64, dev: [u32; 2], magic: u64, flags: u32, kind: u32,
-    unique: u64, parent_unique: u64, id: i32, parent: i32, attrs: u64, propagation: u64,
-    group: u64, master: u64, from: u64, root: u32, point: u32, namespace: u64, subtype: u32, source: u32,
+    size: u32, options: u32, mask: u64, dev: [u32; 2], flags: u32, kind: u32, unique: u64,
+    id: i32, parent: i32, attrs: u64, propagation: u64, root: u32, point: u32, source: u32,
+}
+impl Header {
+    fn read(bytes: &[u8]) -> Option<Self> {
+        // Fixed offsets in Linux struct statmount, before the variable string area.
+        let b = bytes.first_chunk::<512>()?;
+        let word = |i: usize| u32::from_ne_bytes(*b[i..].first_chunk().unwrap());
+        let wide = |i: usize| u64::from_ne_bytes(*b[i..].first_chunk().unwrap());
+        Some(Self {
+            size: word(0), options: word(4), mask: wide(8), dev: [word(16), word(20)], flags: word(32),
+            kind: word(36), unique: wide(40), id: word(56) as i32, parent: word(60) as i32,
+            attrs: wide(64), propagation: wide(72), root: word(104), point: word(108), source: word(124),
+        })
+    }
 }
 
 pub(crate) struct Record { head: Header, strings: Vec<u8>, vfs: Vec<u8>, options: Vec<u8> }
@@ -26,14 +37,13 @@ impl Record {
 
     fn read(id: u64, buf: &mut Vec<u8>, details: bool) -> Option<Self> {
         let mask = if details { 0x2bb } else { 0x23b };
-        let req = [24u64, id, mask];
         loop {
-            let rc = unsafe { rt::call(457, req.as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) };
+            let rc = sys::statmount(id, mask, buf);
             if rc == 0 { break; }
             if rc != -75 || buf.len() >= 16 << 20 { return None; }
             buf.resize(buf.len() * 2, 0);
         }
-        let h = unsafe { (buf.as_ptr() as *const Header).read_unaligned() };
+        let h = Header::read(buf)?;
         let strings = buf.get(512..h.size as usize)?.to_vec();
         let mut vfs = if h.attrs & 1 == 0 { b"rw" } else { b"ro" }.to_vec();
         for (bit, name) in [(2, b"nosuid".as_slice()), (4, b"nodev"), (8, b"noexec"), (128, b"nodiratime"), (1 << 21, b"nosymfollow")] {
@@ -61,16 +71,16 @@ pub(super) fn basic(flags: u32) -> Vec<u8> {
 
 pub(crate) fn fetch(details: bool) -> Vec<Record> {
     let mut ids = [0u64; 512];
-    let mut req = [24u64, u64::MAX, 0];
+    let mut after = 0;
     let mut buf = vec![0; 4096];
     let mut records = vec![];
     loop {
-        let n = unsafe { rt::call(458, req.as_ptr() as usize, ids.as_mut_ptr() as usize, ids.len(), 0, 0, 0) };
+        let n = sys::listmount(after, &mut ids);
         if n < 0 { die(1, &[b"failed to fetch mount nodes: ", &sys::strerr(-n as i32)]); }
         for &id in &ids[..n as usize] {
             if let Some(mount) = Record::read(id, &mut buf, details) { records.push(mount); }
         }
         if n as usize != ids.len() { return records; }
-        req[2] = ids[ids.len()-1];
+        after = ids[ids.len()-1];
     }
 }

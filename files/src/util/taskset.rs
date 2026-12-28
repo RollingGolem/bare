@@ -75,7 +75,7 @@ fn show_list(text: &mut String, set: &[u64]) {
 
 fn get(pid: i32, set: &mut Vec<u64>) -> Result<(), i32> {
     loop {
-        let n = unsafe { rt::call(204, pid as usize, set.len() * 8, set.as_mut_ptr() as usize, 0, 0, 0) }; // sched_getaffinity
+        let n = sys::get_affinity(pid, set);
         if n == -22 && set.len() < 16384 { set.resize(set.len() * 2, 0); continue; }
         if n <= 0 { return Err(-n as i32); }
         set.truncate(n as usize / 8);
@@ -110,7 +110,7 @@ fn apply(pid: i32, old: &mut Vec<u64>, new: &[u64], as_list: bool, out: &mut Lin
     for (change, when) in [(false, "current"), (true, "new")] {
         if change {
             if new.is_empty() { break; }
-            let r = unsafe { rt::call(203, pid as usize, new.len() * 8, new.as_ptr() as usize, 0, 0, 0) }; // sched_setaffinity
+            let r = sys::set_affinity(pid, new);
             if r < 0 {
                 if r != -1 && pid != 0 && restricted(pid) == Some(true) {
                     say(&[b"affinity cannot be set due to PF_NO_SETAFFINITY flag set"]);
@@ -169,9 +169,9 @@ pub(super) fn run(args: Args) -> i32 {
         if fd < 0 { crate::close(dir); return 0; }
         let mut buf = [0u8; 4096];
         loop {
-            let n = unsafe { rt::call(217, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) }; // getdents64
-            if n <= 0 { break; }
-            for (_, _, mut name) in sys::entries(&buf[..n as usize]) {
+            let Ok(n) = sys::getdents(fd, &mut buf) else { break };
+            if n == 0 { break; }
+            for (_, _, mut name) in sys::entries(&buf[..n]) {
                 let Ok(id) = digits(&mut name, 10) else { continue };
                 if !apply(id as i32, &mut old, &new, as_list, &mut out) { return out.finish(1); }
             }

@@ -54,6 +54,67 @@ macro_rules! sc {
 /// Only a single-threaded caller can continue running Rust in the child.
 pub unsafe fn fork() -> i32 { sc!(57) as i32 }
 
+/// Like fork, but return a pidfd to the parent without posting SIGCHLD.
+/// # Safety
+/// Only a single-threaded caller can continue running Rust in the child.
+pub unsafe fn fork_pidfd(fd: &mut i32) -> i32 { sc!(56, 0x1000, 0, fd as *mut _, 0, 0, 0) as i32 }
+pub fn cancel_on_parent_exit() -> bool { unsafe { sc!(157, 1, 9) == 0 } }
+pub fn disable_core_dumps() { unsafe { sc!(157, 4, 0); } }
+pub fn event() -> i32 { unsafe { sc!(290, 1, 0x80800) as i32 } }
+pub fn new_group() -> i32 { unsafe { sc!(109, 0, 0) as i32 } }
+pub fn setsid() -> isize { unsafe { rt::call(112, 0, 0, 0, 0, 0, 0) } }
+pub fn claim_terminal() -> isize { unsafe { rt::call(16, 0, 0x540e, 1, 0, 0, 0) } }
+pub fn release_memory(pidfd: i32) -> isize { unsafe { rt::call(448, pidfd as usize, 0, 0, 0, 0, 0) } }
+pub fn scheduler() -> isize { unsafe { rt::call(145, 0, 0, 0, 0, 0, 0) } }
+pub fn getpriority() -> isize { unsafe { rt::call(140, 0, 0, 0, 0, 0, 0) } }
+pub fn setpriority(n: i32) -> isize { unsafe { rt::call(141, 0, 0, n as usize, 0, 0, 0) } }
+pub fn set_ioprio(who: usize, id: i32, prio: i32) -> i32 { unsafe { sc!(251, who, id, prio) as i32 } }
+pub fn get_ioprio(who: usize, id: i32) -> isize { unsafe { rt::call(252, who, id as usize, 0, 0, 0, 0) } }
+pub fn get_affinity(pid: i32, set: &mut [u64]) -> isize {
+    unsafe { rt::call(204, pid as usize, size_of_val(set), set.as_mut_ptr() as usize, 0, 0, 0) }
+}
+pub fn set_affinity(pid: i32, set: &[u64]) -> isize {
+    unsafe { rt::call(203, pid as usize, size_of_val(set), set.as_ptr() as usize, 0, 0, 0) }
+}
+
+pub fn pause() { unsafe { rt::call(34, 0, 0, 0, 0, 0, 0); } }
+pub fn nanosleep(t: Timespec) { unsafe { rt::call(35, &t as *const _ as usize, 0, 0, 0, 0, 0); } }
+pub fn sleep_realtime(mut left: Timespec) -> Result<(), i32> {
+    loop {
+        let p = &mut left as *mut _ as usize;
+        let n = unsafe { rt::call(230, 0, 0, p, p, 0, 0) };
+        if n != -4 { return crate::fs::check(n).map(drop); }
+    }
+}
+pub fn wait_signal(watch: u64, timeout: Option<Timespec>) -> i32 {
+    let ts = timeout.as_ref().map_or(0, |t| t as *const _ as usize);
+    unsafe { rt::call(128, &watch as *const _ as usize, 0, ts, 8, 0, 0) as i32 }
+}
+
+pub struct Timer(i32);
+impl Timer {
+    pub fn arm(interval: Timespec, first: Timespec) -> Result<Self, i32> {
+        let mut id = 0i32;
+        let spec = [interval, first];
+        crate::fs::check(unsafe { rt::call(222, 1, 0, &mut id as *mut _ as usize, 0, 0, 0) })?;
+        let timer = Timer(id);
+        crate::fs::check(unsafe { rt::call(223, id as usize, 0, spec.as_ptr() as usize, 0, 0, 0) })?;
+        Ok(timer)
+    }
+}
+impl Drop for Timer {
+    fn drop(&mut self) { unsafe { rt::call(226, self.0 as usize, 0, 0, 0, 0, 0); } }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Termios2 { pub flags: [u32; 4], pub line: u8, pub cc: [u8; 19], pub speed: [u32; 2] }
+const _: () = assert!(size_of::<Termios2>() == 44);
+pub fn termios2(fd: i32, data: &mut Termios2, set: Option<bool>) -> i32 {
+    let op = match set { None => 0x802c542a, Some(drain) => 0x402c542b + drain as usize };
+    unsafe { rt::call(16, fd as usize, op, data as *mut _ as usize, 0, 0, 0) as i32 }
+}
+
 // The ABI takes scalars or borrows a complete buffer for the duration of the call.
 #[inline] pub fn close(fd: i32) -> i32 { unsafe { sc!(3, fd) as i32 } }
 #[inline] pub fn dup2(a: i32, b: i32) -> i32 { unsafe { sc!(33, a, b) as i32 } }
@@ -272,6 +333,15 @@ pub fn do_fstat(fd: i32) -> Option<Stat> {
 pub struct Fs {
     pub kind: u64, pub size: u64, pub blocks: u64, pub free: u64, pub avail: u64,
     pub files: u64, pub ffree: u64, pub id: u64, pub name_len: u64, pub unit: u64, flags: u64, reserved: [u64; 4],
+}
+
+pub fn statmount(id: u64, mask: u64, buf: &mut [u8]) -> isize {
+    let req = [24, id, mask];
+    unsafe { rt::call(457, req.as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0) }
+}
+pub fn listmount(after: u64, ids: &mut [u64]) -> isize {
+    let req = [24u64, u64::MAX, after];
+    unsafe { rt::call(458, req.as_ptr() as usize, ids.as_mut_ptr() as usize, ids.len(), 0, 0, 0) }
 }
 
 pub fn statfs(path: &[u8]) -> Result<Fs, i32> {

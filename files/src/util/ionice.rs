@@ -70,11 +70,11 @@ pub(super) fn run(args: Args) -> i32 {
     let mut more = o.free.iter();
     loop {
         if set || command {
-            let r = unsafe { rt::ret(rt::call(251, who, id as usize, priority as usize, 0, 0, 0)) }; // ioprio_set
+            let r = sys::set_ioprio(who, id, priority);
             if r < 0 && !ignore { die(1, &[b"ioprio_set failed: ", &sys::strerr(sys::errno())]); }
             if command { execute(&o.free, !numeric_class && data.is_none()); }
         } else {
-            let r = unsafe { rt::call(252, who, id as usize, 0, 0, 0, 0) }; // ioprio_get
+            let r = sys::get_ioprio(who, id);
             if r < 0 {
                 say(&[b"ioprio_get failed: ", &sys::strerr(-r as i32)]);
                 return out.finish(1);

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 // Process selection and system reports.
 use bare::{cli::{self, Long, Options}, ids, locale, prelude::*, rt, sys, time};
 use crate::{directory, die, say, Buf};

@@ -21,17 +21,18 @@ pub(super) fn run<F: FnOnce() -> i32>(mounts: &[fs::Mount], prepare: impl FnOnce
 
     // Even a desktop FUSE daemon can stall. Cover the mount checks and every
     // subsequent lookup, but never time out a writer waiting on its consumer.
-    let token = Fd(unsafe { rt::call(290, 1, 0x80800, 0, 0, 0, 0) } as i32); // eventfd2, nonblocking
+    let token = Fd(sys::event()); // eventfd2, nonblocking
     if token.0 < 3 { return None; }
     let claim = || bare::fs::read_some(token.0, None, &mut [0; 8]) == Ok(8);
     let parent = sys::getpid();
     let mut fd = -1i32;
     // CLONE_PIDFD, no exit signal so SIG_IGN for SIGCHLD can't discard the status.
-    let pid = unsafe { rt::call(56, 0x1000, 0, &mut fd as *mut _ as usize, 0, 0, 0) } as i32;
+    #[expect(unsafe_code, reason = "fork from the single-threaded command before running the child")]
+    let pid = unsafe { sys::fork_pidfd(&mut fd) };
     if pid < 0 { return None; }
     if pid == 0 {
         // PR_SET_PDEATHSIG also stops a blocked worker when the caller cancels.
-        if unsafe { rt::call(157, 1, 9, 0, 0, 0, 0) < 0 || sys::getppid() != parent } { cli::exit(125); }
+        if !sys::cancel_on_parent_exit() || sys::getppid() != parent { cli::exit(125); }
         let Some(print) = prepare(sys::getpid() as u32) else { cli::exit(125) };
         if !claim() { cli::exit(125); }
         cli::exit(print());

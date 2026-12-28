@@ -64,7 +64,7 @@ pub(super) fn run(args: Args) -> i32 {
     if !foreground && matches!(sig, CHLD | 19) { cli::original(args); }
     if !foreground {
         // Never broadcast into the caller's group, even if setpgid is denied.
-        let r = unsafe { rt::ret(rt::call(109, 0, 0, 0, 0, 0, 0)) };
+        let r = sys::new_group();
         if r < 0 && sys::getpgrp() != sys::getpid() {
             die(125, &[b"cannot create process group: ", &sys::strerr(sys::errno())]);
         }
@@ -81,6 +81,7 @@ pub(super) fn run(args: Args) -> i32 {
     if sig != 0 && !matches!(sig, 9 | 19 | 32 | 33) { sys::set_signal(sig, sys::SIG_DFL); }
     sys::set_signal(21, sys::SIG_IGN);
     sys::set_signal(22, sys::SIG_IGN);
+    #[expect(unsafe_code, reason = "fork from the single-threaded command before running the child")]
     let pid = unsafe { sys::fork() };
     if pid < 0 { die(125, &[b"fork system call failed: ", &sys::strerr(sys::errno())]); }
     if pid == 0 {
@@ -104,8 +105,7 @@ pub(super) fn run(args: Args) -> i32 {
             let ns = t.saturating_sub(now());
             sys::Timespec { sec: (ns / 1_000_000_000) as i64, nsec: (ns % 1_000_000_000) as i64 }
         });
-        let ts = timeout.as_ref().map_or(0, |t| t as *const _ as usize);
-        let event = unsafe { rt::call(128, &watch as *const _ as usize, 0, ts, 8, 0, 0) } as i32; // rt_sigtimedwait
+        let event = sys::wait_signal(watch, timeout);
         let send = match event {
             CHLD | -4 => continue,
             -11 => { expired = true; deadline = None; sig }
@@ -149,12 +149,10 @@ pub(super) fn run(args: Args) -> i32 {
     if signal == 0 { return status >> 8; }
     if !expired {
         // Preserve signal death for the invoking shell without a second core.
-        unsafe {
-            rt::call(157, 4, 0, 0, 0, 0, 0); // prctl(PR_SET_DUMPABLE, 0)
-            sys::set_signal(signal, sys::SIG_DFL);
-            mask(1, Some(&bit(signal)));
-            sys::kill(sys::getpid(), signal);
-        }
+        sys::disable_core_dumps();
+        sys::set_signal(signal, sys::SIG_DFL);
+        mask(1, Some(&bit(signal)));
+        sys::kill(sys::getpid(), signal);
     }
     128 + signal
 }

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 // Read-only util-linux tables.
 use alloc::collections::BTreeMap;
 use bare::{cli::{self, Long, Options}, locale, num::digits, path, prelude::*, rt, sys};

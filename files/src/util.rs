@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // util-linux process, lock and dictionary commands.
 use bare::{cli::{self, Long, Options}, prelude::*, proc, rt, sys};
 use crate::say;
@@ -151,6 +152,7 @@ fn setsid(args: Args) -> i32 {
     }
     if o.free.is_empty() { mistake(b"no command specified"); }
     if fork || sys::getpgrp() == sys::getpid() {
+        #[expect(unsafe_code, reason = "fork from the single-threaded command before running the child")]
         let pid = unsafe { sys::fork() };
         if pid < 0 { die(1, &[b"fork: ", &sys::strerr(sys::errno())]); }
         if pid > 0 {
@@ -162,10 +164,10 @@ fn setsid(args: Args) -> i32 {
             die(status, &[format!("child {pid} did not exit normally: ").as_bytes(), &sys::strerr(crate::exec::locale_errno())]);
         }
     }
-    let r = unsafe { rt::call(112, 0, 0, 0, 0, 0, 0) }; // setsid
+    let r = sys::setsid();
     if r < 0 { die(1, &[b"setsid failed: ", &sys::strerr(-r as i32)]); }
     if ctty {
-        let r = unsafe { rt::call(16, 0, 0x540e, 1, 0, 0, 0) }; // TIOCSCTTY
+        let r = sys::claim_terminal();
         if r < 0 { die(1, &[b"failed to set the controlling terminal: ", &sys::strerr(-r as i32)]); }
     }
     execute(&o.free, true)

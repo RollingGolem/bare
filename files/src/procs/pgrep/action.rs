@@ -51,7 +51,7 @@ impl Action {
             success = true;
             if self.echo { out.put(&t.name); out.put(format!(" killed (pid {})\n", t.pid).as_bytes()); }
             if self.release {
-                let r = unsafe { rt::call(448, t.fd.0 as usize, 0, 0, 0, 0, 0) };
+                let r = sys::release_memory(t.fd.0);
                 if r < 0 && r != -3 {
                     say(&[format!("pid {} killed, but process_mrelease failed: ", t.pid).as_bytes(), &sys::strerr(-r as i32)]);
                     failed = true;

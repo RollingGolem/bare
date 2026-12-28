@@ -7,7 +7,7 @@ fn omp(name: &[u8]) -> Option<u64> {
 
 fn affinity() -> u64 {
     let mut bits = [0u64; 128];
-    let n = unsafe { rt::call(204, 0, core::mem::size_of_val(&bits), bits.as_mut_ptr() as usize, 0, 0, 0) }; // sched_getaffinity
+    let n = sys::get_affinity(0, &mut bits); // sched_getaffinity
     bits[..n.max(0) as usize / 8].iter().map(|v| v.count_ones() as u64).sum()
 }
 
@@ -33,7 +33,7 @@ fn system_cpus(all: bool) -> u64 {
 
 fn quota(mut limit: u64) -> u64 {
     // Real-time and deadline tasks aren't subject to the fair scheduler's quota.
-    let policy = unsafe { rt::call(145, 0, 0, 0, 0, 0, 0) };
+    let policy = sys::scheduler();
     if policy < 0 || matches!(policy, 1 | 2 | 6) { return limit; }
     let Ok(groups) = sys::read_file(b"/proc/self/cgroup") else { return limit; };
     let Some(group) = field(&groups, b"0::/") else { return limit; };
@@ -447,6 +447,6 @@ pub(super) fn free(args: Args) -> i32 {
         if count == 1 { return 0; }
         if count > 0 { count -= 1; }
         if !report.line { cli::write(b"\n"); }
-        unsafe { rt::call(35, &wait as *const _ as usize, 0, 0, 0, 0, 0); } // nanosleep
+        sys::nanosleep(wait);
     }
 }

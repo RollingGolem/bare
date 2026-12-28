@@ -12,17 +12,9 @@ const SPEEDS: &[u32] = &[
 ];
 
 // The terminal driver has 19 control bytes. GNU's saved format has 32.
-#[derive(Clone, Copy, PartialEq)]
-#[repr(C)]
-struct Term<const N: usize> {
-    flags: [u32; 4], line: u8, cc: [u8; N], speed: [u32; 2],
-}
-impl<const N: usize> Default for Term<N> {
-    fn default() -> Self { Self { flags: [0; 4], line: 0, cc: [0; N], speed: [0; 2] } }
-}
-type State = Term<32>;
-type Kernel = Term<19>;
-const _: () = assert!(size_of::<Kernel>() == 44);
+use sys::Termios2 as Kernel;
+#[derive(Clone, Copy, PartialEq, Default)]
+struct State { flags: [u32; 4], line: u8, cc: [u8; 32], speed: [u32; 2] }
 
 #[derive(Default)]
 struct Device {
@@ -71,9 +63,7 @@ impl Device {
     }
     fn result(&self, r: i32) { if r < 0 { self.error(-r); } }
     fn termios(&self, data: &mut Kernel, set: Option<bool>) {
-        // TCGETS2, TCSETS2 or TCSETSW2 all pass the kernel's 44-byte termios2.
-        let op = match set { None => 0x802c542a, Some(drain) => 0x402c542b + drain as usize };
-        self.result(unsafe { rt::call(16, 0, op, data as *mut Kernel as usize, 0, 0, 0) as i32 });
+        self.result(sys::termios2(0, data, set));
     }
     fn window(&self) -> [u16; 4] {
         let mut w = [0u16; 4];

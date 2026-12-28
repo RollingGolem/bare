@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 // Local open files. Nothing is printed until we know we can describe every selected file.
 use alloc::collections::{BTreeMap, BTreeSet};
 use bare::{cli, ids, locale, num::digits, path, prelude::*, rt, sys};

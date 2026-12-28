@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use crate::*;
 use bare::{cli::{Long, Options}, num::{self, Kind}, sys::Timespec};
 
@@ -46,7 +47,7 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     }
     if bad { usage1(); }
     let (mut sec, mut ns) = if sum >= i64::MAX as f64 {
-        unsafe { rt::call(34, 0, 0, 0, 0, 0, 0); } // pause
+        sys::pause();
         (i64::MAX, 999_999_999)
     } else {
         let sec = sum as i64;
@@ -55,15 +56,10 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
         (sec + ns / 1_000_000_000, ns % 1_000_000_000)
     };
     loop {
-        let mut left = Timespec { sec: sec.min(24 * 86400), nsec: ns };
+        let left = Timespec { sec: sec.min(24 * 86400), nsec: ns };
         sec -= left.sec;
         ns = 0;
-        loop {
-            let p = &mut left as *mut _ as usize;
-            let r = unsafe { rt::call(230, 0, 0, p, p, 0, 0) }; // clock_nanosleep
-            if r == 0 { break; }
-            if r != -4 { die(1, &[b"cannot read realtime clock: ", &sys::strerr(-r as i32)]); }
-        }
+        if let Err(e) = sys::sleep_realtime(left) { die(1, &[b"cannot read realtime clock: ", &sys::strerr(e)]); }
         if sec == 0 { return 0; }
     }
 }
