@@ -3,6 +3,7 @@ use crate::*;
 use bare::cli::{Long, Options};
 
 mod env;
+mod ldd;
 mod nohup;
 mod signal;
 mod stty;
@@ -15,6 +16,7 @@ type Args<'a> = &'a [Arg];
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let run = match tool() {
         b"env" => env::run,
+        b"ldd" => ldd::run,
         b"printenv" => env::printenv,
         b"nice" => nice,
         b"nohup" => nohup::run,

@@ -75,6 +75,7 @@ static TOOLS: &[Tool] = &[
     ("journalctl", "!systemd", separate),
     ("jq", "jq", jq::main),
     ("kill", "util-linux-core", files::util::main),
+    ("ldd", "glibc-common", files::exec::main),
     ("less", "less", files::pager::main),
     ("link", "coreutils", files::paths::main),
     ("ln", "coreutils", files::paths::main),
