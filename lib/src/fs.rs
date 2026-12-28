@@ -16,6 +16,16 @@ pub fn check(r: isize) -> Io<usize> { if r < 0 { Err(-r as i32) } else { Ok(r as
 
 /// Mirror a buffered pipe without consuming or resizing it. The flag records EOF.
 pub fn peek_stdin() -> Option<(Vec<u8>, bool)> {
+    peek_pipe(false)
+}
+
+/// Snapshot a complete pipe only if all writers have already closed it.
+pub fn peek_closed_stdin() -> Option<Vec<u8>> {
+    let (data, eof) = peek_pipe(true)?;
+    eof.then_some(data)
+}
+
+fn peek_pipe(closed: bool) -> Option<(Vec<u8>, bool)> {
     if unsafe { sys::fcntl(0, 3, 0) } & 0o4000 != 0 { return None; }
     let capacity = unsafe { sys::fcntl(0, 1032, 0) }; // F_GETPIPE_SZ
     if !(1..=1 << 20).contains(&capacity) { return None; }
@@ -25,8 +35,9 @@ pub fn peek_stdin() -> Option<(Vec<u8>, bool)> {
         (rc == 0).then_some(n)
     };
     let mut p = sys::Pollfd { fd: 0, events: 1, revents: 0 };
-    if unsafe { sys::poll(&mut p, 1, -1) } != 1 { return None; }
+    if unsafe { sys::poll(&mut p, 1, if closed { 0 } else { -1 }) } != 1 { return None; }
     if p.revents & 16 == 0 {
+        if closed { return None; }
         // A full pipe can block its writer. Otherwise allow a short burst to finish.
         p.events = 0;
         if buffered()? < capacity && unsafe { sys::poll(&mut p, 1, 2) } < 0 { return None; }
