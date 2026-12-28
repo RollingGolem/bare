@@ -2,7 +2,8 @@
 use crate::{named, print::Room, E};
 use alloc::sync::Arc;
 use bare::{cli, crew::{self, Crew, Job}, ids::Names, prelude::*, proc::{self, Batch}, regex::Regex, rt, sys};
-use core::{cell::{Cell, UnsafeCell}, sync::atomic::{AtomicBool, Ordering::*}};
+use bare::thread::Lock;
+use core::{cell::Cell, sync::atomic::{AtomicBool, Ordering::*}};
 
 pub const CWD: i32 = -100;
 const FULL: usize = 64 << 10;
@@ -35,7 +36,7 @@ impl File<'_> {
 pub enum Note { Say(Vec<u8>), Write(usize, Vec<u8>), /** One more for a command line. */ Add(usize, Vec<u8>), Quit }
 #[derive(Default)]
 pub struct Piece { out: Vec<u8>, notes: Vec<(usize, Note)> }
-type Slot = crew::Slot<Piece>;
+use crew::Slot;
 pub enum Task {
     /** A folder in another, whether links lead there, and what comes out before it. */ Open(Arc<Dir>, Vec<u8>, bool, Piece),
     /** Some of a folder's entries; whether the first one's files are done already. */ Scan(Arc<Dir>, Arc<Vec<u8>>, usize, usize, bool),
@@ -49,15 +50,12 @@ impl Worker {
 }
 /// Where output goes. Only one thread at a time has it.
 pub struct Sink { buf: Vec<u8>, /** Files to write to; the first is standard output. */ pub files: Vec<(Vec<u8>, i32, Vec<u8>)>, /** Command lines, the folder to run each in, and whether it's -execdir's. */ pub batches: Vec<(Batch, Option<Arc<Dir>>, bool)>, pub room: Room }
-pub struct Find { pub e: E, pub o: Opts, pub sink: UnsafeCell<Sink>, crew: Crew<Find>, regs: Vec<Regex>, pub failed: AtomicBool }
-unsafe impl Sync for Find {}
+pub struct Find { pub e: E, pub o: Opts, pub sink: Lock<Sink>, crew: Crew<Find>, regs: Vec<Regex>, pub failed: AtomicBool }
 
 impl Find {
     pub fn new(e: E, o: Opts, files: Vec<(Vec<u8>, i32, Vec<u8>)>, batches: Vec<(Batch, Option<Arc<Dir>>, bool)>, regs: Vec<Regex>, cpus: usize) -> Find {
-        Find { crew: Crew::new(if o.serial { 1 } else { cpus }), e, o, sink: UnsafeCell::new(Sink { buf: vec![], files, batches, room: Room::default() }), regs, failed: AtomicBool::new(false) }
+        Find { crew: Crew::new(if o.serial { 1 } else { cpus }), e, o, sink: Lock::new(Sink { buf: vec![], files, batches, room: Room::default() }), regs, failed: AtomicBool::new(false) }
     }
-    #[allow(clippy::mut_from_ref)]
-    pub fn sink(&self) -> &mut Sink { unsafe { &mut *self.sink.get() } }
     pub fn run(&'static self, roots: &[&'static [u8]]) -> i32 {
         // Folders stay open while files in them wait. Programs that we start expect the usual limit.
         let mut l = [0u64; 2];
@@ -75,53 +73,58 @@ impl Find {
         let top = Arc::new(Dir::top());
         let n = list.len();
         self.crew.work(self, &mut Worker::new(self.regs.clone()), Task::Scan(top, Arc::new(list), 0, n, false));
-        self.finish()
+        self.sink.with(|s| s.finish(self))
     }
-    fn finish(&self) -> i32 {
-        for i in 0..self.sink().batches.len() { self.start(i); }
-        self.flush();
-        self.failed.load(Relaxed) as i32
-    }
-    pub fn flush(&self) {
-        let s = self.sink();
-        cli::write(&s.buf);
-        s.buf.clear();
-        for f in &mut s.files[1..] { if let Err(e) = sys::write_all(f.1, &f.2) { cli::die(1, &[b"failed to write to ", &named(&f.0), b": ", &sys::strerr(e)]); } f.2.clear(); }
-    }
+    pub fn now(&self, w: &mut Worker) { self.sink.with(|s| s.now(self, w)); }
     pub fn fail(&self, w: &mut Worker, path: &[u8], e: i32) { self.wrong(w, &[&named(path), b": ", &sys::strerr(e)]) }
     pub fn wrong(&self, w: &mut Worker, m: &[&[u8]]) { self.failed.store(true, Relaxed); w.note(Note::Say(cli::message(m))); }
+}
+
+impl Sink {
+    fn finish(&mut self, find: &Find) -> i32 {
+        for i in 0..self.batches.len() { self.start(find, i); }
+        self.flush();
+        find.failed.load(Relaxed) as i32
+    }
+    fn flush(&mut self) {
+        cli::write(&self.buf);
+        self.buf.clear();
+        for f in &mut self.files[1..] { if let Err(e) = sys::write_all(f.1, &f.2) { cli::die(1, &[b"failed to write to ", &named(&f.0), b": ", &sys::strerr(e)]); } f.2.clear(); }
+    }
     /// Passes output on.
-    pub fn put(&self, p: &mut Piece) {
+    fn put(&mut self, find: &Find, p: &mut Piece) {
         let mut at = 0;
         for (i, n) in p.notes.drain(..) {
-            self.sink().buf.extend_from_slice(&p.out[at..i]);
+            self.buf.extend_from_slice(&p.out[at..i]);
             at = i;
             match n {
                 Note::Say(t) => { self.flush(); let _ = sys::write_all(2, &t); }
-                Note::Write(f, t) => { let f = &mut self.sink().files[f]; f.2.extend(t); if f.2.len() > FULL || f.1 == 2 { self.flush(); } }
-                Note::Add(b, path) => self.add(b, &[&path]),
-                Note::Quit => { let st = self.finish(); cli::exit(st) }
+                Note::Write(f, t) => { let f = &mut self.files[f]; f.2.extend(t); if f.2.len() > FULL || f.1 == 2 { self.flush(); } }
+                Note::Add(b, path) => self.add(find, b, &[&path]),
+                Note::Quit => { let st = self.finish(find); cli::exit(st) }
             }
         }
-        let s = self.sink();
-        if s.buf.is_empty() && p.out.len() - at >= FULL { cli::write(&p.out[at..]); } else { s.buf.extend_from_slice(&p.out[at..]); }
-        if s.buf.len() >= FULL { self.flush(); }
+        if self.buf.is_empty() && p.out.len() - at >= FULL { cli::write(&p.out[at..]); } else { self.buf.extend_from_slice(&p.out[at..]); }
+        if self.buf.len() >= FULL { self.flush(); }
         p.out.clear();
     }
     /// Passes on what the only thread has so far, and writes it.
-    pub fn now(&self, w: &mut Worker) { let mut p = w.take(); self.put(&mut p); self.flush(); w.out = p.out; }
-    pub fn add(&self, b: usize, path: &[&[u8]]) {
+    pub fn now(&mut self, find: &Find, w: &mut Worker) { let mut p = w.take(); self.put(find, &mut p); self.flush(); w.out = p.out; }
+    pub fn add(&mut self, find: &Find, b: usize, path: &[&[u8]]) {
         let n = path.iter().map(|p| p.len()).sum();
-        if !self.sink().batches[b].0.fits(n) { self.start(b); }
-        self.sink().batches[b].0.add(path);
+        if !self.batches[b].0.fits(n) { self.start(find, b); }
+        self.batches[b].0.add(path);
     }
-    pub fn start(&self, b: usize) {
-        if self.sink().batches[b].0.count == 0 { return; }
+    pub fn start(&mut self, find: &Find, b: usize) {
+        if self.batches[b].0.count == 0 { return; }
         self.flush();
-        let (c, dir, _) = &self.sink().batches[b];
-        if !self.exec(&c.argv(), dir.as_ref().map_or(-1, |d| d.fd), -1) { self.failed.store(true, Relaxed); }
-        self.sink().batches[b].0.clear();
+        let (c, dir, _) = &self.batches[b];
+        if !find.exec(&c.argv(), dir.as_ref().map_or(-1, |d| d.fd), -1) { find.failed.store(true, Relaxed); }
+        self.batches[b].0.clear();
     }
+}
+
+impl Find {
     /// Runs a program; whether it went well.
     pub fn exec(&self, argv: &[*const u8], dir: i32, input: i32) -> bool {
         match proc::start(argv, rt::envp(), dir, [input, -1]) {
@@ -129,7 +132,7 @@ impl Find {
             Err(e) => { cli::say(&[&named(&unsafe { sys::from_c(argv[0]) }), b": ", &sys::strerr(e)]); false }
         }
     }
-    fn scan(&'static self, w: &mut Worker, d: &Arc<Dir>, list: &Arc<Vec<u8>>, mut at: usize, end: usize, mut done: bool, own: *mut Slot) -> Piece {
+    fn scan(&'static self, w: &mut Worker, d: &Arc<Dir>, list: &Arc<Vec<u8>>, mut at: usize, end: usize, mut done: bool, own: &mut Slot) -> Piece {
         let o = &self.o;
         let mut tasks: Vec<Task> = vec![];
         let mut first = None;
@@ -181,7 +184,7 @@ impl Find {
         self.crew.queue(tasks, own);
         first
     }
-    fn open(&'static self, w: &mut Worker, up: &Arc<Dir>, name0: &[u8], linked: bool, own: *mut Slot) {
+    fn open(&'static self, w: &mut Worker, up: &Arc<Dir>, name0: &[u8], linked: bool, own: &mut Slot) {
         let top = up.depth == 0;
         let o = &self.o;
         let fd = unsafe { rt::call(257, up.fd as usize, name0.as_ptr() as usize, (0o204000 | sys::O_CLOEXEC | if o.follow > !top as u8 { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NONBLOCK, O_NOFOLLOW
@@ -219,13 +222,13 @@ impl Job for Find {
     type Worker = Worker;
     fn crew(&self) -> &Crew<Self> { &self.crew }
     fn hire(&self) -> Worker { Worker::new(self.regs.clone()) }
-    fn run(&'static self, w: &mut Worker, t: Task, s: *mut Slot) -> Piece {
+    fn run(&'static self, w: &mut Worker, t: Task, s: &mut Slot) -> Piece {
         match t {
             Task::Text(p) => p,
             Task::Scan(d, list, at, end, done) => self.scan(w, &d, &list, at, end, done, s),
             Task::Open(up, name0, linked, before) => { (w.out, w.notes) = (before.out, before.notes); self.open(w, &up, &name0, linked, s); w.take() }
         }
     }
-    fn emit(&self, mut p: Piece) { self.put(&mut p); }
+    fn emit(&self, mut p: Piece) { self.sink.with(|s| s.put(self, &mut p)); }
     fn size(p: &Piece) -> usize { p.out.len() }
 }

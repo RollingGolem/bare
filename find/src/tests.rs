@@ -115,11 +115,10 @@ impl Find {
                 true
             }
             E::Batch(b) => {
-                if !self.sink().batches[*b].2 { w.note(Note::Add(*b, f.path())); return true; }
+                if !self.o.serial || !self.sink.with(|s| s.batches[*b].2) { w.note(Note::Add(*b, f.path())); return true; }
                 self.now(w);
                 let (d, name) = self.place(f);
-                self.sink().batches[*b].1 = Some(d);
-                self.add(*b, &[&name]);
+                self.sink.with(|s| { s.batches[*b].1 = Some(d); s.add(self, *b, &[&name]); });
                 true
             }
             E::Exec(args, x) => {
@@ -144,10 +143,16 @@ impl Find {
     }
     /// -execdir's command lines are for the files of one folder. Runs them before going on to another.
     pub fn leave(&self, f: &File, w: &mut Worker) {
-        for b in 0..self.sink().batches.len() {
-            let (c, dir, _) = &self.sink().batches[b];
-            if let (true, Some(x)) = (c.count > 0, dir) { if x.depth != f.dir.depth || if x.depth > 0 { !Arc::ptr_eq(x, f.dir) } else { x.path != self.place(f).0.path } { self.now(w); self.start(b); } }
-        }
+        self.sink.with(|s| {
+            for b in 0..s.batches.len() {
+                let (c, dir, _) = &s.batches[b];
+                let Some(x) = dir.as_ref().filter(|_| c.count > 0) else { continue };
+                if x.depth != f.dir.depth || if x.depth > 0 { !Arc::ptr_eq(x, f.dir) } else { x.path != self.place(f).0.path } {
+                    s.now(self, w);
+                    s.start(self, b);
+                }
+            }
+        });
     }
     /// The folder a file is in, and its name there.
     fn place(&self, f: &File) -> (Arc<Dir>, Vec<u8>) {

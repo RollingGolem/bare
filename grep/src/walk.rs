@@ -2,7 +2,7 @@
 use crate::{ignore::{Level, Rules}, show::Stats, search::{put_name, put_number, put_sep, Bin, Found, List, Opts, Searcher, Source}};
 use alloc::sync::Arc;
 use bare::{cli, crew::{self, Crew, Job}, prelude::*, proc, rt, sys, thread::Lock};
-use core::{cell::UnsafeCell, ptr::null_mut, sync::atomic::{AtomicBool, Ordering::*}};
+use core::sync::atomic::{AtomicBool, Ordering::*};
 
 const CWD: i32 = -100;
 const BATCH: usize = 8;
@@ -15,13 +15,11 @@ impl Drop for Dir { fn drop(&mut self) { if self.fd >= 0 { unsafe { sys::close(s
 /// The output of one task.
 #[derive(Default)]
 pub struct Piece { out: Vec<u8>, group: Option<usize>, notes: Vec<(usize, Vec<u8>)>, part: Option<Part> }
-type Slot = crew::Slot<Piece>;
+use crew::Slot;
 /// Files or a folder in a folder, their names each ending in a 0 byte; a range of a big file; or several tasks.
 pub enum Task { Files(Arc<Dir>, Vec<u8>), Folder(Arc<Dir>, Vec<u8>), Part(Arc<Big>, usize), All(Vec<Task>) }
 /// A file that several threads search in parts. `sum` is for whoever writes the output.
-pub struct Big { fd: i32, path: Vec<u8>, size: usize, bin: Bin, lazy: bool, /** One match was enough. */ hit: AtomicBool, sum: UnsafeCell<Found> }
-unsafe impl Sync for Big {}
-unsafe impl Send for Big {}
+pub struct Big { fd: i32, path: Vec<u8>, size: usize, bin: Bin, lazy: bool, /** One match was enough. */ hit: AtomicBool, sum: Lock<Found> }
 impl Drop for Big { fn drop(&mut self) { unsafe { sys::close(self.fd) }; } }
 pub struct Part { big: Arc<Big>, found: Found, marks: Vec<(usize, usize)>, last: bool }
 const PART: usize = 1 << 20;
@@ -49,43 +47,46 @@ fn write(b: &[u8]) { if let Err(e) = sys::write_all(1, b) { cli::say(&[b"write e
 
 pub struct Walk {
     o: Opts, rules: Rules, recurse: bool, follow: bool, skip_dirs: bool, /** Paths don't start with "./". */ dot: bool,
-    out: UnsafeCell<Out>, found: AtomicBool, pub failed: AtomicBool, /** Some file was looked at. */ pub any: AtomicBool, crew: Crew<Walk>, seed: UnsafeCell<Option<Searcher>>,
-    pub stats: Lock<Stats>, /** Files whose times decide the order. */ pub late: Option<Lock<Vec<Vec<u8>>>>, /** The files given are what a walk found. */ pub walked: bool,
+    out: Lock<Out>, found: AtomicBool, pub failed: AtomicBool, /** Some file was looked at. */ pub any: AtomicBool, crew: Crew<Walk>, seed: Lock<Option<Searcher>>,
+    pub stats: Lock<Stats>, /** Files whose times decide the order. */ pub late: Option<Lock<Vec<Vec<u8>>>>, /** The files given are what a walk found. */ walked: AtomicBool,
     /** Written buffers, for whoever needs one next: memory that has been used before is quicker. */ spare: Lock<Vec<Vec<u8>>>,
 }
-unsafe impl Sync for Walk {}
 impl Walk {
     pub fn new(o: Opts, rules: Rules, recurse: bool, follow: bool, skip_dirs: bool, dot: bool, cpus: usize) -> Walk {
         let sep = if o.rg.as_ref().map_or(false, |g| g.heading) { 1 } else { o.sep.as_ref().map_or(0, |s| if let Some(c) = &o.color { c.sep_len(s) } else { s.len() } + 1) };
-        Walk { o, rules, recurse, follow, skip_dirs, dot, out: UnsafeCell::new(Out { buf: vec![], grouped: false, sep }), found: AtomicBool::new(false), failed: AtomicBool::new(false), any: AtomicBool::new(false), crew: Crew::new(cpus), seed: UnsafeCell::new(None), stats: Lock::new(Stats::default()), late: None, walked: false, spare: Lock::new(vec![]) }
+        Walk { o, rules, recurse, follow, skip_dirs, dot, out: Lock::new(Out { buf: vec![], grouped: false, sep }), found: AtomicBool::new(false), failed: AtomicBool::new(false), any: AtomicBool::new(false), crew: Crew::new(cpus), seed: Lock::new(None), stats: Lock::new(Stats::default()), late: None, walked: AtomicBool::new(false), spare: Lock::new(vec![]) }
+    }
+    pub fn sorted_files(&self) -> Vec<Vec<u8>> {
+        self.walked.store(true, Release);
+        self.late.as_ref().unwrap().with(core::mem::take)
     }
     pub fn run(&'static self, mut w: Searcher, given: &[&'static [u8]]) -> i32 {
         // A long list of files is searched like a folder.
-        let given = if given.len() > BATCH && !(self.recurse && !self.walked) && !self.crew.alone() && !given.contains(&&b"-"[..]) {
+        let given = if given.len() > BATCH && !(self.recurse && !self.walked.load(Acquire)) && !self.crew.alone() && !given.contains(&&b"-"[..]) {
             let here = Arc::new(Dir::here());
             self.spread(&mut w, Task::All(given.chunks(BATCH).map(|c| Task::Files(here.clone(), c.iter().flat_map(|f| [f, &b"\0"[..]].concat()).collect())).collect()));
             &[]
         } else { given };
         for &f in given {
-            if self.recurse && !self.walked && f != b"-" && sys::is_dir(f) {
+            if self.recurse && !self.walked.load(Acquire) && f != b"-" && sys::is_dir(f) {
                 if self.dot || !self.rules.skips_dir(f, true) { self.tree(&mut w, f); }
             } else {
                 let f0 = sys::cstr(f);
                 let mut split = vec![];
-                self.file(&mut w, CWD, &f0, if f == b"-" { self.o.label } else { f }, true, null_mut(), &mut split);
+                self.file(&mut w, CWD, &f0, if f == b"-" { self.o.label } else { f }, true, None, &mut split);
                 self.put(&mut w);
                 if !split.is_empty() { self.spread(&mut w, Task::All(split)); }
             }
         }
-        unsafe { (*self.out.get()).flush() };
+        self.out.with(Out::flush);
         if self.failed.load(Relaxed) && !(self.o.quiet && self.found.load(Relaxed)) { 2 } else { !self.found.load(Relaxed) as i32 }
     }
     fn spread(&'static self, w: &mut Searcher, first: Task) {
-        unsafe { if (*self.seed.get()).is_none() { *self.seed.get() = Some(w.clone()); } }
+        self.seed.with(|s| { s.get_or_insert_with(|| w.clone()); });
         self.crew.work(self, w, first);
     }
     /// Passes on what the only thread has written.
-    fn put(&self, w: &mut Searcher) { unsafe { (*self.out.get()).put(&mut w.out, &mut w.group, &mut w.notes) } }
+    fn put(&self, w: &mut Searcher) { self.out.with(|out| out.put(&mut w.out, &mut w.group, &mut w.notes)) }
     fn fail(&self, w: &mut Searcher, name: &[u8], why: &[u8]) {
         self.failed.store(true, Relaxed);
         if !self.o.silent { self.note(w, name, why); }
@@ -120,12 +121,13 @@ impl Walk {
         }
     }
     /// Searches one file, whose name in the folder dir ends in a 0 byte. `given`: on the command line. `slot`: null when there are no other threads. `split`: gets the parts of a big file, which are to come next.
-    fn file(&'static self, w: &mut Searcher, dir: i32, name: &[u8], path: &[u8], given: bool, slot: *mut Slot, split: &mut Vec<Task>) {
+    fn file(&'static self, w: &mut Searcher, dir: i32, name: &[u8], path: &[u8], given: bool, slot: Option<&Slot>, split: &mut Vec<Task>) {
         let o = &self.o;
         let stdin = given && name == b"-\0";
-        let given = given && !self.walked;
+        let sorted = self.walked.load(Acquire);
+        let given = given && !sorted;
         if let Some(g) = o.rg.as_ref().filter(|_| !stdin) {
-            if let Some(l) = &self.late { return l.with(|l| l.push(path.to_vec())); }
+            if !sorted { if let Some(l) = &self.late { return l.with(|l| l.push(path.to_vec())); } }
             if g.max_size < usize::MAX { if let Ok(s) = sys::stat_at(dir, name, true) { if s.size as usize > g.max_size && s.mode & sys::S_IFMT == sys::S_IFREG { return; } } }
             if g.files && (!given || sys::stat_at(dir, name, true).is_ok()) { self.found.store(true, Relaxed); if o.quiet { cli::exit(0) } g.linked(&mut w.out, path); w.out.push(if o.null { 0 } else { b'\n' }); return; }
         }
@@ -148,10 +150,23 @@ impl Walk {
         }
         src.split = src.regular && !stdin && !self.crew.alone() && o.max == usize::MAX && o.before.is_none() && o.after.is_none() && o.color.is_none() && !o.tab && o.rg.as_ref().map_or(true, |g| !(g.multi || g.json || g.heading || g.pass || g.halt || g.each || g.stats || g.paint.is_some() || g.link.is_some()));
         let start = if o.rg.as_ref().map_or(false, |g| g.stats || g.json) { Some(sys::now(1)) } else { None };
-        let mut f = w.file(o, path, &src, &mut |w, now| if slot.is_null() { w.printed += w.out.len().saturating_sub(w.from); w.from = 0; self.put(w); if now { unsafe { (*self.out.get()).flush() } } } else if w.out.len() > 128 << 10 { let n = (w.out.len().saturating_sub(w.from), w.out.len()); self.crew.early(self, slot, n.1 > 16 << 20, || self.put(w)); if w.out.len() < n.1 { w.printed += n.0; w.from = 0; } });
+        let mut f = w.file(o, path, &src, &mut |w, now| {
+            if let Some(slot) = slot {
+                if w.out.len() <= 128 << 10 { return; }
+                let n = w.out.len();
+                self.crew.early(self, slot, n > 16 << 20, || self.put(w));
+                if w.out.len() == n { return; }
+                w.printed += n.saturating_sub(w.from);
+            } else {
+                w.printed += w.out.len().saturating_sub(w.from);
+                self.put(w);
+                if now { self.out.with(Out::flush); }
+            }
+            w.from = 0;
+        });
         f.skip = src.bin == Bin::Skip;
         if f.big > 0 {
-            let big = Arc::new(Big { fd, path: path.to_vec(), size: f.big, bin: src.bin, lazy: src.lazy, hit: AtomicBool::new(false), sum: Default::default() });
+            let big = Arc::new(Big { fd, path: path.to_vec(), size: f.big, bin: src.bin, lazy: src.lazy, hit: AtomicBool::new(false), sum: Lock::new(Found::default()) });
             let parts = (0..big.size).step_by(PART).map(|at| Task::Part(big.clone(), at)).collect();
             return *split = parts;
         }
@@ -222,26 +237,27 @@ impl Walk {
     }
     /// Turns a part's output into the file's: numbers the lines, and after the last part sums up.
     fn join(&self, p: Part, s: &mut Piece) {
-        let sum = unsafe { &mut *p.big.sum.get() };
-        if sum.nul.is_some() { s.out.clear(); } else if !p.marks.is_empty() {
-            let mut t = Vec::with_capacity(s.out.len() + p.marks.len() * 8);
-            let mut at = 0;
-            for (i, n) in p.marks { t.extend_from_slice(&s.out[at..i]); put_number(&mut t, sum.total + n); at = i; }
-            t.extend_from_slice(&s.out[at..]);
-            s.out = t;
-        }
-        sum.nul = sum.nul.or(p.found.nul.map(|n| sum.lines + n));
-        sum.lines += p.found.lines;
-        sum.total += p.found.total;
-        sum.broken |= p.found.broken;
-        sum.hits += p.found.hits;
-        sum.zero = sum.zero.or(p.found.zero);
-        sum.skip = p.big.bin == Bin::Skip;
-        if sum.error == 0 { sum.error = p.found.error; }
-        if p.last { self.finish(sum, &p.big.path, &mut s.out, &mut s.notes, &mut s.group, false); }
+        p.big.sum.with(|sum| {
+            if sum.nul.is_some() { s.out.clear(); } else if !p.marks.is_empty() {
+                let mut t = Vec::with_capacity(s.out.len() + p.marks.len() * 8);
+                let mut at = 0;
+                for (i, n) in p.marks { t.extend_from_slice(&s.out[at..i]); put_number(&mut t, sum.total + n); at = i; }
+                t.extend_from_slice(&s.out[at..]);
+                s.out = t;
+            }
+            sum.nul = sum.nul.or(p.found.nul.map(|n| sum.lines + n));
+            sum.lines += p.found.lines;
+            sum.total += p.found.total;
+            sum.broken |= p.found.broken;
+            sum.hits += p.found.hits;
+            sum.zero = sum.zero.or(p.found.zero);
+            sum.skip = p.big.bin == Bin::Skip;
+            if sum.error == 0 { sum.error = p.found.error; }
+            if p.last { self.finish(sum, &p.big.path, &mut s.out, &mut s.notes, &mut s.group, false); }
+        });
     }
     /// Lists a folder and queues what's in it.
-    fn folder(&'static self, w: &mut Searcher, up: &Arc<Dir>, name: &[u8], own: *mut Slot) {
+    fn folder(&'static self, w: &mut Searcher, up: &Arc<Dir>, name: &[u8], own: &mut Slot) {
         let o = &self.o;
         let top = up.fd < 0;
         let fd = unsafe { rt::call(257, if top { CWD } else { up.fd } as usize, name.as_ptr() as usize, (0o200000 | sys::O_CLOEXEC | if top || self.follow { 0 } else { 0o400000 }) as usize, 0, 0, 0) as i32 }; // openat, O_DIRECTORY, O_NOFOLLOW
@@ -273,7 +289,9 @@ impl Walk {
         let d = Arc::new(d);
         let mut tasks: Vec<Task> = vec![];
         let (mut full, mut abs) = (d.path.clone(), d.abs.clone());
-        let mut count = BATCH;
+        // Listing a path costs much less than opening and searching its contents.
+        let batch = if o.rg.as_ref().is_some_and(|g| g.files) { 256 } else { 2 * BATCH };
+        let mut count = batch;
         // ripgrep sorts only if asked to, and otherwise has no order.
         let mut sorted: Vec<(u64, u8, &[u8])>;
         let (mut plain, mut raw);
@@ -283,8 +301,11 @@ impl Walk {
             if base == b"." || base == b".." { continue; }
             let link = t == 10;
             if t == 0 || link && self.follow {
-                let mut s = unsafe { core::mem::zeroed::<sys::Stat>() };
-                if unsafe { rt::call(262, fd as usize, n.as_ptr() as usize, &mut s as *mut _ as usize, if self.follow { 0 } else { 0x100 }, 0, 0) } < 0 { if o.rg.is_some() { let p = [&d.path[..], base].concat(); self.fail(w, &p, &os_error(2)); continue; } t = 8; } else { t = (s.mode >> 12) as u8; } // newfstatat, AT_SYMLINK_NOFOLLOW
+                t = match sys::stat_at(fd, n, self.follow) {
+                    Ok(s) => (s.mode >> 12) as u8,
+                    Err(e) if o.rg.is_some() => { self.fail(w, &[&d.path[..], base].concat(), &os_error(e)); continue; }
+                    Err(_) => 8,
+                };
             }
             let sub = t == 4;
             // Devices only if asked for, links only if followed.
@@ -297,8 +318,8 @@ impl Walk {
                 full.extend_from_slice(base);
                 if sys::do_stat(&full, true).map_or(false, |s| o.stdout == Some((s.dev, s.ino))) { if o.rg.is_none() { self.fail(w, &full, b"input file is also the output"); } continue; }
             }
-            if sub { tasks.push(Task::Folder(d.clone(), n.to_vec())); count = BATCH; continue; }
-            if count == BATCH { tasks.push(Task::Files(d.clone(), vec![])); count = 0; }
+            if sub { tasks.push(Task::Folder(d.clone(), n.to_vec())); count = batch; continue; }
+            if count == batch { tasks.push(Task::Files(d.clone(), vec![])); count = 0; }
             if let Some(Task::Files(_, names)) = tasks.last_mut() { names.extend_from_slice(n); }
             count += 1;
         }
@@ -310,8 +331,8 @@ impl Job for Walk {
     type Piece = Piece;
     type Worker = Searcher;
     fn crew(&self) -> &Crew<Self> { &self.crew }
-    fn hire(&self) -> Searcher { unsafe { (*self.seed.get()).as_ref().unwrap().clone() } }
-    fn run(&'static self, w: &mut Searcher, t: Task, s: *mut Slot) -> Piece {
+    fn hire(&self) -> Searcher { self.seed.with(|s| s.as_ref().unwrap().clone()) }
+    fn run(&'static self, w: &mut Searcher, t: Task, s: &mut Slot) -> Piece {
         let mut part = None;
         match t {
             Task::All(v) => self.crew.queue(v, s),
@@ -324,7 +345,7 @@ impl Job for Walk {
                     at += n.len();
                     path.truncate(base);
                     path.extend_from_slice(&n[..n.len() - 1]);
-                    self.file(w, dir.fd, n, &path, dir.fd == CWD, s, &mut split);
+                    self.file(w, dir.fd, n, &path, dir.fd == CWD, Some(s), &mut split);
                     // The other files come after its parts.
                     if !split.is_empty() { if at < names.len() { split.push(Task::Files(dir.clone(), names[at..].to_vec())); } self.crew.queue(split, s); break; }
                 }
@@ -344,7 +365,7 @@ impl Job for Walk {
     fn size(p: &Piece) -> usize { p.out.len() }
     fn emit(&self, mut s: Piece) {
         if let Some(p) = s.part.take() { self.join(p, &mut s); }
-        unsafe { (*self.out.get()).put(&mut s.out, &mut s.group, &mut s.notes) };
+        self.out.with(|out| out.put(&mut s.out, &mut s.group, &mut s.notes));
         // Not the big ones: they'd keep their memory for small results.
         if s.out.capacity() > 0 && s.out.capacity() <= 256 << 10 { self.spare.with(|v| if v.len() < 32 { v.push(s.out) }); }
     }

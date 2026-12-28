@@ -135,21 +135,23 @@ impl Find {
     /// Like ls -dils. Columns grow when something doesn't fit.
     pub fn long(&self, to: usize, f: &File, w: &mut Worker, o: &mut Vec<u8>) {
         let Some(s) = f.stat(self, w) else { return };
-        let r = &mut self.sink().room;
-        let mut col = |k: usize, t: &[u8], left: bool, o: &mut Vec<u8>| { let n = t.len(); r.0[k] = r.0[k].max(n); let pad = r.0[k] - n; if !left { o.resize(o.len() + pad, b' '); } o.extend_from_slice(t); if left { o.resize(o.len() + pad, b' '); } o.push(b' '); };
-        let n = |v: u64| v.to_string().into_bytes();
-        col(0, &n(s.ino), false, o);
-        col(1, &n(if rt::getenv(b"POSIXLY_CORRECT").is_some() { s.blocks as u64 } else { (s.blocks as u64).div_ceil(2) }), false, o);
-        sys::perms(s.mode, true, o);
-        o.push(b' ');
-        col(2, &n(s.nlink), false, o);
-        col(3, w.ids.user(s.uid), true, o);
-        col(4, w.ids.group(s.gid), true, o);
-        if matches!(s.mode & sys::S_IFMT, 0o020000 | 0o060000) {
-            let d = s.rdev;
-            let t = format!("{:3}, {:3}", d >> 8 & 0xfff | d >> 32 & !0xfff, d & 0xff | d >> 12 & 0xfff00);
-            col(5, t.as_bytes(), false, o);
-        } else { col(5, &n(s.size as u64), false, o); }
+        self.sink.with(|sink| {
+            let r = &mut sink.room;
+            let mut col = |k: usize, t: &[u8], left: bool, o: &mut Vec<u8>| { let n = t.len(); r.0[k] = r.0[k].max(n); let pad = r.0[k] - n; if !left { o.resize(o.len() + pad, b' '); } o.extend_from_slice(t); if left { o.resize(o.len() + pad, b' '); } o.push(b' '); };
+            let n = |v: u64| v.to_string().into_bytes();
+            col(0, &n(s.ino), false, o);
+            col(1, &n(if rt::getenv(b"POSIXLY_CORRECT").is_some() { s.blocks as u64 } else { (s.blocks as u64).div_ceil(2) }), false, o);
+            sys::perms(s.mode, true, o);
+            o.push(b' ');
+            col(2, &n(s.nlink), false, o);
+            col(3, w.ids.user(s.uid), true, o);
+            col(4, w.ids.group(s.gid), true, o);
+            if matches!(s.mode & sys::S_IFMT, 0o020000 | 0o060000) {
+                let d = s.rdev;
+                let t = format!("{:3}, {:3}", d >> 8 & 0xfff | d >> 32 & !0xfff, d & 0xff | d >> 12 & 0xfff00);
+                col(5, t.as_bytes(), false, o);
+            } else { col(5, &n(s.size as u64), false, o); }
+        });
         let now = sys::now(0).sec;
         clock::strftime(if s.mtime > now || s.mtime < now - 31556952 / 2 { b"%b %e  %Y " } else { b"%b %e %H:%M " }, &clock::local(s.mtime), locale::cur(2).iso, o);
         let name = |t: &[u8], o: &mut Vec<u8>| if to == 0 && self.o.tty { self.show(to, t, o) } else { escape(t, o) };

@@ -261,20 +261,16 @@ pub fn main(args: &[&'static [u8]]) -> i32 {
     rules.filter = Some(f);
     let mut w = walk::Walk::new(o, rules, true, follow, false, !given, cpus);
     if by_time.is_some() { w.late = Some(thread::Lock::new(vec![])); }
-    let w: &'static mut walk::Walk = Box::leak(Box::new(w));
-    let ptr = w as *mut walk::Walk;
-    let mut st = unsafe { &*ptr }.run(Searcher::new(scan.clone()), &files);
+    let w: &'static walk::Walk = Box::leak(Box::new(w));
+    let mut st = w.run(Searcher::new(scan.clone()), &files);
     if let Some((k, down)) = by_time {
         // The walk only made a list; now search it in order.
-        let w = unsafe { &mut *ptr };
-        let mut l: Vec<((i64, i64), Vec<u8>)> = w.late.take().unwrap().with(core::mem::take).into_iter().map(|p| { let s = sys::do_stat(&p, true); (s.map_or((0, 0), |s| match k { 2 => (s.mtime, s.mtimensec), 3 => (s.atime, s.atimensec), _ => (s.ctime, s.ctimensec) }), p) }).collect();
+        let mut l: Vec<((i64, i64), Vec<u8>)> = w.sorted_files().into_iter().map(|p| { let s = sys::do_stat(&p, true); (s.map_or((0, 0), |s| match k { 2 => (s.mtime, s.mtimensec), 3 => (s.atime, s.atimensec), _ => (s.ctime, s.ctimensec) }), p) }).collect();
         l.sort_by(|a, b| a.0.cmp(&b.0));
         if down { l.reverse(); }
-        w.walked = true;
         let v: Vec<&'static [u8]> = l.into_iter().map(|x| &*x.1.leak()).collect();
-        if !v.is_empty() { st = unsafe { &*ptr }.run(Searcher::new(scan), &v).max(if st == 2 { 2 } else { 0 }); }
+        if !v.is_empty() { st = w.run(Searcher::new(scan), &v).max(if st == 2 { 2 } else { 0 }); }
     }
-    let w = unsafe { &*ptr };
     if !given && !names && !quiet && !hears && st == 1 && !w.any.load(Relaxed) { say(&[b"No files were searched, which means ripgrep probably applied a filter you didn't expect.\nRunning with --debug will show why files are being skipped."]); }
     if (stats || json) && !names {
         let s = w.stats.with(|s| *s);

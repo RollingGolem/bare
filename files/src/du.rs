@@ -77,7 +77,7 @@ struct Du {
     all: bool, apparent: bool, links: bool, inodes: bool, null: bool, separate: bool, max: usize, least: i64, unit: Unit, time: Option<(u8, Vec<u8>)>, xdev: bool, follow: bool, follow_args: bool, tty: bool,
     /** Whole patterns, and names without any wildcard. */ exclude: (Vec<Pat>, Vec<Vec<u8>>), args: Vec<(Vec<u8>, Result<Stat, i32>)>, /** Files among them, which may also be met in a folder. */ known: Ids, tally: Lock<Tally>, crew: Crew<Du>,
 }
-type Slot = crew::Slot<Piece>;
+use crew::Slot;
 
 pub fn main(args: &[&'static [u8]]) -> i32 {
     let env = |n: &[u8]| rt::getenv(n);
@@ -208,7 +208,7 @@ impl Du {
         if line && self.wanted(&sum) { self.line(&mut p.text, &sum, &[dir, name]); }
         if once { p.marks.push((from, p.text.len(), Mark::Link(id, sum))); } else { p.sum.get_or_insert(NONE).add(&sum); }
     }
-    fn args(&'static self, from: usize, own: *mut Slot) -> Piece {
+    fn args(&'static self, from: usize, own: &mut Slot) -> Piece {
         let mut p = Part::default();
         let mut tasks = vec![];
         let top = Arc::new(Dir { fd: -100, path: vec![], depth: usize::MAX, id: (0, 0), up: None });
@@ -224,7 +224,7 @@ impl Du {
         self.crew.queue(tasks, own);
         Piece::default()
     }
-    fn open(&'static self, w: &mut Vec<u64>, up: Arc<Dir>, name0: &[u8], before: Part, own: *mut Slot) -> Piece {
+    fn open(&'static self, w: &mut Vec<u64>, up: Arc<Dir>, name0: &[u8], before: Part, own: &mut Slot) -> Piece {
         let name = &name0[..name0.len() - 1];
         let depth = up.depth.wrapping_add(1);
         let mut path = [&up.path[..], name].concat();
@@ -256,7 +256,7 @@ impl Du {
     }
 fn unread(&self, path: &[u8], e: i32, p: &mut Part) { p.note(&[b"cannot read directory ", &named(if path.len() > 1 { path.strip_suffix(b"/").unwrap_or(path) } else { path }), b": ", &sys::strerr(e)]); }
     /// As much of a folder as there is room for. What comes after it is left to another thread.
-    fn read(&'static self, w: &mut Vec<u64>, d: &Arc<Dir>, own: *mut Slot, p: &mut Part) {
+    fn read(&'static self, w: &mut Vec<u64>, d: &Arc<Dir>, own: &mut Slot, p: &mut Part) {
         let room = unsafe { core::slice::from_raw_parts_mut(w.as_mut_ptr() as *mut u8, w.len() * 8) };
         let mut n = 0;
         while n <= room.len() / 2 {
@@ -268,7 +268,7 @@ fn unread(&self, path: &[u8], e: i32, p: &mut Part) { p.note(&[b"cannot read dir
         self.crew.queue(vec![Task::Read(d.clone())], own);
         self.scan(d, &room[..n], own, p);
     }
-    fn scan(&'static self, d: &Arc<Dir>, list: &[u8], own: *mut Slot, p: &mut Part) {
+    fn scan(&'static self, d: &Arc<Dir>, list: &[u8], own: &mut Slot, p: &mut Part) {
         let depth = d.depth + 1;
         let mut tasks: Vec<Task> = vec![];
         // What comes after the first folder in it belongs to later pieces.
@@ -337,7 +337,7 @@ impl Job for Du {
     type Worker = Vec<u64>;
     fn crew(&self) -> &Crew<Self> { &self.crew }
     fn hire(&self) -> Vec<u64> { vec![0; 4 << 10] }
-    fn run(&'static self, w: &mut Vec<u64>, t: Task, s: *mut Slot) -> Piece {
+    fn run(&'static self, w: &mut Vec<u64>, t: Task, s: &mut Slot) -> Piece {
         let mut p = match t {
             Task::Args(n) => self.args(n, s),
             Task::Rest(p) => p,
