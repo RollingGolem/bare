@@ -86,9 +86,9 @@ elseif action == "remove" then os.remove(marker) posix.rmdir(dir) end
 
 %posttrans -p <lua>
 %switch install
-%triggerin -p <lua> -- coreutils, diffutils, gawk, procps-ng, git-core, python3
+%triggerin -p <lua> -- coreutils, diffutils, gawk, procps-ng, git-core, python3, which
 %switch install
-%triggerpostun -p <lua> -- coreutils, diffutils, gawk, procps-ng, git-core, python3
+%triggerpostun -p <lua> -- coreutils, diffutils, gawk, procps-ng, git-core, python3, which
 if tonumber(arg[3]) == 0 then
 %switch cleanup
 end

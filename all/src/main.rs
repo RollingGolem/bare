@@ -115,6 +115,7 @@ static TOOLS: &[Tool] = &[
     ("users", "coreutils", files::sessions::main),
     ("vdir", "coreutils", files::ls::main),
     ("wc", "coreutils", files::wc::main),
+    ("which", "which", files::which::main),
     ("who", "coreutils", files::sessions::main),
     ("whoami", "coreutils", files::identity::main),
     ("xargs", "bundled", find::xargs::main),

@@ -71,30 +71,34 @@ impl<'a> Options<'a> {
     fn following(&mut self) -> Option<&'static [u8]> { let a = self.args.get(self.i).copied(); self.i += 1; a }
     /// The next option and its argument. None at the end, when `free` holds all operands.
     pub fn next(&mut self) -> Option<(u32, Option<&'static [u8]>)> {
+        self.try_next().unwrap_or_else(|_| (self.usage)())
+    }
+    /// Like next, but return after an option diagnostic so callers can keep reading arguments.
+    pub fn try_next(&mut self) -> Result<Option<(u32, Option<&'static [u8]>)>, ()> {
         while self.rest.is_empty() {
-            let Some(a) = self.following() else { return None };
+            let Some(a) = self.following() else { return Ok(None) };
             self.fresh = true;
             if a == b"--" || a.len() < 2 || a[0] != b'-' {
                 if a != b"--" { self.free.push(a); if !self.strict { continue; } }
                 self.free.extend_from_slice(self.args.get(self.i..).unwrap_or(&[]));
                 self.i = self.args.len();
-                return None;
+                return Ok(None);
             }
-            if a[1] == b'-' && !self.long.is_empty() { return Some(self.long(&a[2..])); }
+            if a[1] == b'-' && !self.long.is_empty() { return self.long(&a[2..]).map(Some); }
             self.rest = &a[1..];
         }
         let c = self.rest[0];
         self.fresh &= self.rest.as_ptr() as usize == self.args[self.i - 1].as_ptr() as usize + 1;
         self.rest = &self.rest[1..];
         if self.needs.contains(&c) {
-            if !self.rest.is_empty() { return Some((c as u32, Some(core::mem::take(&mut self.rest)))); }
-            let Some(a) = self.following() else { if self.exact { say(&[b"missing value for flag -", &[c], b": missing argument for option '-", &[c], b"'"]); (self.usage)() } say(&[b"option requires an argument -- '", &[c], b"'"]); (self.usage)() };
-            return Some((c as u32, Some(a)));
+            if !self.rest.is_empty() { return Ok(Some((c as u32, Some(core::mem::take(&mut self.rest))))); }
+            let Some(a) = self.following() else { if self.exact { say(&[b"missing value for flag -", &[c], b": missing argument for option '-", &[c], b"'"]); return Err(()) } say(&[b"option requires an argument -- '", &[c], b"'"]); return Err(()) };
+            return Ok(Some((c as u32, Some(a))));
         }
-        if self.takes.contains(&c) { let r = core::mem::take(&mut self.rest); return Some((c as u32, if r.is_empty() { None } else { Some(r) })); }
-        Some((c as u32, None))
+        if self.takes.contains(&c) { let r = core::mem::take(&mut self.rest); return Ok(Some((c as u32, if r.is_empty() { None } else { Some(r) }))); }
+        Ok(Some((c as u32, None)))
     }
-    fn long(&mut self, a: &'static [u8]) -> (u32, Option<&'static [u8]>) {
+    fn long(&mut self, a: &'static [u8]) -> Result<(u32, Option<&'static [u8]>), ()> {
         let (name, val) = match sys::find_byte(a, b'=') { Some(k) => (&a[..k], Some(&a[k + 1..])), None => (a, None) };
         let mut found: Option<&Long> = None;
         let mut ambiguous = false;
@@ -104,7 +108,7 @@ impl<'a> Options<'a> {
                 if let Some(f) = found { ambiguous |= (f.1, f.2) != (l.1, l.2); } else { found = Some(l); }
             }
         }
-        let Some(l) = found else { if self.exact { say(&[b"unrecognized flag --", name]); (self.usage)() } say(&[b"unrecognized option '--", a, b"'"]); (self.usage)() };
+        let Some(l) = found else { if self.exact { say(&[b"unrecognized flag --", name]); return Err(()) } say(&[b"unrecognized option '--", a, b"'"]); return Err(()) };
         if ambiguous {
             let mut t = vec![];
             for x in self.long {
@@ -112,13 +116,13 @@ impl<'a> Options<'a> {
                     t.extend(b" '--"); t.extend(x.0.as_bytes()); t.push(b'\'');
                 }
             }
-            say(&[b"option '--", a, b"' is ambiguous; possibilities:", &t]); (self.usage)()
+            say(&[b"option '--", a, b"' is ambiguous; possibilities:", &t]); return Err(())
         }
-        if let (0, Some(v), true) = (l.2, val, self.exact) { say(&[b"invalid CLI arguments: unexpected argument for option '--", name, b"': \"", v, b"\""]); (self.usage)() }
-        if l.2 == 0 && val.is_some() { say(&[b"option '--", l.0.as_bytes(), b"' doesn't allow an argument"]); (self.usage)() }
-        if l.2 != 1 || val.is_some() { return (l.1, val); }
-        let Some(v) = self.following() else { if self.exact { say(&[b"missing value for flag --", name, b": missing argument for option '--", name, b"'"]); (self.usage)() } say(&[b"option '--", l.0.as_bytes(), b"' requires an argument"]); (self.usage)() };
-        (l.1, Some(v))
+        if let (0, Some(v), true) = (l.2, val, self.exact) { say(&[b"invalid CLI arguments: unexpected argument for option '--", name, b"': \"", v, b"\""]); return Err(()) }
+        if l.2 == 0 && val.is_some() { say(&[b"option '--", l.0.as_bytes(), b"' doesn't allow an argument"]); return Err(()) }
+        if l.2 != 1 || val.is_some() { return Ok((l.1, val)); }
+        let Some(v) = self.following() else { if self.exact { say(&[b"missing value for flag --", name, b": missing argument for option '--", name, b"'"]); return Err(()) } say(&[b"option '--", l.0.as_bytes(), b"' requires an argument"]); return Err(()) };
+        Ok((l.1, Some(v)))
     }
     /// For a letter that isn't an option.
     pub fn invalid(&self, c: u32) -> ! { say(&[b"invalid option -- '", &[c as u8], b"'"]); (self.usage)() }

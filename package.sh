@@ -30,7 +30,7 @@ done
 [[ -f core/$core.rpm ]] || (cd core; dnf download -q -y "$core")
 rpmkeys --checksig "core/$core.rpm"
 rpm2cpio "core/$core.rpm" | cpio -idmu --quiet './usr/bin/*'
-for package in gawk procps-ng diffutils; do
+for package in gawk procps-ng diffutils which; do
   for t in $("$top/bin/bare" --list "$package"); do
     f=/usr/bin/$t
     if [[ $f -ef /usr/bin/bare ]]; then f=/usr/libexec/bare/$t; fi

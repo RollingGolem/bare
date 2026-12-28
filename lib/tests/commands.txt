@@ -122,6 +122,8 @@ wc -l small
 wc -l big
 wc big
 wc -mL utf8
+which sh
+which -a --read-alias --read-functions ll build <aliases
 who
 whoami
 yes

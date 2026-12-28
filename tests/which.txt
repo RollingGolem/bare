@@ -1,0 +1,7 @@
+which sh ./nowhere /bin/sh
+which -a --skip-dot sh
+!mkdir bin; chmod +x t; ln -s ../t bin/t; w=$(type -P which); PATH=::bin:. exec -a which "$w" -a --show-dot t ./t bin/t
+!chmod +x t; w=$(type -P which); HOME=$PWD PATH='~:.' exec -a which "$w" -a --show-tilde t '~/t'
+printf "alias ll='bash -l | sh'\nfoo ()\n{\n  echo ok\n}\n" | which -i --read-functions foo ll
+printf "alias sh='sh -f'\n" | which -ai --tty-only --show-dot sh
+which --s -a --skip-alias -i bash

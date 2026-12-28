@@ -34,6 +34,7 @@ pub mod unexpand;
 pub mod uniq;
 pub mod values;
 pub mod wc;
+pub mod which;
 
 use bare::{cli, prelude::*, quote::{quote, Style}, rt, sys};
 

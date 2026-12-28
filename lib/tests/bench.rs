@@ -58,6 +58,7 @@ fn fixtures() {
             pairs.push_str(&format!("{i} {}\n", i + 1));
         }
         write("text", text.as_bytes());
+        write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
         write("keys", keys.as_bytes());
