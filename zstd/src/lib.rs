@@ -4,9 +4,10 @@ extern crate alloc;
 use bare::{fs::pread, prelude::*, rt};
 const BUFFER: usize = 128 << 10;
 const MAX_FRAME: usize = 1 << 30;
+const COPY: usize = 32;
 mod checksum;
 mod entropy;
-use entropy::{Bits, Fse, Huffman};
+use entropy::{Bits, Fse, Huffman, STATES};
 
 pub const MAGIC: &[u8] = b"\x28\xb5\x2f\xfd";
 
@@ -81,13 +82,13 @@ impl Decoder {
         let window = if single { size? } else { (8 + (desc & 7) as usize) << (7 + (desc >> 3)) };
         if window > 8 << 20 { return None; }
         let first = start.checked_add(available - header.len()).filter(|&n| n <= end)?;
-        let rolling = (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(limit));
+        let rolling = (window + window.min(2 << 20) + 2 * BUFFER).min(size.unwrap_or(limit));
         let capacity = size.filter(|&s| s <= retain).unwrap_or(rolling);
         let mut data = Vec::new();
-        if data.try_reserve_exact(capacity + 16).is_err() { data.try_reserve_exact(rolling + 16).ok()?; }
-        // Large allocations are page-aligned. A sequential writer benefits from transparent huge pages.
+        if data.try_reserve_exact(capacity + COPY).is_err() { data.try_reserve_exact(rolling + COPY).ok()?; }
+        // Advise the whole mapping, including its final partial page, so mremap can grow it.
         if data.capacity() >= 2 << 20 {
-            unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity() & !4095, 14, 0, 0, 0); }
+            unsafe { rt::call(28, data.as_mut_ptr() as usize, data.capacity(), 14, 0, 0, 0); }
         }
         Some(Box::new(Self {
             first, end, window, size, check: flags & 4 != 0, pos: first, last: false,
@@ -96,7 +97,7 @@ impl Decoder {
         }))
     }
     /// Whether the entire decoded frame fits without moving history.
-    pub fn retained(&self) -> bool { self.size.is_some_and(|s| s + 16 <= self.data.capacity()) }
+    pub fn retained(&self) -> bool { self.size.is_some_and(|s| s + COPY <= self.data.capacity()) }
     pub fn into_bytes(self: Box<Self>) -> Option<Vec<u8>> {
         (self.last && self.base == 0).then_some(self.data)
     }
@@ -132,8 +133,8 @@ impl Decoder {
         let space = (limit - total).min(max);
         let keep = self.window.max(BUFFER);
         if collect.is_some() {
-            self.data.try_reserve(space + 16).ok()?;
-        } else if self.data.len() + space + 16 > self.data.capacity() && self.data.len() > keep {
+            self.data.try_reserve(space + COPY).ok()?;
+        } else if self.data.len() + space + COPY > self.data.capacity() && self.data.len() > keep {
             let discard = self.data.len() - keep;
             self.data.copy_within(discard.., 0);
             self.data.truncate(keep);
@@ -189,8 +190,8 @@ impl Tables {
         self.off.set(&mut src, mode >> 4 & 3, OF, &OFFSET, 8)?;
         self.ml.set(&mut src, mode >> 2 & 3, ML, &MATCH, 9)?;
         let seq = Sequences { tables: [&self.ll, &self.ml, &self.off], src, literals, count, limit, window };
-        if rt::cpu().seven_b & (1 << 8) != 0 {
-            unsafe { seq.bmi2(&mut self.recent, out) }
+        if rt::has(1) && rt::cpu().seven_b & (1 << 8) != 0 {
+            unsafe { seq.avx2(&mut self.recent, out) }
         } else { seq.expand(&mut self.recent, out) }
     }
 }
@@ -199,8 +200,8 @@ struct Sequences<'a> {
     tables: [&'a Fse; 3], src: &'a [u8], literals: &'a [u8], count: usize, limit: usize, window: usize,
 }
 impl Sequences<'_> {
-    #[target_feature(enable = "bmi2")]
-    unsafe fn bmi2(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
+    #[target_feature(enable = "bmi2,avx2")]
+    unsafe fn avx2(self, recent: &mut [usize; 3], out: &mut Vec<u8>) -> Option<()> {
         self.expand(recent, out)
     }
     #[inline(always)]
@@ -210,15 +211,16 @@ impl Sequences<'_> {
         let mut ls = bits.take(ll.log)?;
         let mut os = bits.take(off.log)?;
         let mut ms = bits.take(ml.log)?;
+        let (ll, ml, off) = (ll.steps()?, ml.steps()?, off.steps()?);
         let mut at = out.len();
-        // Up to 16 initialized bytes beyond the logical block permit fixed-width short copies.
-        out.resize(limit + 16, 0);
+        // Initialized padding lets short matches use one vector, even when the copies overlap.
+        out.resize(limit + COPY, 0);
         let mut offsets = *recent;
+        // Each FSE transition stays within its table of at most 512 states.
         for i in 0..count {
-            let l = *ll.table.get(ls)?;
-            let o = *off.table.get(os)?;
-            let m = *ml.table.get(ms)?;
-            if o.extra > 23 { return None; } // a larger offset exceeds the supported window
+            let l = ll[ls & (STATES - 1)];
+            let o = off[os & (STATES - 1)];
+            let m = ml[ms & (STATES - 1)];
             let ([x, y, z], [u, v, w]) = bits.sequence(o, m, l, i + 1 < count)?;
             let code = o.value as usize + x;
             let len = m.value as usize + y;
@@ -229,23 +231,25 @@ impl Sequences<'_> {
             let [a, b, c] = offsets;
             offsets = if code > 3 { [code - 3, a, b] } else {
                 match code + (lit == 0) as usize {
-                    1 => [a, b, c], 2 => [b, a, c], 3 => [c, a, b], _ => [a.checked_sub(1)?, a, b],
+                    1 => [a, b, c], 2 => [b, a, c], 3 => [c, a, b], _ => [a - 1, a, b],
                 }
             };
             let offset = offsets[0];
-            if offset == 0 || offset > window || lit + len > limit - at || lit > literals.len() { return None; }
-            if lit != 0 {
+            if (offset.wrapping_sub(1) >= window) | (lit + len > limit - at) | (lit > literals.len()) { return None; }
+            if (lit <= 8) & (literals.len() >= 8) {
+                unsafe { core::ptr::copy_nonoverlapping(literals.as_ptr(), out.as_mut_ptr().add(at), 8); }
+            } else if lit != 0 {
                 if (lit <= 16) & (literals.len() >= 16) {
                     unsafe { core::ptr::copy_nonoverlapping(literals.as_ptr(), out.as_mut_ptr().add(at), 16); }
                 } else { out[at..at + lit].copy_from_slice(&literals[..lit]); }
-                literals = &literals[lit..];
-                at += lit;
             }
+            literals = &literals[lit..];
+            at += lit;
             let from = at.checked_sub(offset)?;
-            if (len <= 16) & (offset >= 16) {
+            if (len <= COPY) & (offset >= len) {
                 unsafe {
                     let p = out.as_mut_ptr();
-                    core::ptr::copy_nonoverlapping(p.add(from), p.add(at), 16);
+                    core::ptr::copy(p.add(from), p.add(at), COPY);
                 }
             } else if len <= offset { out.copy_within(from..from + len, at); }
             else if offset == 1 { let b = out[from]; out[at..at + len].fill(b); }

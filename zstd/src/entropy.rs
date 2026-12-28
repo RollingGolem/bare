@@ -12,29 +12,29 @@ impl<'a> Bits<'a> {
     }
     #[inline(always)]
     fn top(&self) -> u64 {
-        let n = self.left.div_ceil(8);
+        let n = (self.left + 7) >> 3;
         if n < 8 { self.head.wrapping_shl((64 - self.left) as u32) }
         else { u64::from_le_bytes(self.bytes[n - 8..n].try_into().unwrap()) << (8 * n - self.left) }
     }
     // Called with at least 57 bits remaining, so the ending byte has seven predecessors.
     #[inline(always)]
     unsafe fn word(&self) -> usize {
-        self.bytes.as_ptr().add(self.left.div_ceil(8) - 8).cast::<usize>().read_unaligned()
+        self.bytes.as_ptr().add(((self.left + 7) >> 3) - 8).cast::<usize>().read_unaligned()
     }
     #[inline(always)]
     unsafe fn marked(&self) -> usize { (self.word() << (self.left.wrapping_neg() & 7)) | 1 }
     #[inline(always)]
     pub fn sequence(&mut self, o: Step, m: Step, l: Step, more: bool) -> Option<([usize; 3], [usize; 3])> {
         let added = o.extra + m.extra + l.extra;
-        let states = if more { l.bits + m.bits + o.bits } else { 0 };
+        let states = l.bits + m.bits + o.bits;
         let total = added + states;
-        let (v, w) = if total <= 56 && self.left >= 57 {
-            let n = self.left.div_ceil(8);
+        let (v, w) = if (total <= 56) & (self.left >= 57) & more {
+            let shift = (self.left.wrapping_neg() & 7) + total as usize;
             let word = unsafe { self.word() };
             self.left -= total as usize;
-            let all = word.wrapping_shr((self.left + 64 - 8 * n) as u32) & ((1 << total) - 1);
+            let all = word.wrapping_shr(shift.wrapping_neg() as u32) & ((1 << total) - 1);
             (all >> states, all & ((1 << states) - 1))
-        } else { self.long_sequence(added, states)? };
+        } else { self.long_sequence(added, if more { states } else { 0 })? };
         let split = |v: usize, a: u8, b: u8| [v >> (a+b), (v >> b) & ((1 << a) - 1), v & ((1 << b) - 1)];
         let xyz = if m.extra | l.extra == 0 { [v, 0, 0] } else { split(v, m.extra, l.extra) };
         Some((xyz, split(w, m.bits, o.bits)))
@@ -58,9 +58,11 @@ impl Step {
     #[inline(always)]
     pub fn next(self, bits: &mut Bits) -> Option<usize> { Some(self.base as usize + bits.take(self.bits)?) }
 }
+pub const STATES: usize = 1 << 9;
 #[derive(Default)]
-pub struct Fse { pub log: u8, pub table: Vec<Step>, predefined: bool }
+pub struct Fse { pub log: u8, table: Vec<Step>, predefined: bool }
 impl Fse {
+    pub fn steps(&self) -> Option<&[Step; STATES]> { self.table.as_slice().try_into().ok() }
     pub fn set(&mut self, src: &mut &[u8], mode: u8, standard: &[i16], values: &[(u32, u8)], limit: u8) -> Option<()> {
         match mode {
             0 if !self.predefined => {
@@ -80,6 +82,7 @@ impl Fse {
             _ => return Some(()),
         }
         for step in &mut self.table { (step.value, step.extra) = values[step.value as usize]; }
+        self.table.resize(STATES, Step::default());
         Some(())
     }
     fn read(&mut self, src: &mut &[u8], count: usize, limit: u8) -> Option<()> {
