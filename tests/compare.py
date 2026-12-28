@@ -53,7 +53,9 @@ def state(d):
     return repr(sorted(o)).encode()
 def cases(tool):
     """One shell command a line. Lines that start with ! change files, so each side gets its own copy, and what is left is compared too."""
-    W = tempfile.mkdtemp(prefix='tools-'); fixture(W + '/read'); L = [l.rstrip('\n').replace('\\n\\', '\n') for l in open(f'{H}/{tool}.txt') if l.strip() and l[0] != '#']
+    with open(f'{H}/{tool}.txt') as src:
+        L = [l.rstrip('\n').replace('\\n\\', '\n') for l in src if l.strip() and l[0] != '#']
+    W = tempfile.mkdtemp(prefix='tools-'); fixture(W + '/read')
     def one(a):
         i, l = a
         if l[0] != '!': return [run(d, tool, l, W + '/read') for d in (ORIG, OURS)]

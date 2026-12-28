@@ -2,20 +2,42 @@
 
 Why is software so much slower than it has to be? Why does it take more space, and more memory?
 
-These are everyday tools written again, as small and fast as the hardware allows. **Nothing in them comes from outside**: no packages, no C library. They only use [our own library](lib), which grows as the tools need it. Each is one static file for x86-64 Linux.
+Everyday tools in `no_std` Rust for x86-64 Linux. They share [our runtime](lib), use Linux system calls directly and build offline with no external crates or C library.
 
-| Program | Size | |
-|---|---|---|
-| `bare` | 1,652 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), whose originals take 5,490 KB, [git's reading commands](git) and [Python for scripts](py), by the names of links to it |
-| `agentsh` | 736 KB | [A bash-compatible shell](sh/NOTES.md) that reports failures hidden by an exit status |
+```sh
+./build.sh
+bin/bare --list
+bin/bare --list coreutils
+bin/bare wc -l README.md
+```
 
-`git` answers what only reads and `python3` runs scripts that need few modules; both leave the rest to the original. The others stand alone.
+Most names share one static executable. `journalctl`, `nvidia-smi`, `rsync` and `systemctl` have separate executables for their SELinux labels. The [shell](sh/NOTES.md) builds as `bin/agentsh` and stays out of the system package.
 
-They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, ripgrep 15.2, git 2.98 and Python 3.15. Each folder's README lists what differs.
+| Area | Implementations |
+|---|---|
+| Search | [grep and rg](grep), [find and xargs](find), [fd](fd), [sed](sed) |
+| Files and text | [Coreutils, patch and system tools](files), [diff](diff), [awk](awk), [jq](jq), [bc](bc) |
+| Archives | [tar](tar), [ZIP, gzip, Zstandard and RPM](archive), [XZ](xz), [bzip2](bzip2), [cpio](files/src/cpio.rs) |
+| Development | [Git](git), [Python](py), [sqlite3](sqlite), [curl](curl), [systemctl](systemctl) |
+| Images and media | [ImageMagick](image), [ffmpeg](ffmpeg), [ffprobe](media), [pdftotext](pdf) |
 
-`./build.sh` puts them in `bin/`. It needs Rust, and nothing else.
+## Installation and compatibility
 
-They go by the names of the tools they replace, because those are the names that people, scripts and AI agents use. On Fedora, `./package.sh install` puts them in place of the system's own, and `./package.sh undo` brings the originals back. [agents.sh](agents.sh) does the same inside Claude Code, which brings its own grep and find.
+On Fedora, `./package.sh` caches reference tools and builds an RPM. `./package.sh install` installs it. `./package.sh undo` restores the distribution programs offline. [agents.sh](agents.sh) is the `CLAUDE_ENV_FILE` hook for Claude Code's shell.
+
+The package replaces grep, ripgrep, sed and findutils. For other commands it keeps the installed executable under `/usr/libexec/bare` and updates the links when the distribution package changes. Those paths show up as changed in `rpm -V`. List them with `bare --list system`. Existing aliases such as `awk` follow their target.
+
+Native coverage varies by command. For example, Git writes, TLS transfers and video codecs outside [ffmpeg's supported formats](ffmpeg) run the original. Set `BARE_ONLY=1` to turn ordinary handoffs into exit status 125. Git and Python use `BARE_GIT_ONLY=1` and `BARE_PY_ONLY=1`. A handoff adds startup time. The saved programs and the cache also take disk space.
+
+## Checking a build
+
+```sh
+python3 tests/compare.py cut wc sort cp patch jq tar zstd
+./build.sh -p bare --example bench
+N=31 target/release/examples/bench wc sort patch awk jq tar zstd
+```
+
+The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results before timing and alternates which program runs first. It records best and median elapsed and CPU time and median peak RSS. The [workloads](lib/tests/commands.txt) compare against the cache from `package.sh`. Use `ORIG` and `OURS` to point the checks at other directories. Live process data and randomized output need separate checks. [systemctl](systemctl) and [journalctl](tests/journalctl.sh) use isolated fixtures.
 
 ## Speed and memory
 
@@ -65,7 +87,7 @@ ripgrep and bgrep print a folder's results in a different order each time. Ours,
 
 ## git
 
-Median milliseconds and peak memory, in a repository with 3,400 commits and, for the last two, git's own.
+Median milliseconds and peak memory in a repository with 3,400 commits. See [history benchmarks](git#history) for packed repositories with and without a commit graph.
 
 | | bare | git 2.98 | bgit 0.4.0 | | bare | git | bgit |
 |---|---|---|---|---|---|---|---|
@@ -75,8 +97,6 @@ Median milliseconds and peak memory, in a repository with 3,400 commits and, for
 | `diff --stat` | **0.60** | 1.09 | 2.52 | | **1.1 MB** | 5.3 MB | 14 MB |
 | `show --stat HEAD` | **8.9** | 32 | 29 | | **10 MB** | 12 MB | 22 MB |
 | `diff HEAD~20` | **12** | 36 | 28 | | 18 MB | **12 MB** | 31 MB |
-| `log --oneline`, 80,000 commits | 372 | 412 | **53** | | **49 MB** | 70 MB | 93 MB |
-| `rev-list --count`, the same | 353 | 321 | **46** | | **49 MB** | 69 MB | 81 MB |
 
 ## python3
 
@@ -91,6 +111,6 @@ Processor time in ms and peak memory. More: [py](py).
 | Matrix | **18**, 2 MB | 220, 14 MB | 24, 62 MB |
 | Small objects | 42, 1 MB | 201, 10 MB | **13**, 60 MB |
 
-## The same results
+## Compatibility checks
 
-Every distinct call in the logs of real coding agents that could be replayed gave the same output, messages and exit status as the original, but for live system data, help texts, a few patterns that ripgrep rejects and we accept, and one sed call on a binary file: about 29,900 for grep, 20,200 for sed, 15,200 for rg, 800 for find, 1,300 for du and 37,000 for cat, head, tail and ls. `tests/compare.py` holds about 1,500 more cases and makes random ones.
+`tests/compare.py` checks output, diagnostics, exit status and file changes. It also generates random cases. Replayed calls cover about 29,900 uses of grep, 20,200 of sed, 15,200 of rg, 800 of find, 1,300 of du and 37,000 of cat, head, tail and ls. Differences include live data, help text, some rejected patterns and binary input. When no controlling terminal exists, `xargs -o` reports the terminal error and returns 125 without GNU's extra assertion failure.
