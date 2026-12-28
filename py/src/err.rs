@@ -88,6 +88,7 @@ global_asm!(
     ".globl py_guard", "py_guard:", "mov [rdx], rbx", "mov [rdx+8], rbp", "mov [rdx+16], r12", "mov [rdx+24], r13", "mov [rdx+32], r14", "mov [rdx+40], r15", "mov [rdx+48], rsp",
     "sub rsp, 8", "mov rax, rdi", "mov rdi, rsi", "call rax", "add rsp, 8", "xor eax, eax", "ret",
     ".globl py_back", "py_back:", "mov rbx, [rdi]", "mov rbp, [rdi+8]", "mov r12, [rdi+16]", "mov r13, [rdi+24]", "mov r14, [rdi+32]", "mov r15, [rdi+40]", "mov rsp, [rdi+48]", "mov eax, 1", "ret");
+#[allow(improper_ctypes)]
 extern "C" { fn py_guard(f: extern "C" fn(*mut u8), x: *mut u8, b: *mut Back) -> usize; fn py_back(b: *const Back) -> !; }
 /// Whether f(x) came to its end. What it held when it didn't stays where it is; its registers are cleared.
 pub unsafe fn guard(f: extern "C" fn(*mut u8), x: *mut u8, keep: *mut V) -> bool {
@@ -121,9 +122,9 @@ fn alone(e: V) -> ! {
     // The original says it best, if it needs no time to get there again.
     if out::cheap() { over("an exception") }
     let d = Rc::new(Dict::new()); let put = |k: &str, v: V| d.m().put(s(k), v);
-    put("src", V::Str(Str::new(g().src))); put("file", s(&g().file)); put("exc", told(o));
+    put("src", V::Str(Str::new(g().src))); put("file", s(&g().file)); put("exc", told(o)); put("out", s(out::rest()));
     let mut t = vec![]; crate::json::write_plain(&V::Dict(d.clone()), &mut t);
-    out::finish(); out::flush_files();
+    out::flush_files();
     unsafe {
         let fd = sys::memfd_create(b"exc\0".as_ptr(), 0); let _ = sys::write_all(fd, &t); sys::lseek(fd, 0, 0); sys::dup2(fd, 0);
         let a = [b"python3\0".as_ptr(), b"-ISc\0".as_ptr(), concat!(include_str!("tell.py"), "\0").as_ptr(), ptr::null()]; for f in crate::ORIGINALS { sys::execve(f.as_ptr(), a.as_ptr(), rt::ENVP); } sys::_exit(1)

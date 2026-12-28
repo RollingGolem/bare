@@ -1,7 +1,6 @@
 // Python for the scripts that agents write: short ones that change files, sum up JSON and search text. When something comes up that
 // it doesn't know, the original runs the script from the start instead, as if nothing had been.
 #![no_std]
-#![no_main]
 #![allow(static_mut_refs)]
 #[macro_use]
 extern crate alloc;
@@ -25,7 +24,6 @@ mod text;
 mod val;
 mod vm;
 use val::*;
-bare::program!(main, false);
 
 #[repr(C)]
 pub struct All {
@@ -39,7 +37,8 @@ static mut ARGS: Vec<&'static [u8]> = vec![];
 static mut CAME: Vec<u8> = vec![];
 static mut BEGAN: i64 = -1;
 static mut ENDED: bool = false;
-pub static ORIGINALS: [&[u8]; 2] = [b"/usr/libexec/bare/python3\0", b"/usr/bin/python3\0"];
+/// The second is for before ours takes its name.
+pub static ORIGINALS: [&[u8]; 2] = [b"/usr/libexec/bare/python3\0", b"/usr/bin/python3.15\0"];
 #[inline(always)]
 pub fn g() -> &'static mut All { unsafe { ALL.as_mut().unwrap_unchecked() } }
 /// More of stdin, behind what's in b, which has room for n bytes more.
@@ -63,12 +62,15 @@ pub fn over(why: &str) -> ! {
 /// The end: what waited is written.
 pub fn leave(st: i32) -> ! { out::flush_files(); out::finish(); cli::exit(if g().out.broken { 120 } else { st }) }
 /// As sys.exit does.
-pub fn quit(v: &V) -> ! { leave(match v { V::None => 0, V::Int(i) => (*i & 255) as i32, V::Bool(b) => *b as i32, V::Big(_) => 255, v => { let mut t = text::string(v); t.push(b'\n'); out::flush(); out::print(2, &t); 1 } }) }
+pub fn quit(v: &V) -> ! { leave(match v { V::None => 0, V::Int(i) => (*i & 255) as i32, V::Bool(b) => *b as i32, V::Big(_) => 255, v => { let mut t = text::string(v); t.push(b'\n'); out::print(2, &t); 1 } }) }
 extern "C" fn stopped(_: i32) { out::finish(); sys::set_signal(2, 0); unsafe { sys::kill(sys::getpid(), 2); } }
-unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
-    ARGS = cli::args(argc, argv);
+pub fn main(args: &[&'static [u8]]) -> i32 { unsafe { run(args) } }
+unsafe fn run(args: &[&'static [u8]]) -> i32 {
+    ARGS = args.to_vec();
     bare::RESCUE.with(|r| *r = Some(|| over("a mistake of ours")));
-    cli::locale();
+    // Its rules are those of 3.15, and its text is UTF-8.
+    let mut b = [0u8; 256]; let n = rt::call(89, ORIGINALS[0].as_ptr() as usize, b.as_mut_ptr() as usize, 256, 0, 0, 0); if n > 0 && !b[..n as usize].ends_with(b"python3.15") { over("another version") } // readlink
+    let ctype = [&b"LC_ALL"[..], b"LC_CTYPE", b"LANG"].iter().filter_map(|n| rt::getenv(n)).find(|v| !v.is_empty()).unwrap_or(b"C").to_ascii_lowercase(); if !(ctype.ends_with(b"utf-8") || ctype.ends_with(b"utf8") || matches!(&ctype[..], b"c" | b"posix")) { over("another encoding") }
     for n in ["PYTHONPATH", "PYTHONSTARTUP", "PYTHONWARNINGS", "PYTHONIOENCODING", "PYTHONINSPECT", "PYTHONHOME", "PYTHONOPTIMIZE"] { if rt::getenv(n.as_bytes()).is_some_and(|v| !v.is_empty()) { over("a setting") } }
     let mut i = 1; let mut at_once = false;
     let (mut code, mut dir, mut name, mut file) = (None, vec![], &b"-"[..], b"<stdin>".to_vec());

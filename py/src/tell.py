@@ -27,4 +27,4 @@ def show(x):
     if 'again' in x: s += tb(x['again'][0], x['again'][1:])
     if s: o += 'Traceback (most recent call last):\n' + ''.join(t.StackSummary.from_list(s).format(colorize=c))
     return o + t._format_final_exc_line(x['type'], x['text'] + (near(x) if 'near' in x else ''), colorize=c)
-sys.stderr.write(show(d['exc'])); sys.exit(1)
+sys.stderr.write(show(d['exc'])); sys.stderr.flush(); sys.stdout.buffer.write(d['out'].encode()); sys.exit(1)

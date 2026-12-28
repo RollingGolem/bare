@@ -15,7 +15,7 @@ pub type P = (u32, u32);
 pub struct Loop { pub to: E, pub of: E, pub ifs: Vec<E>, pub at: P, pub from: P, pub start: P }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op { Add, Sub, Mul, Div, Floor, Mod, Pow, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge, In, NotIn, Is, IsNot }
-pub enum S { Expr(E), Assign(Vec<(E, P)>, E), Aug(E, Op, E, P), If(E, Vec<S>, Vec<S>), For(Box<Loop>, Vec<S>, Vec<S>), While(E, Vec<S>, Vec<S>), Def(E, Arc<Def>), /** Its body is a function whose variables end up in the class. */ Class(E, Option<E>, Arc<Def>, P), Return(Option<E>), Break, Continue, Import(E, V), Assert(E, Option<E>, P), Del(E, P), Block(Vec<S>), Raise(Option<E>, Option<E>, P), Try(Vec<S>, Vec<Except>, Vec<S>, Vec<S>) }
+pub enum S { Expr(E), Assign(Vec<(E, P)>, E), Aug(E, Op, E, P), If(E, Vec<S>, Vec<S>), For(Box<Loop>, Vec<S>, Vec<S>), While(E, Vec<S>, Vec<S>), Def(E, Arc<Def>), /** Its body is a function whose variables end up in the class. */ Class(E, Option<E>, Arc<Def>, P), Return(Option<E>), Break, Continue, Import(E, V), Assert(E, Option<E>, P), Del(E), Block(Vec<S>), Raise(Option<E>, Option<E>, P), Try(Vec<S>, Vec<Except>, Vec<S>, Vec<S>) }
 pub struct Except { pub kind: Option<(E, P)>, pub name: Option<E>, pub body: Vec<S> }
 pub struct Def { /** MAX for a lambda */ pub name: u32, /** Slots 0.. are the parameters: name, and whether it has a default. */ pub params: Vec<(u32, bool)>, pub defaults: Vec<E>, pub only: usize, pub star: Option<u32>, pub kw: Option<u32>, pub scope: usize, pub body: Vec<S>, pub gen: bool }
 pub const BUILTIN: u32 = u32::MAX;
@@ -181,7 +181,7 @@ impl Parser {
             match o {
                 "return" => { self.next(); let e = if self.t == T::New || self.is(";") { None } else { Some(self.many()) }; if self.scopes[self.cur].owner == 0 { over("return outside") } v.push(S::Return(e)); return; }
                 "assert" => { self.next(); let a = self.at; let e = self.expr(); let p = self.own(a); if matches!(e, E::Tuple(_)) { over("a warning") } let m = if self.eat(",") { Some(self.expr()) } else { None }; v.push(S::Assert(e, m, p)); return; }
-                "del" => { self.next(); let a = self.at; let e = self.many(); v.push(S::Del(e, self.span(a))); return; }
+                "del" => { self.next(); let e = self.many(); v.push(S::Del(e)); return; }
                 "nonlocal" => { self.next(); loop { let n = self.word(); let c = &mut self.scopes[self.cur]; if c.vars.iter().any(|v| v.0 == n) { over("nonlocal after use") } c.outer.push(n); if !self.eat(",") { break; } } return; }
                 "raise" => { let a = self.at; self.next(); let (mut x, mut y) = (None, None); if self.t != T::New && !self.is(";") { x = Some(self.expr()); if self.eat("from") { y = Some(self.expr()); } } v.push(S::Raise(x, y, self.span(a))); return; }
                 "global" => { self.next(); loop { let n = self.word(); if self.cur != 0 { let c = &mut self.scopes[self.cur]; if c.vars.iter().any(|v| v.0 == n) { over("global after use") } c.globals.push(n); self.bind(0, n); } if !self.eat(",") { break; } } return; }

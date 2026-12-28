@@ -72,10 +72,9 @@ pub fn call(n: N, a: Vec<V>, kw: Kw) -> V {
         print => {
             only(&a, usize::MAX, &kw, &[sep, end, file, flush]);
             let t = |n, d: &[u8]| match named(n) { None | Some(V::None) => d.to_vec(), Some(t) => t.bytes().unwrap_or_else(|| over("such an argument")).to_vec() };
-            let (sp, fin) = (t(sep, b" "), t(end, b"\n")); let mut o = vec![];
-            for (i, x) in a.iter().enumerate() { if i > 0 { o.extend(&sp); } if let Some(t) = x.bytes() { o.extend(t); } else { text::write(x, &mut o); } }
-            o.extend(fin);
-            match named(file) { None | Some(V::None) => crate::out::print(1, &o), Some(f) => { method_of(f, write, vec![s(o)]); } } if named(flush).is_some_and(truth) { match named(file) { None | Some(V::None) => crate::out::flush(), Some(f) => { method_of(f, flush, vec![]); } } } V::None
+            let (sp, fin) = (t(sep, b" "), t(end, b"\n")); let v: Vec<Vec<u8>> = a.iter().map(|x| if x.text().is_some() { vec![] } else { text::string(x) }).collect();
+            let mut o: Vec<&[u8]> = Vec::with_capacity(2 * a.len() + 1); for (i, (x, y)) in a.iter().zip(&v).enumerate() { if i > 0 { o.push(&sp); } o.push(x.bytes().unwrap_or(y)); } o.push(&fin);
+            match named(file) { None | Some(V::None) => crate::out::pieces(&o), Some(f) => { method_of(f, write, vec![s(o.concat())]); } } if named(flush).is_some_and(truth) { match named(file) { None | Some(V::None) => crate::out::flush(), Some(f) => { method_of(f, flush, vec![]); } } } V::None
         }
         open => files::open(&a, &kw),
         N::len => V::Int(crate::vm::len(one()) as i64),

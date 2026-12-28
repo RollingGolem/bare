@@ -14,3 +14,4 @@ sed = { path = "../sed" }
 find = { path = "../find" }
 grep = { path = "../grep" }
 git = { path = "../git" }
+py = { path = "../py" }

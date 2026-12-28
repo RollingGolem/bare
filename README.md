@@ -6,12 +6,12 @@ These are everyday tools written again, as small and fast as the hardware allows
 
 | Program | Size | |
 |---|---|---|
-| `bare` | 1,124 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), whose originals take 5,490 KB, and [git's reading commands](git), by the names of links to it |
+| `bare` | 1,652 KB | [grep and rg](grep), [find and xargs](find), [sed](sed), [cat, du, head, tail and ls](files), whose originals take 5,490 KB, [git's reading commands](git) and [Python for scripts](py), by the names of links to it |
 | `agentsh` | 736 KB | [A bash-compatible shell](sh/NOTES.md) that reports failures hidden by an exit status |
 
-`git` answers what only reads and leaves the rest to the original. The others stand alone.
+`git` answers what only reads and `python3` runs scripts that need few modules; both leave the rest to the original. The others stand alone.
 
-They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, ripgrep 15.2 and git 2.98. Each folder's README lists what differs.
+They have the originals' options, output, messages and exit statuses: GNU grep 3.12, sed 4.10, findutils 4.11 and coreutils 9.11, ripgrep 15.2, git 2.98 and Python 3.15. Each folder's README lists what differs.
 
 `./build.sh` puts them in `bin/`. It needs Rust, and nothing else.
 
@@ -77,6 +77,19 @@ Median milliseconds and peak memory, in a repository with 3,400 commits and, for
 | `diff HEAD~20` | **12** | 36 | 28 | | 18 MB | **12 MB** | 31 MB |
 | `log --oneline`, 80,000 commits | 372 | 412 | **53** | | **49 MB** | 70 MB | 93 MB |
 | `rev-list --count`, the same | 353 | 321 | **46** | | **49 MB** | 69 MB | 81 MB |
+
+## python3
+
+Processor time in ms and peak memory. More: [py](py).
+
+| | bare | Python 3.15 | PyPy 8 |
+|---|---|---|---|
+| Edit a file | **0.4**, 1 MB | 8.3, 11 MB | 21, 63 MB |
+| Count 4.8 million words | **258**, 32 MB | 528, 316 MB | 632, 416 MB |
+| JSON log and regex | 242, 2 MB | 369, 12 MB | **232**, 74 MB |
+| Whole numbers in a loop | **31**, 1 MB | 2,118, 10 MB | 47, 60 MB |
+| Matrix | **18**, 2 MB | 220, 14 MB | 24, 62 MB |
+| Small objects | 42, 1 MB | 201, 10 MB | **13**, 60 MB |
 
 ## The same results
 

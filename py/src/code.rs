@@ -139,9 +139,9 @@ impl<'a> C<'a> {
                 let x = match m { None => k, Some(m) => { let b = self.top as u16; self.temp(); self.temp(); self.op(O::Move, b, k, 0); self.into(m, b + 1); self.op(O::Call, b, b, 1); b | LAST } }; self.loc = *at; self.op(O::Raise, 0, x, 0); self.patch(&ok);
             }
             S::Block(b) => self.block(b),
-            S::Del(E::Sub(o, k, at), _) => { let o = self.ex(o, None); if let E::Slice(_) = **k { over("deleting a part") } let k = self.ex(k, None); self.loc = *at; self.op(O::DelItem, o, k, 0); }
-            S::Del(E::Name(n), _) => { let r = self.load(*n, None); let (_, o, s) = self.t.at[*n as usize]; if o as usize == self.f && r & LAST == 0 { self.op(O::Unset, r, 0, 0); self.set[s as usize] = false; } else { over("deleting such a variable") } }
-            S::Del(E::Tuple(v), _) => for e in v { if let E::Name(n) = e { let r = self.load(*n, None); if r & LAST != 0 { over("deleting such a variable") } self.op(O::Unset, r, 0, 0); self.set[r as usize] = false; } else { over("deleting such a thing") } },
+            S::Del(E::Sub(o, k, at)) => { let o = self.ex(o, None); if let E::Slice(_) = **k { over("deleting a part") } let k = self.ex(k, None); self.loc = *at; self.op(O::DelItem, o, k, 0); }
+            S::Del(E::Name(n)) => { let r = self.load(*n, None); let (_, o, s) = self.t.at[*n as usize]; if o as usize == self.f && r & LAST == 0 { self.op(O::Unset, r, 0, 0); self.set[s as usize] = false; } else { over("deleting such a variable") } }
+            S::Del(E::Tuple(v)) => for e in v { if let E::Name(n) = e { let r = self.load(*n, None); if r & LAST != 0 { over("deleting such a variable") } self.op(O::Unset, r, 0, 0); self.set[r as usize] = false; } else { over("deleting such a thing") } },
             S::Del(..) => over("deleting such a thing"),
             S::Raise(x, y, at) => {
                 let (x, mode) = match x { Some(x) => (self.ex(x, None), y.is_some() as usize), None => { if self.outs.iter().any(|o| matches!(o, Out::Handled(_))) { (self.konst(V::None), 2) } else { over("raising nothing") } } };

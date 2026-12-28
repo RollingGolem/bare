@@ -5,26 +5,33 @@ use crate::prelude::*;
 use crate::{g, over, val::*};
 use bare::{cli, rt, sys};
 
-/// What waits, in order, each with where it goes; the part of stdout that the original would hold back; how much was shown.
-pub struct Out { held: Vec<(i32, Vec<u8>)>, late: Vec<u8>, open: bool, timed: bool, pub shown: [usize; 3], /** Each line at once, or each piece. */ line: bool, all: bool, start: i64, /** Why nobody takes it any more, if so. */ pub broken: bool, why: i32 }
+/// What waits, in order, each with where it goes; the part of stdout that the original would hold back, and how much of that is in
+/// its second buffer; how much was shown.
+pub struct Out { held: Vec<(i32, Vec<u8>)>, late: Vec<u8>, second: usize, open: bool, timed: bool, pub shown: [usize; 3], /** Each line at once, or each piece. */ line: bool, all: bool, start: i64, /** Why nobody takes it any more, if so. */ pub broken: bool, why: i32 }
 /// A file, its new text, and how much of that is written.
 pub struct New { pub path: Vec<u8>, pub b: Rc<Vec<u8>>, done: usize }
-const FULL: usize = 8192;
+/// The original's first buffer, for text, and its second.
+const FULL: [usize; 2] = [8192, 128 << 10];
 const WAIT: i64 = 100;
 static mut BUSY: bool = false;
 fn us() -> i64 { let t = sys::now(1); t.sec * 1_000_000 + t.nsec / 1000 }
-impl Out { pub fn new(all: bool) -> Out { Out { held: vec![], late: vec![], open: false, timed: false, shown: [0; 3], line: unsafe { sys::isatty(1) } == 1, all: all || rt::getenv(b"PYTHONUNBUFFERED").is_some_and(|v| !v.is_empty()), start: us(), broken: false, why: 0 } } }
+impl Out { pub fn new(all: bool) -> Out { Out { held: vec![], late: vec![], second: 0, open: false, timed: false, shown: [0; 3], line: unsafe { sys::isatty(1) } == 1, all: all || rt::getenv(b"PYTHONUNBUFFERED").is_some_and(|v| !v.is_empty()), start: us(), broken: false, why: 0 } } }
 pub fn age() -> i64 { (us() - g().out.start) / 1000 }
 /// Whether starting over costs next to nothing, though the original may need a hundred times as long, and nobody saw anything.
 pub fn cheap() -> bool { rt::getenv(b"BARE_PY_ONLY").is_none() && !g().out.open && g().undo.is_empty() && us() - g().out.start < 3000 }
-pub fn print(fd: i32, b: &[u8]) {
-    let o = &mut g().out; if fd == 2 { return send(2, b); }
-    unsafe { BUSY = true; } o.late.extend_from_slice(b); unsafe { BUSY = false; }
-    if o.late.len() >= FULL || o.all || o.line && b.contains(&b'\n') { flush(); }
+pub fn print(fd: i32, b: &[u8]) { if fd == 2 { send(2, b); } else { pieces(&[b]); } }
+/// To stdout, piece by piece: where they meet decides what goes out first.
+pub fn pieces(v: &[&[u8]]) {
+    let o = &mut g().out;
+    for b in v { if b.len() >= FULL[0] { settle(o); } o.late.extend_from_slice(b); if o.late.len() - o.second >= FULL[0] { settle(o); } }
+    if o.all || o.line && v.iter().any(|b| b.contains(&b'\n')) { flush(); }
     if o.why != 0 { let e = core::mem::take(&mut o.why); crate::err::os(e, b""); }
 }
-pub fn flush() { let b = core::mem::take(&mut g().out.late); if !b.is_empty() { send(1, &b); } }
+/// From the first buffer to the second, which goes out if there's no room.
+fn settle(o: &mut Out) { let n = o.late.len() - o.second; if n > FULL[1] - o.second { send(1, &o.late[..o.second]); o.late.drain(..o.second); o.second = 0; } o.second += n; if n > FULL[1] { flush(); } }
+pub fn flush() { let o = &mut g().out; o.second = 0; if !o.late.is_empty() { let mut b = core::mem::take(&mut o.late); send(1, &b); b.clear(); o.late = b; } }
 fn send(fd: i32, b: &[u8]) {
+    if b.is_empty() { return; }
     let o = &mut g().out; if o.open { return put(fd, b); }
     unsafe { BUSY = true; } match o.held.last_mut() { Some(h) if h.0 == fd => h.1.extend_from_slice(b), _ => o.held.push((fd, b.to_vec())) } unsafe { BUSY = false; }
     if age() >= WAIT { release(); } else if !o.timed { o.timed = true; let a = sys::Sigaction { handler: alarm as *const () as usize, flags: 0x14000000, restorer: rt::rt_sigreturn as *const () as usize, mask: 0 }; unsafe { sys::sigaction(14, &a, core::ptr::null_mut()); } timer(WAIT - age().min(WAIT - 1)); }
@@ -34,6 +41,8 @@ fn timer(ms: i64) { let t = [0i64, 0, 0, ms * 1000]; unsafe { rt::call(38, 0, t.
 extern "C" fn alarm(_: i32) { if unsafe { BUSY } { timer(5); } else { let e = sys::errno(); release(); unsafe { rt::ERRNO = e; } } }
 fn put(fd: i32, b: &[u8]) { let o = &mut g().out; if fd == 1 && o.broken { return; } o.shown[fd as usize] += b.len(); if let Err(e) = sys::write_all(fd, b) { if fd == 1 { o.broken = true; o.why = e; } } }
 fn release() { let o = &mut g().out; if o.open { return; } o.open = true; for (fd, b) in &o.held { put(*fd, b); } }
+/// What's left once all is shown that the original would have shown by now.
+pub fn rest() -> Vec<u8> { release(); timer(0); core::mem::take(&mut g().out.late) }
 /// Everything out, at the end.
 pub fn finish() {
     flush(); release(); timer(0); let o = &g().out; if !o.broken { return; }
@@ -65,9 +74,11 @@ fn undo() { for (p, b) in g().undo.iter().rev() { match b { None => unsafe { rt:
 pub fn give_way() {
     timer(0); undo(); let o = &g().out; if !o.open || o.shown == [0; 3] { return; }
     let (Some(a), Some(b)) = (sys::pipe(), sys::pipe()) else { over("no pipe") };
+    // If both go to the same place they need one pipe, to stay in order.
+    let one = matches!((sys::do_fstat(1), sys::do_fstat(2)), (Some(x), Some(y)) if (x.dev, x.ino) == (y.dev, y.ino));
     unsafe {
-        let pid = sys::fork(); if pid == 0 { sys::dup2(a.1, 1); sys::dup2(b.1, 2); for f in [a.0, a.1, b.0, b.1] { sys::close(f); } return; }
-        sys::close(a.1); sys::close(b.1); let mut skip = o.shown; let mut buf = vec![0u8; 64 << 10]; let mut p = [sys::Pollfd { fd: a.0, events: 1, revents: 0 }, sys::Pollfd { fd: b.0, events: 1, revents: 0 }];
+        let pid = sys::fork(); if pid == 0 { sys::dup2(a.1, 1); sys::dup2(if one { a.1 } else { b.1 }, 2); for f in [a.0, a.1, b.0, b.1] { sys::close(f); } return; }
+        sys::close(a.1); sys::close(b.1); let mut skip = o.shown; if one { skip[1] += skip[2]; } let mut buf = vec![0u8; 64 << 10]; let mut p = [sys::Pollfd { fd: a.0, events: 1, revents: 0 }, sys::Pollfd { fd: b.0, events: 1, revents: 0 }];
         while p.iter().any(|p| p.fd >= 0) {
             if sys::poll(p.as_mut_ptr(), 2, -1) < 0 { continue; }
             for i in 0..2 { if p[i].fd >= 0 && p[i].revents != 0 { let n = sys::read(p[i].fd, buf.as_mut_ptr(), buf.len()); if n <= 0 { sys::close(p[i].fd); p[i].fd = -1; continue; } let k = skip[i + 1].min(n as usize); skip[i + 1] -= k; let _ = sys::write_all(i as i32 + 1, &buf[k..n as usize]); } }

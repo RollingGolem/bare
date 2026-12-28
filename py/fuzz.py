@@ -2,7 +2,7 @@
 """Made-up programs whose loops run often enough to be compiled, and whose variables change kind on the way, with exceptions. fuzz.py [N] [SEED]"""
 import sys, os, re, random, subprocess, collections
 from concurrent.futures import ThreadPoolExecutor
-OURS = os.path.dirname(os.path.abspath(__file__)) + '/../bin/py'
+OURS = os.path.dirname(os.path.abspath(__file__)) + '/../bin/python3'
 class Made:
     def __init__(s, r): s.r = r; s.out = []; s.n = 0; s.funs = []; s.depth = 0
     def num(s, v): return s.r.choice(v + v + v + ['0', '1', '2', '3', '7', '-1', '-5', '64', '1000', '0.5', '2.0', '-1.25', '1e3', 'True', '3037000500', '4611686018427387904' if s.r.random() < .05 else '10'])
@@ -92,12 +92,12 @@ def program(seed):
     if own: m.out.append('main(1, 2, 3)\nmain(0.5, 2, 1)\nfor _ in range(50): f = _\nmain(3, 1.5, 2.5)')
     return '\n'.join(m.out)
 def run(a, **e): 
-    try: p = subprocess.run(a, capture_output=True, timeout=20, env={**os.environ, **e}); return p.returncode, p.stdout, p.stderr
+    try: p = subprocess.run(a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, env={**os.environ, **e}); return p.returncode, p.stdout, p.stdout
     except subprocess.TimeoutExpired: return 'slow', b'', b''
 def one(seed):
     s = program(seed); y = run([OURS, '-c', s], BARE_PY_ONLY='1')
     if y[0] == 125: return 'over ' + y[2].decode().strip()[15:50], seed, s
-    x = run(['python3', '-W', 'ignore', '-c', s]); x, y = [(a, b, re.sub(rb'0x[0-9a-f]+', b'', c)) for a, b, c in (x, y)]
+    x = run(['python3.15', '-W', 'ignore', '-c', s]); x, y = [(a, b, re.sub(rb'0x[0-9a-f]+', b'', c)) for a, b, c in (x, y)]
     if x[0] == 'slow' or x[0] == 1 and y[0] == 125: return 'skipped', seed, s
     return ('same' if x == y else 'DIFFERENT' if y[0] in (0, 1) else f'CRASH {y[0]}'), seed, (s, x, y)
 if __name__ == '__main__':
