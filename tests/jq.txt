@@ -1,0 +1,39 @@
+jq --version
+printf '%s\n' '{"b":0,"a":"é 🦖","b":[1.00,1e3,1e-8,9007199254740993,0,-0]}' | jq -aS --tab .
+printf '%s\n' '{"a":1,"b":[false,true,null,{},[]]}' | jq -C --indent 1 .
+printf '%s\n' '{"items":[{"name":"red","n":1},{"name":"blue","n":4}]}' | jq -r --argjson min 2 '.items[] | select(.n >= $min) | "\(.name): \(.n)"'
+jq -cn --arg x A --argjson data '[1,2]' --args '{$x, $data, args:$ARGS}' hello -- -x
+jq -cn --jsonargs '$ARGS.positional | map(type)' true '["b"]' 5
+jq -nrc --rawfile a nonl --slurpfile b empty '[$a, $b, $a | type]'
+jq -Rrc '[input_filename,input_line_number,length,utf8bytelength,ascii_upcase]' utf nonl
+jq -Rsc 'split("\n") | map(select(length > 0)) | reverse[:3]' t
+jq -nc 'reduce inputs as $x ({n:0,sum:0}; .n += 1 | .sum += $x)' num
+jq -sc '[length,min,max,add,.[-3:]]' num
+printf '%s\n' '{"x":[1,{"a":null}],"y":[true,[]]}' | jq --stream -c .
+printf '%s\n' '{"x":[1,]}' 'true' | jq --stream-errors -c .
+printf '%s\n' '[{"a":1},{"a":2}]' | jq --stream -nc 'fromstream(1|truncate_stream(inputs))'
+jq -nc '[range(6)|{n:.,odd:(.%2==1)}] | group_by(.odd) | map({odd:.[0].odd,values:map(.n),sum:add(.[].n)})'
+jq -nc '[{k:"z",v:1},{k:"x",v:0},{k:"z",v:2}] | [sort_by(.k, -.v), unique_by(.k), max_by(.v), INDEX(.k)]'
+jq -nc '[{id:"x",n:3}] | INDEX(.id) as $i | ["x","y"] | JOIN($i; .[]; .; {id:.[0], n:.[1].n})'
+jq -nc '{x:1,y:null,z:3} | with_entries(select(.value!=null) | .key |= ascii_upcase) | map_values(.*2)'
+jq -nc '{a:[1,2,3],b:0} | (.a[]|select(.>1)) *= 2 | .extra //= 4 | del(.a[0],.b)'
+jq -nc '{a:1,b:[false,2]} | [paths(type=="number") as $p | {path:$p,value:getpath($p)}]'
+jq -nc 'null | setpath(["a",1,"n"];2) | [.a[]?.n? // -1, (..|numbers)]'
+jq -nc '[1,2,3] | [foreach .[] as $i (0; .+$i; [$i,.])]'
+jq -nc '[limit(3;recurse(.+1))], [first(range(1000000)), last(range(4)), any(range(10); .==2)]'
+jq -nc '[{"a":1},null,4,false,{}] | map(if type=="object" then .a // 0 elif . then . else empty end)'
+jq -nr '["a,b","x\"y","a\\b\tc",null,2.3,true] | @csv,@tsv,@sh,@json'
+jq -nr '"é <a>?x=1" | @html, @uri, (@base64 | @base64d), (explode | implode)'
+jq -nc --arg re "^(foo|bar)-" '["Foo-1","abc","bar-2"] | map(select(test($re;"i")))'
+jq -nc '"éabc-42 abc-1" | match("(?<key>[a-z]+)-([0-9]+)";"g"), [scan("[0-9]+")]'
+jq -nr '"x:42 y:9" | gsub("(?<k>[a-z]):(?<n>[0-9]+)"; "\(.k|ascii_upcase)=\(.n|tonumber+1)")'
+printf '%s\n' '{"x":"a"}' '{"x":false}' | jq -er '.x'
+printf 'null\nfalse\n' | jq -e 'select(.)'
+printf '%s\n' '{"a":"x"}' '{"a":"y"}' | jq --raw-output0 '.a'
+printf '%s\n' '1' 'null' '"abc"' | jq -c 'try .foo catch .'
+jq -nc '[try (1/0) catch ., ("oops"|tonumber?), ("[1,2]"|fromjson)]'
+printf '%s\n' '{"a":1}' '[1,]' | jq -c .
+printf '%s\n' '1' '{"a":2}' 'true' | jq -c '.a'
+jq -n --argjson a bad '$a'
+jq -c . missing
+jq -n '123' > /dev/full
