@@ -40,6 +40,20 @@ fn cleanup(path: &str) {
         sys::closedir(d);
     }
 }
+fn archives(mut text: &[u8]) {
+    let len = (text.len() as u32).to_le_bytes();
+    let crc = bare::crc::Mode::new(false, true).crc32b(0, text).to_le_bytes();
+    let mut body = Vec::new();
+    zip::Encoder::default().deflate(&mut text, 6, &mut |b| { body.extend_from_slice(b); Some(()) }).unwrap();
+    write("text.gz", &[&b"\x1f\x8b\x08\0\0\0\0\0\0\x03"[..], &body, &crc, &len].concat());
+    // One DEFLATE member shared by the local header and the ZIP directory.
+    let size = (body.len() as u32).to_le_bytes();
+    let fields = [&b"\x14\0\0\0\x08\0\0\0\x21\x50"[..], &crc, &size, &len, b"\x04\0\0\0"].concat();
+    let local = [b"PK\x03\x04".as_slice(), &fields, b"text", &body].concat();
+    let central = [b"PK\x01\x02\x14\x03".as_slice(), &fields, &[0; 14], b"text"].concat();
+    let end = [b"PK\x05\x06\0\0\0\0\x01\0\x01\0".as_slice(), &(central.len() as u32).to_le_bytes(), &(local.len() as u32).to_le_bytes(), b"\0\0"].concat();
+    write("text.zip", &[local, central, end].concat());
+}
 // Generate in a child so its pages never set a lower bound for measured RSS.
 fn fixtures() {
     let pid = unsafe { sys::fork() };
@@ -60,6 +74,7 @@ fn fixtures() {
             pairs.push_str(&format!("{i} {}\n", i + 1));
         }
         write("text", text.as_bytes());
+        archives(text.as_bytes());
         write("aliases", b"alias ll='ls -l'\nbuild ()\n{\n    cargo build\n}\n");
         write("report.awk", b"BEGIN { FS = \":\" }\n/warn/ {\n print $2\n}\n");
         write("small", &text.as_bytes()[..8192]);
@@ -171,6 +186,9 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let reference = absolute(env(b"ORIG").unwrap_or(&format!("{}/.local/share/bare/gnu/usr/bin", env(b"HOME").unwrap())));
     let envp = [c"PATH=/usr/bin:/bin".as_ptr().cast(), c"LC_ALL=en_US.UTF-8".as_ptr().cast(),
         c"TZ=America/Chicago".as_ptr().cast(), c"BARE_ONLY=1".as_ptr().cast(), c"TERM=xterm-256color".as_ptr().cast(), ptr::null()];
+    let original_path = sys::cstr(format!("PATH={reference}:/usr/bin:/bin").as_bytes());
+    let mut original_env = envp;
+    original_env[0] = original_path.as_ptr();
     let mut nonce = [0u8; 8];
     assert_eq!(sys::getrandom(nonce.as_mut_ptr(), 8, 0), 8);
     let dir = format!("{}/bench-{:x}", env(b"XDG_RUNTIME_DIR").unwrap_or("/tmp"), u64::from_ne_bytes(nonce));
@@ -195,7 +213,9 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
             failed = true;
             continue;
         }
-        let test = |side: usize| run(&paths[side], &words, &envp, side);
+        // Fedora's gunzip and zcat are scripts that exec gzip via PATH.
+        let scripts = matches!(tool, "gunzip" | "zcat");
+        let test = |side: usize| run(&paths[side], &words, if scripts && side == 1 { &original_env } else { &envp }, side);
         let status = [test(0).0, test(1).0];
         let varying = matches!(tool, "shuf" | "yes" | "mktemp" | "uptime" | "ps" | "pgrep" | "free" | "df" | "pinky");
         if status[0] != status[1] || status[0] > 1 && !(tool == "yes" && status[0] == 141) ||

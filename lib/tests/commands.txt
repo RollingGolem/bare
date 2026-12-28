@@ -45,6 +45,9 @@ fold -w40 text
 free -m
 gawk {print(NR,$2)} text
 groups
+gunzip -c text.gz
+gzip -nc text
+gzip -t text.gz
 head -n 5000 text
 hostid
 id -u
@@ -76,8 +79,8 @@ paste text other
 pathchk -p src/lib.rs
 pgrep -x bash
 pidwait -p 2147483647
-pkill -0 -c -f ^bare-no-such-cmd$
 pinky
+pkill -0 -c -f ^bare-no-such-cmd$
 pr text
 printenv PATH
 printf %08x\n 65537
@@ -121,14 +124,17 @@ timeout 5 /bin/sh -c :
 touch -d @1700000000 work/f
 tr a-z A-Z <big
 tr -s a-z <text
+true
 truncate -s 1048576 work/f
 tsort pairs
-true
 tty
 uname -a
 unexpand -a spaces
 uniq -c duplicates
 unlink work/f
+unzip -l text.zip
+unzip -p text.zip
+unzip -tqq text.zip
 uptime
 users
 vdir text
@@ -143,3 +149,5 @@ whoami
 xxd -l 4096 text
 xxd -p text
 yes
+zcat text.gz
+zipinfo -1 text.zip

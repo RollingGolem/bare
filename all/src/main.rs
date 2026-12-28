@@ -52,6 +52,8 @@ static TOOLS: &[Tool] = &[
     ("git", "git-core", git::main),
     ("grep", "bundled", grep::main),
     ("groups", "coreutils", files::identity::main),
+    ("gunzip", "gzip", archive::main),
+    ("gzip", "gzip", archive::main),
     ("head", "coreutils", files::head::main),
     ("hostid", "coreutils", files::identity::main),
     ("id", "coreutils", files::identity::main),
@@ -131,6 +133,7 @@ static TOOLS: &[Tool] = &[
     ("unexpand", "coreutils", files::unexpand::main),
     ("uniq", "coreutils", files::uniq::main),
     ("unlink", "coreutils", files::paths::main),
+    ("unzip", "unzip", archive::main),
     ("uptime", "procps-ng", files::procs::main),
     ("users", "coreutils", files::sessions::main),
     ("vdir", "coreutils", files::ls::main),
@@ -141,6 +144,8 @@ static TOOLS: &[Tool] = &[
     ("xargs", "bundled", find::xargs::main),
     ("xxd", "xxd", files::xxd::main),
     ("yes", "coreutils", files::values::main),
+    ("zcat", "gzip", archive::main),
+    ("zipinfo", "unzip", archive::main),
 ];
 
 fn tool(name: &[u8]) -> Option<&'static Tool> {
