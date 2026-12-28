@@ -28,3 +28,4 @@ py = { path = "../py" }
 sqlite = { path = "../sqlite" }
 systemctl = { path = "../systemctl" }
 tar = { path = "../tar" }
+xz = { path = "../xz" }

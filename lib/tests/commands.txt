@@ -207,6 +207,7 @@ uname -a
 unexpand -a spaces
 uniq -c duplicates
 unlink work/f
+unxz -c text.xz
 unzip -l text.zip
 unzip -p text.zip
 unzip -tqq text.zip
@@ -228,6 +229,9 @@ whoami
 xargs -n3 /bin/echo <names
 xxd -l 4096 text
 xxd -p text
+xz -dc text.xz
+xz -t text.xz
+xzcat text.xz
 yes
 zcat text.gz
 zip -qX - text

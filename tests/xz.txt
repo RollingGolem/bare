@@ -1,0 +1,3 @@
+!"$ORIG/xz" -k -T1 -C sha256 t && xz -t t.xz && unxz -c t.xz && xzcat t.xz
+!"$ORIG/xz" -kc --block-size=32KiB num > n && cat n n > both && xz -dc -T2 < both | wc -l
+!"$ORIG/xz" -kc bin > b && cat b | xz -dc | cmp - bin

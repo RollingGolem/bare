@@ -14,7 +14,7 @@ def limits():
     resource.setrlimit(resource.RLIMIT_AS, (1024 * MB,) * 2); resource.setrlimit(resource.RLIMIT_FSIZE, (16 * MB,) * 2); resource.setrlimit(resource.RLIMIT_CPU, (20, 20)); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 def run(d, tool, args, cwd, inp=b'', env={}):
     """args: a list, or a shell script in which the tool goes by its name."""
-    e = dict(os.environ, PATH=d + ':/usr/bin', LC_ALL='en_US.UTF-8', TZ='America/Chicago', **env)
+    e = dict(os.environ, PATH=d + ':/usr/bin', ORIG=ORIG, LC_ALL='en_US.UTF-8', TZ='America/Chicago', **env)
     try:
         # To files, which have a limit, not to pipes, which would fill our own memory.
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:

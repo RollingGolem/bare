@@ -33,6 +33,7 @@ dependencies = [
  "sqlite",
  "systemctl",
  "tar",
+ "xz",
 ]
 
 [[package]]
@@ -182,6 +183,13 @@ dependencies = [
  "bare",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "xz"
+version = "0.7.0"
+dependencies = [
+ "bare",
 ]
 
 [[package]]

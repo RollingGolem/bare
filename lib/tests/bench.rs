@@ -246,6 +246,7 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
     let mut cpio_ready = false;
     let mut sqlite_ready = false;
     let mut zstd_ready = false;
+    let mut xz_ready = false;
     let zstd = sys::cstr(format!("{reference}/zstd").as_bytes());
     for case in include_str!("commands.txt").lines() {
         let expanded = case.replace("UID", &sys::getuid().to_string()).replace("GID", &sys::getgid().to_string()).replace("WORKDIR", &dir);
@@ -278,6 +279,11 @@ unsafe fn main(argc: i32, argv: *const *const u8, _: *const *const u8) -> i32 {
         if !zstd_ready && matches!(tool, "zstd" | "zstdcat" | "zstdmt" | "unzstd") {
             assert_eq!(run(&zstd, &["zstd", "-q", "-T1", "text"], &original_env, 1).0, 0);
             zstd_ready = true;
+        }
+        if !xz_ready && matches!(tool, "xz" | "xzcat" | "unxz") {
+            let xz = sys::cstr(format!("{reference}/xz").as_bytes());
+            assert_eq!(run(&xz, &["xz", "-kT1", "text"], &original_env, 1).0, 0);
+            xz_ready = true;
         }
         if tool == "cpio" && !cpio_ready {
             assert_eq!(run(&paths[1], &["cpio", "-oHcrc", "-O", "text.cpio", "<names"], &original_env, 1).0, 0);

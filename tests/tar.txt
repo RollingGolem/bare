@@ -13,5 +13,5 @@ tar -cvf - -C dir run.sh -C sub deep/z.c
 !tar -cf a.tar dir/run.sh dir/sub/deep/z.c && mkdir out && umask 027 && tar -xvvf a.tar -C out --strip-components=1 && test ! out/run.sh -nt dir/run.sh
 !tar -cf a.tar t nonl && mkdir out && printf keep > out/t && tar -xkf a.tar -C out
 !tar -cf a.tar -C dir a.c run.sh && mkdir out && printf keep > out/run.sh && tar -xvf a.tar --skip-old-files -C out
-!tar -cf a.tar dir/sub long && zstd -q -T1 a.tar && mkdir out && tar --zstd -xf a.tar.zst -C out && tar tf a.tar.zst
+!tar -cf a.tar dir/sub long && "$ORIG/zstd" -q -T1 a.tar && mkdir out && tar --zstd -xf a.tar.zst -C out && tar tf a.tar.zst
 !name=$(printf '%0110d' 1) && cp -p bin "$name" && tar -czf a.tgz "$name" dir/run.sh && mkdir out && tar -xzf a.tgz -C out && cmp bin "out/$name" && tar -tf a.tgz
