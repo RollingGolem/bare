@@ -43,6 +43,7 @@ pub mod stat;
 pub mod streams;
 pub mod strings;
 pub mod tail;
+pub mod terminal;
 pub mod touch;
 pub mod tr;
 pub mod transfer;

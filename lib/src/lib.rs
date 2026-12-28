@@ -23,6 +23,7 @@ pub mod rt;
 pub mod scan;
 pub mod sys;
 mod tables;
+pub mod term;
 pub mod thread;
 pub mod time;
 pub mod unicode;

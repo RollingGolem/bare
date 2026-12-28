@@ -1,0 +1,9 @@
+tput -T xterm-256color colors pairs longname
+tput -T xterm-256color setaf 9 setab 214 bold sgr0
+tput -T xterm cup 3 60
+tput -T screen setaf
+tput -T vt100 el
+tput -T dumb clear
+tput -T linux lines cols
+COLUMNS=115 LINES=50 TERM=dumb tput cols lines
+tput -T dumb am bw

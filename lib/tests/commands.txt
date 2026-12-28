@@ -19,6 +19,7 @@ cksum big
 cksum -a crc32b big
 cksum -a sha3 -l 256 text
 cksum -a sm3 text
+clear
 cmp text other
 column -t -s: text
 comm -12 keys keys
@@ -172,6 +173,8 @@ time -f %x /bin/sh -c :
 timeout 5 /bin/sh -c :
 top -b -n1 -H -p 1
 touch -d @1700000000 work/f
+tput colors
+tput setaf 214
 tr a-z A-Z <big
 tr -s a-z <text
 tree -L 1 .

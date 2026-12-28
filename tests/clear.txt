@@ -1,0 +1,5 @@
+clear -T xterm-256color
+clear -xTlinux
+TERM=vt100 clear
+TERM=dumb clear
+env -u TERM clear

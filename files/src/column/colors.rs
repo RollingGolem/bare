@@ -1,23 +1,7 @@
 use super::*;
 
-// term(5) puts max_colors at numeric capability 13, in 16- or 32-bit format.
 fn supports_color(term: &[u8]) -> bool {
-    if term.is_empty() || term.contains(&b'/') { return false; }
-    let home = rt::getenv(b"HOME").map(|p| [p, b"/.terminfo"].concat());
-    let dirs = rt::getenv(b"TERMINFO_DIRS").unwrap_or(b"").split(|&b| b == b':');
-    let paths = rt::getenv(b"TERMINFO").into_iter().chain(home.as_deref()).chain(dirs)
-        .chain([b"/etc/terminfo".as_slice(), b"/usr/share/terminfo"]);
-    for dir in paths.filter(|s| !s.is_empty()) {
-        let Ok(data) = sys::read_file(&[dir, b"/", &term[..1], b"/", term].concat()) else { continue };
-        let word = |i| u16::from_le_bytes([data[i], data[i+1]]) as usize;
-        if data.len() < 12 || word(6) <= 13 { return false; }
-        let stride = match word(0) { 0o432 => 2, 0o1036 => 4, _ => return false };
-        let offset = (13 + word(2) + word(4)) & !1;
-        let i = offset + 13 * stride;
-        return i + stride <= data.len() && if stride == 2 { word(i) as i16 > 0 }
-            else { i32::from_le_bytes(data[i..i+4].try_into().unwrap()) > 0 };
-    }
-    false
+    bare::term::Entry::load(term).is_some_and(|t| t.number(13) > 0)
 }
 
 pub(super) fn init(cfg: &mut Config, mode: Option<bool>, explicit: bool, scheme: Option<&[u8]>) {
