@@ -9,6 +9,7 @@ mod identify;
 mod transform;
 mod encode;
 mod resize;
+mod montage;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];
@@ -83,7 +84,7 @@ fn dispatch(args: Args) -> Option<i32> {
     let data = match name {
         b"identify" => identify::run(words, false, crc)?,
         b"magick" | b"convert" if words.last()? == b"info:" => identify::run(&words[..words.len()-1], true, crc)?,
-        b"magick" | b"convert" => { transform::run(words,crc)?; Vec::new() }
+        b"magick" | b"convert" | b"montage" => { transform::run(words,name == b"montage",crc)?; Vec::new() }
         _ => return None,
     };
     if name == b"convert" {

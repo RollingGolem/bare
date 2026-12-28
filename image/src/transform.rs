@@ -33,6 +33,20 @@ pub fn allocate(w: usize, h: usize, bg: Pixel) -> Option<Vec<Pixel>> {
     Some(pixels)
 }
 
+pub fn read(files: Args, crc: crc::Mode) -> Option<Vec<Png>> {
+    let (mut total,mut size) = (0,0);
+    if files.is_empty() { return None; }
+    let mut inputs = Vec::new();
+    for &path in files {
+        let p = Png::read(path, false, crc)?;
+        total += p.w * p.h;
+        size += p.file.size;
+        if size > 96 << 20 || total > MAX_PIXELS || p.page != [p.w,p.h,0,0] { return None; }
+        inputs.push(p);
+    }
+    Some(inputs)
+}
+
 fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
     let strip = args.last().copied() == Some(b"-strip");
     if strip { args = &args[..args.len()-1]; }
@@ -45,15 +59,10 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         [files @ .., op @ (b"+append" | b"-append")] if files.len() >= 2 => (files, None, op == b"+append"),
         _ => return None,
     };
-    let (mut w,mut h,mut total,mut size) = (0,0,0,0);
-    let mut inputs = Vec::new();
-    for &path in files {
-        let p = Png::read(path, false, crc)?;
-        total += p.w * p.h;
-        size += p.file.size;
-        if size > 96 << 20 || total > MAX_PIXELS || p.page != [p.w,p.h,0,0] { return None; }
+    let inputs = read(files,crc)?;
+    let (mut w,mut h) = (0,0);
+    for p in &inputs {
         if side { w += p.w; h = h.max(p.h); } else { w = w.max(p.w); h += p.h; }
-        inputs.push(p);
     }
     let first = &inputs[0];
     let mut page = first.page;
@@ -68,7 +77,7 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         bg: first.bg?, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
         dates: Some((first.file.ctime,first.file.mtime)), strip,
     };
-    let indexed = first.kind == 3 || first.kind == 0 && first.bits < 16;
+    let indexed = first.indexed();
     let wide = first.bits == 16;
     let mut at = 0;
     for p in inputs {
@@ -81,14 +90,14 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
 }
 
 // Keep output unnamed until the complete operation succeeds. Never replace a name.
-pub fn run(words: Args, crc: crc::Mode) -> Option<()> {
+pub fn run(words: Args, montage: bool, crc: crc::Mode) -> Option<()> {
     let (&dest,args) = words.split_last()?;
     if !filename(dest) || !dest[dest.len().checked_sub(4)?..].eq_ignore_ascii_case(b".png") { return None; }
     let (dir,leaf) = (path::dir(dest),cli::base(dest));
     let base = fs::root(&[if dir.starts_with(b"/") { b"/" } else { b"." }]).ok()?;
     let dir = if matches!(dir,b"/" | b".") { base } else { base.source_dir(dir.strip_prefix(b"/").unwrap_or(dir),fs::PATH).ok()? };
     if !matches!(sys::stat_at(dir.0,&sys::cstr(leaf),false), Err(sys::ENOENT)) { return None; }
-    let mut image = render(args,crc)?;
+    let mut image = if montage { montage::render(args,crc)? } else { render(args,crc)? };
     let data = encode::png(&mut image,crc)?;
     if !limits(1, data.len() as u64) { return None; }
     let tmp = fs::open(dir.0, b".", 0o20000000 | fs::DIRECTORY | sys::O_RDWR, 0o666).ok()?;

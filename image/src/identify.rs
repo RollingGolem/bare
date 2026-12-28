@@ -11,7 +11,7 @@ fn format_image(out: &mut Vec<u8>, image: &Png, path: Arg, ping: bool, info: boo
     let (w,h) = (image.w,image.h);
     let [pw,ph,x,y] = image.page;
     let (gray,alpha) = (image.gray(),image.alpha);
-    let indexed = image.kind == 3 || image.kind == 0 && image.bits < 16;
+    let indexed = image.indexed();
     let pseudo = indexed && !(alpha && ping);
     let space = if gray { "Gray" } else { "sRGB" };
     let depth = if ping { image.bits.max(8) } else { image.bits };

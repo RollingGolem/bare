@@ -17,6 +17,7 @@ fn word(b: &[u8]) -> u16 { u16::from_be_bytes([b[0], b[1]]) }
 fn rgb(c: &[u8]) -> Pixel { [c[0] as u16 * 257, c[1] as u16 * 257, c[2] as u16 * 257, 65535] }
 
 impl Png {
+    pub fn indexed(&self) -> bool { self.kind == 3 || self.kind == 0 && self.bits < 16 }
     pub fn gray(&self) -> bool { matches!(self.kind, 0 | 4) }
     fn samples(&self, b: &[u8]) -> Option<Pixel> {
         let max = (1u32 << self.bits) - 1;
