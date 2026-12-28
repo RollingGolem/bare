@@ -4,12 +4,12 @@
 use crate::prelude::*;
 use crate::locale::{self as loc, decode, Coll};
 use crate::regex::{El, Mat, Mode, Node, Regex, Sub, A, I, INF};
-use crate::rt::{memchr, memrchr};
+use crate::rt::{align, has, memchr, memrchr, pair, Rare};
 use alloc::collections::BTreeMap;
 use core::arch::x86_64::*;
 
 /// Readable bytes that must follow a text.
-pub const PAD: usize = 64;
+pub const PAD: usize = 71;
 
 // ---- what every match contains ----
 #[derive(Clone, Copy)]
@@ -141,12 +141,9 @@ pub(crate) fn need(n: &Node, mats: &[Mat], o: Mode) -> Option<Need> {
 /// Eight groups of sequences, each known by up to three neighbouring bytes, by half-bytes: a position is a candidate for
 /// a group if all of its halves occur in the group.
 #[derive(Clone)]
-struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], pair: Option<[Rare; 2]>, groups: [Vec<(Seq, usize, bool)>; 8] }
-/// One byte of a sequence, or one letter in either case (then `fold` is the bit that differs), and where it is.
-#[derive(Clone, Copy)]
-struct Rare { at: usize, byte: u8, fold: u8 }
+struct Vectors { lo: [[u8; 16]; 3], hi: [[u8; 16]; 3], /** By the low 7 bits of the byte, for AVX-512. */ low: [[u8; 128]; 3], pair: Option<[Rare; 2]>, groups: [Vec<(Seq, usize, bool)>; 8] }
 /// The two rarest bytes of a sequence.
-fn pair(s: &Seq) -> Option<[Rare; 2]> {
+fn rarest(s: &Seq) -> Option<[Rare; 2]> {
     let mut v: Vec<(u64, Rare)> = s.iter().enumerate().filter_map(|(at, b)| {
         let mut m = (0..=255u8).filter(|&c| b.has(c));
         let (x, y) = (m.next()?, m.next());
@@ -159,45 +156,61 @@ fn pair(s: &Seq) -> Option<[Rare; 2]> {
 impl Vectors {
     fn new(n: Need, eol: u8) -> Self {
         // A single sequence is quicker to find by its two rarest bytes.
-        let pair = if n.seqs.len() == 1 { pair(&n.seqs[0].0) } else { None };
-        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], pair, groups: Default::default() };
+        let pair = if n.seqs.len() == 1 { rarest(&n.seqs[0].0) } else { None };
+        let mut v = Vectors { lo: [[0; 16]; 3], hi: [[0; 16]; 3], low: [[0; 128]; 3], pair, groups: Default::default() };
         let k = n.seqs.len();
         for (i, (mut s, sure)) in n.seqs.into_iter().enumerate() {
             for b in &mut s { b.0[eol as usize / 64] &= !(1 << (eol % 64)); }
             let (off, g) = (window(&s).0, if k <= 8 { i } else { i * 8 / k });
-            for p in 0..3 {
-                for b in 0..=255u8 { if s.get(off + p).map_or(true, |x| x.has(b)) { v.lo[p][b as usize & 15] |= 1 << g; v.hi[p][b as usize >> 4] |= 1 << g; } }
+            for p in 0..if pair.is_some() { 0 } else { 3 } {
+                for b in 0..=255u8 { if s.get(off + p).map_or(true, |x| x.has(b)) { v.lo[p][b as usize & 15] |= 1 << g; v.hi[p][b as usize >> 4] |= 1 << g; v.low[p][b as usize & 127] |= 1 << g; } }
             }
             v.groups[g].push((s, if pair.is_some() { 0 } else { off }, sure));
         }
         v
     }
-    /// The first candidate in s[from..to] and its groups.
+    /// The first sequence at or after `from`, where s[low..] is what may belong to it, and whether that is a match.
     #[inline]
-    unsafe fn next(&self, s: *const u8, from: usize, to: usize) -> Option<(usize, u8)> { match &self.pair { Some(p) => Vectors::next_pair(p, s, from, to).map(|i| (i, 1)), None => self.next_any(s, from, to) } }
-    #[target_feature(enable = "avx2")]
-    unsafe fn next_pair(p: &[Rare; 2], s: *const u8, from: usize, to: usize) -> Option<usize> {
-        let far = p[0].at.max(p[1].at);
-        if from + far >= to { return None; }
-        // Nothing starts after this.
-        let to = to - far;
-        let set = |b: u8| _mm256_set1_epi8(b as i8);
-        let (a, b, fa, fb) = (set(p[0].byte), set(p[1].byte), set(p[0].fold), set(p[1].fold));
-        let look = |i: usize| {
-            let x = _mm256_or_si256(_mm256_loadu_si256(s.add(i + p[0].at) as *const __m256i), fa);
-            let y = _mm256_or_si256(_mm256_loadu_si256(s.add(i + p[1].at) as *const __m256i), fb);
-            _mm256_and_si256(_mm256_cmpeq_epi8(x, a), _mm256_cmpeq_epi8(y, b))
-        };
-        let mut i = from;
-        while i + 64 <= to {
-            let (x, y) = (look(i), look(i + 32));
-            if _mm256_movemask_epi8(_mm256_or_si256(x, y)) != 0 { return Some(i + (_mm256_movemask_epi8(x) as u32 as u64 | (_mm256_movemask_epi8(y) as u32 as u64) << 32).trailing_zeros() as usize); }
-            i += 64;
+    unsafe fn next(&self, s: &[u8], low: usize, mut from: usize) -> Option<(usize, bool)> {
+        // Most are near, and the wide loop takes a while to start.
+        let near = if has(2) { s.len().min(from + 256) } else { s.len() };
+        loop {
+            let (i, g) = if let Some(r) = &self.pair {
+                // Nothing starts after this.
+                let to = s.len().saturating_sub(r[0].at.max(r[1].at));
+                (if r[0].fold | r[1].fold != 0 { pair::<true>(r, s.as_ptr(), from, to) } else { pair::<false>(r, s.as_ptr(), from, to) }?, 1)
+            } else if let Some(x) = self.next_any(s.as_ptr(), from, near) { x } else if near < s.len() { return self.next_any64(s, low, near) } else { return None };
+            if let Some(sure) = self.check(&s[low..], i - low, g) { return Some((i, sure)); }
+            from = i + 1;
         }
-        while i < to {
-            let m = _mm256_movemask_epi8(look(i)) as u32;
-            if m != 0 { let k = i + m.trailing_zeros() as usize; return if k < to { Some(k) } else { None }; }
-            i += 32;
+    }
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2")]
+    unsafe fn next_any64(&self, s: &[u8], low: usize, mut i: usize) -> Option<(usize, bool)> {
+        let ld = |p: *const u8| _mm512_loadu_si512(p as *const __m512i);
+        while i < s.len() {
+            // Loaded again after each check, so that they stay in registers while there is nothing to check.
+            let t = |k: usize| (ld(self.low[k].as_ptr()), ld(self.low[k].as_ptr().add(64)));
+            let (a, b, c) = (t(0), t(1), t(2));
+            align();
+            let (g, mut m) = loop {
+                let p = s.as_ptr().add(i);
+                // The next two bytes of each position are shifted in: loads at p + 1 and p + 2 would both cross a cache line and take twice as long.
+                let (x, y) = (ld(p), ld(p.add(8)));
+                let x = (_mm512_permutex2var_epi8(a.0, x, a.1), _mm512_permutex2var_epi8(b.0, _mm512_shrdi_epi64::<8>(x, y), b.1), _mm512_permutex2var_epi8(c.0, _mm512_shrdi_epi64::<16>(x, y), c.1));
+                let g = _mm512_and_si512(x.0, x.1);
+                let m = _mm512_test_epi8_mask(g, x.2);
+                if m != 0 { break (_mm512_and_si512(g, x.2), m); }
+                i += 64 - (p as usize & 63);
+                if i >= s.len() { return None; }
+            };
+            let g: [u8; 64] = core::mem::transmute(g);
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                if i + k >= s.len() { return None; }
+                if let Some(sure) = self.check(&s[low..], i + k - low, g[k & 63]) { return Some((i + k, sure)); }
+                m &= m - 1;
+            }
+            i += 64 - (s.as_ptr() as usize + i & 63);
         }
         None
     }
@@ -224,6 +237,7 @@ impl Vectors {
         None
     }
     /// Whether one of the groups' sequences really is around position i, and whether that is a match.
+    #[inline(always)]
     fn check(&self, s: &[u8], i: usize, mut g: u8) -> Option<bool> {
         let mut any = None;
         while g != 0 {
@@ -233,15 +247,6 @@ impl Vectors {
             g &= g - 1;
         }
         any
-    }
-}
-fn has_avx2() -> bool {
-    unsafe {
-        let (a, b) = (__cpuid(1).ecx, __cpuid_count(7, 0).ebx);
-        if a >> 27 & 1 == 0 || b >> 5 & 1 == 0 { return false; }
-        let lo: u32;
-        core::arch::asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") _, options(nomem, nostack));
-        lo & 6 == 6
     }
 }
 
@@ -261,7 +266,7 @@ pub struct Scan {
 }
 impl Scan {
     pub fn new(mut re: Regex, eol: u8) -> Scan {
-        let vec = re.need.take().filter(|_| has_avx2()).map(|n| Vectors::new(n, eol));
+        let vec = re.need.take().filter(|_| has(1)).map(|n| Vectors::new(n, eol));
         let words = re.p.iter().any(|i| matches!(i, I::At(a) if !matches!(a, A::Bol | A::Eol | A::Start | A::End)));
         let confirm = re.p.iter().any(|i| matches!(i, I::Back(_) | I::Sub(..)));
         let mut class = [0; 256];
@@ -409,8 +414,7 @@ impl Scan {
         let mut i = from;
         while i < s.len() {
             if self.all {} else if let Some(v) = &self.vec {
-                let (k, g) = unsafe { v.next(s.as_ptr(), i, s.len()) }?;
-                let Some(sure) = v.check(&s[from..], k - from, g) else { i = k + 1; continue };
+                let (k, sure) = unsafe { v.next(s, from, i) }?;
                 i = k;
                 if !sure {
                     let (a, b) = self.line(s, from, i);
