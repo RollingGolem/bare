@@ -22,13 +22,40 @@ fn little(src: &mut &[u8], n: usize) -> Option<usize> {
     Some(usize::from_le_bytes(b))
 }
 
+#[derive(Clone, Copy)]
+enum Input<'a> { File(i32), Bytes(&'a [u8]) }
+impl Input<'_> {
+    fn read<'a>(&'a self, pos: usize, n: usize, buf: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+        match *self {
+            Self::Bytes(bytes) => bytes.get(pos..pos+n),
+            Self::File(fd) => {
+                if buf.len() < n { buf.resize(n, 0); }
+                let buf = &mut buf[..n];
+                pread(fd, pos, buf).ok()?;
+                Some(buf)
+            }
+        }
+    }
+}
+
+/// Decode one complete frame, verifying its size and checksum before returning any bytes.
+pub fn from_slice(src: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let limit = limit.min(MAX_FRAME);
+    let mut d = Decoder::open(0, src.len(), src, limit, limit)?;
+    while !d.last { d.more(Input::Bytes(src), limit)?; }
+    d.into_bytes()
+}
+
 pub struct Decoder {
     first: usize, end: usize, window: usize, size: Option<usize>, check: bool,
     pos: usize, block: Vec<u8>, last: bool, state: Tables, hash: [u64; 4],
     base: usize, data: Vec<u8>,
 }
 impl Decoder {
-    pub fn new(start: usize, len: usize, mut header: &[u8], retain: usize) -> Option<Box<Self>> {
+    pub fn new(start: usize, len: usize, header: &[u8], retain: usize) -> Option<Box<Self>> {
+        Self::open(start, len, header, retain, MAX_FRAME)
+    }
+    fn open(start: usize, len: usize, mut header: &[u8], retain: usize, limit: usize) -> Option<Box<Self>> {
         let end = start.checked_add(len)?;
         let available = header.len();
         if take(&mut header, 4)? != MAGIC { return None; }
@@ -39,13 +66,13 @@ impl Decoder {
         let width = [single as usize, 2, 4, 8][(flags >> 6) as usize];
         let size = if width == 0 { None } else {
             let n = little(&mut header, width)? + if width == 2 { 256 } else { 0 };
-            if n > MAX_FRAME { return None; }
+            if n > limit { return None; }
             Some(n)
         };
         let window = if single { size? } else { (8 + (desc & 7) as usize) << (7 + (desc >> 3)) };
         if window > 8 << 20 { return None; }
         let first = start.checked_add(available - header.len()).filter(|&n| n <= end)?;
-        let rolling = (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(MAX_FRAME));
+        let rolling = (window + window / 2 + 2 * BUFFER).min(size.unwrap_or(limit));
         let capacity = size.filter(|&s| s <= retain).unwrap_or(rolling);
         let mut data = Vec::new();
         if data.try_reserve_exact(capacity + 16).is_err() { data.try_reserve_exact(rolling + 16).ok()?; }
@@ -75,29 +102,29 @@ impl Decoder {
             self.hash = checksum::SEED;
         }
         while !self.last {
-            let (offset, bytes) = self.more(fd)?;
+            let (offset, bytes) = self.more(Input::File(fd), MAX_FRAME)?;
             emit(offset, bytes)?;
         }
         Some(self.base + self.data.len())
     }
-    fn more(&mut self, fd: i32) -> Option<(usize, &[u8])> {
+    fn more(&mut self, input: Input, limit: usize) -> Option<(usize, &[u8])> {
         if self.last || self.end - self.pos < 3 { return None; }
-        let mut head = [0; 4];
-        pread(fd, self.pos, &mut head[..3]).ok()?;
+        let head = input.read(self.pos, 3, &mut self.block)?;
+        let h = u32::from_le_bytes([head[0],head[1],head[2],0]) as usize;
         self.pos += 3;
-        let h = u32::from_le_bytes(head) as usize;
         let (k, size) = ((h >> 1) & 3, h >> 3);
         let max = BUFFER.min(self.window);
         let packed = if k == 1 { 1 } else { size };
         if k == 3 || size > max || packed > self.end - self.pos { return None; }
-        self.block.resize(packed, 0);
-        pread(fd, self.pos, &mut self.block).ok()?;
+        let block = input.read(self.pos, packed, &mut self.block)?;
         self.pos += packed;
         let total = self.base + self.data.len();
-        let limit = self.size.unwrap_or(MAX_FRAME);
+        let limit = self.size.unwrap_or(limit);
         let space = (limit - total).min(max);
         let keep = self.window.max(BUFFER);
-        if self.data.len() + space + 16 > self.data.capacity() && self.data.len() > keep {
+        if matches!(input, Input::Bytes(_)) {
+            self.data.try_reserve(space + 16).ok()?;
+        } else if self.data.len() + space + 16 > self.data.capacity() && self.data.len() > keep {
             let discard = self.data.len() - keep;
             self.data.copy_within(discard.., 0);
             self.data.truncate(keep);
@@ -105,9 +132,9 @@ impl Decoder {
         }
         let start = self.data.len();
         match k {
-            0 if size <= space => self.data.extend_from_slice(&self.block),
-            1 if size <= space => self.data.resize(start + size, self.block[0]),
-            2 => self.state.decode(&self.block, &mut self.data, start + space, self.window)?,
+            0 if size <= space => self.data.extend_from_slice(block),
+            1 if size <= space => self.data.resize(start + size, block[0]),
+            2 => self.state.decode(block, &mut self.data, start + space, self.window)?,
             _ => return None,
         }
         if self.check { checksum::update(&mut self.hash, &self.data[start - total % 32..]); }
@@ -116,7 +143,7 @@ impl Decoder {
             if self.size.is_some_and(|s| n != s) || self.end - self.pos != 4 * self.check as usize { return None; }
             if self.check {
                 let tail = &self.data[self.data.len() - n % 32..];
-                pread(fd, self.pos, &mut head).ok()?;
+                let head = input.read(self.pos, 4, &mut self.block)?.try_into().ok()?;
                 if u32::from_le_bytes(head) != checksum::finish(self.hash, n, tail) { return None; }
             }
             self.last = true;
