@@ -8,6 +8,7 @@ mod png;
 mod identify;
 mod transform;
 mod encode;
+mod resize;
 
 type Arg = &'static [u8];
 type Args<'a> = &'a [Arg];

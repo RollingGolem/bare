@@ -9,7 +9,7 @@ pub struct Image {
     pub strip: bool,
 }
 
-fn number(s: &[u8]) -> Option<usize> {
+pub fn number(s: &[u8]) -> Option<usize> {
     if s.is_empty() || s.len() > 5 || !s.iter().all(u8::is_ascii_digit) { return None; }
     let n = s.iter().fold(0, |n,&c| n*10 + (c-b'0') as usize);
     (n <= 32768).then_some(n)
@@ -24,7 +24,7 @@ fn crop(geo: &[u8]) -> Option<[usize;4]> {
     (words.next().is_none() && w > 0 && h > 0).then_some([x,y,w,h])
 }
 
-fn allocate(w: usize, h: usize, bg: Pixel) -> Option<Vec<Pixel>> {
+pub fn allocate(w: usize, h: usize, bg: Pixel) -> Option<Vec<Pixel>> {
     let len = w.checked_mul(h)?;
     if len == 0 || len > MAX_PIXELS || w > 32768 || h > 32768 { return None; }
     let mut pixels = Vec::new();
@@ -38,7 +38,9 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
     if strip { args = &args[..args.len()-1]; }
     let reset = args.last().copied() == Some(b"+repage");
     if reset { args = &args[..args.len()-1]; }
+    let mut resize = None;
     let (files, rect, side) = match args {
+        [path, b"-resize", geo] if filename(path) => { resize = Some(*geo); (&args[..1], None, false) }
         [path, b"-crop", geo] if filename(path) => (&args[..1], Some(crop(geo)?), false),
         [files @ .., op @ (b"+append" | b"-append")] if files.len() >= 2 => (files, None, op == b"+append"),
         _ => return None,
@@ -66,12 +68,15 @@ fn render(mut args: Args, crc: crc::Mode) -> Option<Image> {
         bg: first.bg?, chrm: first.chrm || inputs.iter().any(|p| !p.gray()), page, phys: first.phys,
         dates: Some((first.file.ctime,first.file.mtime)), strip,
     };
+    let indexed = first.kind == 3 || first.kind == 0 && first.bits < 16;
+    let wide = first.bits == 16;
     let mut at = 0;
     for p in inputs {
         let area = if let Some([x,y,_,_]) = rect { [x,y,w,h] } else { [0,0,p.w,p.h] };
         p.decode(area, &mut image.pixels[at..], w)?;
         at += if side { p.w } else { p.h*w };
     }
+    if let Some(geo) = resize { resize::apply(&mut image,geo,indexed,wide)?; }
     Some(image)
 }
 
