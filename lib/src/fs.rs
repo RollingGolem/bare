@@ -313,7 +313,7 @@ pub fn discard(fd: i32, start: usize, size: usize) -> Io<()> {
     check(unsafe { rt::call(221, fd as usize, start, size, 4, 0, 0) }).map(drop) // POSIX_FADV_DONTNEED
 }
 
-/// Called after reading n bytes, up to `at` or the cursor. Linux would drop warm files to keep all of a long read, so when
+/// Called after reading n bytes, up to `at` or the cursor. Linux may drop warm files to keep all of a long read, so when
 /// memory is full this drops what the read has used instead, except its last 64 MB. A file that was cached before stays.
 #[inline]
 pub fn passed(fd: i32, at: Option<usize>, n: usize) {

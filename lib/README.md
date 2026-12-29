@@ -22,7 +22,7 @@ The shared runtime for x86-64 Linux, in `no_std` Rust with `alloc`.
 | `term.rs` | Compiled terminfo entries |
 | `crc.rs`, `sha.rs` | Integrity checks shared by checksums, archive readers and Git |
 
-Long reads clean up after themselves (`fs::passed`). When memory is full, Linux drops warm files to keep what one long read has passed through, so from 128 MB on a read keeps only its last 64 MB cached. A file that was cached before stays.
+Long reads clean up after themselves (`fs::passed`). When memory is full, Linux may drop warm files to keep what one long read has passed through, so from 128 MB on a read keeps only its last 64 MB cached. A file that was cached before stays.
 
 Declare `bare::program!(main);` and `fn main(args: bare::rt::Args) -> i32`. `args.iter()` borrows the original argument bytes.
 
