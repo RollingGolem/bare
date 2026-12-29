@@ -63,7 +63,7 @@ impl Data {
             }
             if !zeros && f.reflink != When::Never && self.offload != UNSUPPORTED {
                 while pos < end {
-                    let n = bare::fs::copy_range(a.0, b.0, None, (end - pos).min(1 << 30) as usize);
+                    let n = bare::fs::copy_range(a.0, b.0, None, (end - pos).min(64 << 20) as usize);
                     if n == -4 { continue; }
                     if n < 0 {
                         if matches!(-n, 5 | 12 | 27 | 28 | 122) { return Err((false, -n as i32)); }
@@ -76,6 +76,7 @@ impl Data {
                     }
                     self.offload = b"yes";
                     pos += n as i64;
+                    bare::fs::passed(a.0, Some(pos as usize), n as usize);
                 }
             } else if self.offload == UNKNOWN { self.offload = b"avoided"; }
             while pos < end {

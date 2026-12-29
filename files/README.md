@@ -4,6 +4,8 @@ Run `bin/bare --list coreutils` for the GNU coreutils 9.11 commands. The [dispat
 
 `cat`, `head` and `tail` let the kernel copy where possible. `ls` and `du` inspect large trees in parallel. `du` adds up the results in GNU order so the same hard link counts. `sort` uses the same comparisons in memory, on disk and for order checks.
 
+In a command that T3's agents run, a `sleep` of 5 seconds or more also ends once nothing writes any more to a file the command names, and says so. Agents sleep to wait for a job and then read its log.
+
 `cp`, `mv` and `install` inspect their operands before writing. Local `rsync` plans the transfer first. `patch` checks exact unified diffs against up to 128 files, with a 32 MiB limit each on patch and source data. It stages writes and publishes one file at a time. Fuzzy matches, in-place deletions and unsupported metadata go to GNU patch.
 
 `journalctl` reads local snapshots. `nvidia-smi` supports read-only queries on the checked device and driver. Interactive, privileged and hardware-specific operations can require the original. Use `BARE_ONLY=1` to detect handoffs.

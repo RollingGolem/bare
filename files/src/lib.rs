@@ -175,6 +175,7 @@ fn copy_bytes(fd: i32, b: &mut Buf, mut n: u64, check_writes: bool) -> Result<()
             if r <= 0 { end = r == 0 && any; break; }
             let mut left = if own[1] >= 0 { r } else { 0 };
             while left > 0 { let k = splice(own[0], 1, left as usize); if k <= 0 { die(1, &[b"write error: ", &sys::strerr(-k as i32)]); } left -= k; }
+            bare::fs::passed(fd, None, r as usize);
             any = true;
             n -= r as u64;
         }

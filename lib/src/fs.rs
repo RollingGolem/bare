@@ -1,4 +1,5 @@
 //! Owned file descriptors and operations relative to a pinned directory.
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use crate::{prelude::*, rt, sys::{self, Stat, terminated}};
 
 pub mod attrs;
@@ -310,6 +311,31 @@ pub fn splice(from: i32, to: i32, len: usize) -> isize {
 }
 pub fn discard(fd: i32, start: usize, size: usize) -> Io<()> {
     check(unsafe { rt::call(221, fd as usize, start, size, 4, 0, 0) }).map(drop) // POSIX_FADV_DONTNEED
+}
+
+/// Called after reading n bytes, up to `at` or the cursor. Linux would drop warm files to keep all of a long read, so when
+/// memory is full this drops what the read has used instead, except its last 64 MB. A file that was cached before stays.
+#[inline]
+pub fn passed(fd: i32, at: Option<usize>, n: usize) {
+    static READ: AtomicUsize = AtomicUsize::new(0);
+    if n >= 4096 && READ.fetch_add(n, Relaxed) >= 2 * TRAIL { drop_passed(fd, at, n); }
+}
+const TRAIL: usize = 64 << 20;
+#[cold]
+fn drop_passed(fd: i32, at: Option<usize>, n: usize) {
+    const STEP: usize = 8 << 20;
+    let Some(at) = at.or_else(|| usize::try_from(sys::seek(fd, 0, 1)).ok()) else { return };
+    if at < 2 * TRAIL || at / STEP == at.saturating_sub(n) / STEP { return; }
+    let ahead = at + TRAIL;
+    let cached = || {
+        let (range, mut pages) = ([ahead, STEP], [0usize; 5]);
+        let r = unsafe { rt::call(451, fd as usize, range.as_ptr() as usize, pages.as_mut_ptr() as usize, 0, 0, 0) }; // cachestat
+        r != 0 || pages[0] != 0
+    };
+    if sys::memory().is_some_and(|(total, free)| free < total / 16)
+        && sys::do_fstat(fd).is_some_and(|s| kind(&s) == sys::S_IFREG && s.size as usize >= ahead + STEP) && !cached() {
+        let _ = discard(fd, 0, at - TRAIL);
+    }
 }
 
 /// An explicit offset leaves the input cursor untouched and receives the new position.

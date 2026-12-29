@@ -149,10 +149,13 @@ pub fn termios2(fd: i32, data: &mut Termios2, set: Option<bool>) -> i32 {
 impl Pollfd {
     pub fn poll(&mut self, timeout: i32) -> i32 { poll(core::slice::from_mut(self), timeout) }
 }
-pub fn total_ram() -> Option<usize> {
-    // Linux x86-64 sysinfo, totalram in units of mem_unit.
+pub fn total_ram() -> Option<usize> { memory().map(|m| m.0) }
+/// Bytes in all, and bytes that hold nothing, not even cached files.
+pub fn memory() -> Option<(usize, usize)> {
+    // Linux x86-64 sysinfo, in units of mem_unit.
     let mut info = [0usize; 14];
-    (unsafe { sc!(99, info.as_mut_ptr()) } == 0).then(|| info[4].saturating_mul(info[13] as u32 as usize))
+    let bytes = |n: usize, unit: usize| n.saturating_mul(unit as u32 as usize);
+    (unsafe { sc!(99, info.as_mut_ptr()) } == 0).then(|| (bytes(info[4], info[13]), bytes(info[5], info[13])))
 }
 pub fn getgroups(g: &mut [u32]) -> i32 { unsafe { sc!(115, g.len(), g.as_mut_ptr()) as i32 } }
 pub fn getrandom(b: &mut [u8]) -> isize { unsafe { sc!(318, b.as_mut_ptr(), b.len(), 0) } }
@@ -275,7 +278,7 @@ pub fn read_more(fd: i32, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32>
 pub fn read_more_at(fd: i32, offset: Option<usize>, out: &mut Vec<u8>, limit: usize) -> Result<usize, i32> {
     loop {
         let n = append(fd, offset, out, limit);
-        if n >= 0 { return Ok(n as usize); }
+        if n >= 0 { crate::fs::passed(fd, offset.map(|o| o + n as usize), n as usize); return Ok(n as usize); }
         if errno() != EINTR { return Err(errno()); }
     }
 }
