@@ -12,6 +12,12 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 [profile.release.package.py]
 opt-level = 2
 

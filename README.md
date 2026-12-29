@@ -39,6 +39,8 @@ All crates deny or forbid unsafe code by default. Prefer checked Rust whenever i
 
 ## Checking a build
 
+While editing, `PROFILE=fast ./build.sh -p all --bin bare` rebuilds without link-time optimization. Measure and package with the default profile.
+
 ```sh
 cargo test --offline -p bare --test hardening -p py --test handoff
 python3 tests/compare.py cut wc sort cp patch jq tar zstd

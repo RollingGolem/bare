@@ -37,7 +37,7 @@ if [[ ${1-} == undo ]]; then
   if ((legacy)); then sudo -n rpm -U --replacepkgs "$gnu/core/$core.rpm"; fi
   exit
 fi
-"$top/build.sh" -p all 2>&1 | tail -1
+PROFILE=release "$top/build.sh" -p all 2>&1 | tail -1
 system=$("$top/bin/bare" --list system | tr '\n' ' ')
 separate=$("$top/bin/bare" --list separate | tr '\n' ' ')
 packages=$("$top/bin/bare" --list packages | paste -sd,)
