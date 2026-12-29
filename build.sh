@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 out=target/${PROFILE:=release}
 RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=pic -C relro-level=full -C force-unwind-tables=no -C link-arg=-nostartfiles -C link-arg=-nostdlib -C link-arg=-Wl,-T,$PWD/no-unwind.ld,-O1,--gc-sections,--no-eh-frame-hdr,--build-id=none,-z,relro,-z,now,-z,separate-code,-z,noexecstack,-z,text,-z,pack-relative-relocs,--no-dynamic-linker" \
   cargo build --profile "$PROFILE" --offline "$@"
+case " $* " in *" --manifest-path "*) exit ;; esac # another project, built our way
 mkdir -p bin
 publish() {
   cp "$out/$1" "bin/.$1.$$"
