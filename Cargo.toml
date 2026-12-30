@@ -5,6 +5,10 @@ resolver = "2"
 [workspace.package]
 version = "0.7.0"
 
+# no_std binaries cannot unwind, even under cargo check.
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 opt-level = "s"
 lto = "fat"
