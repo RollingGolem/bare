@@ -212,6 +212,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tasks"
+version = "0.7.0"
+dependencies = [
+ "bare",
+ "files",
+ "image",
+]
+
+[[package]]
 name = "xz"
 version = "0.7.0"
 dependencies = [

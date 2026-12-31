@@ -90,14 +90,19 @@ impl Png {
     }
 
     pub fn read(path: Arg, ping: bool, crc: crc::Mode) -> Option<Self> {
-        Self::load(path, ping, crc, false)
+        Self::load(path, ping, crc, false, false)
     }
 
     pub fn frame(path: &[u8], crc: crc::Mode) -> Option<Self> {
-        Self::load(path, false, crc, true)
+        Self::load(path, false, crc, true, false)
     }
 
-    fn load(path: &[u8], ping: bool, crc: crc::Mode, video: bool) -> Option<Self> {
+    /// For showing: notes that don't change the pixels are passed over.
+    pub fn icon(path: &[u8], crc: crc::Mode) -> Option<Self> {
+        Self::load(path, false, crc, false, true)
+    }
+
+    fn load(path: &[u8], ping: bool, crc: crc::Mode, video: bool, loose: bool) -> Option<Self> {
         if !filename(path) || !path[path.len().checked_sub(4)?..].eq_ignore_ascii_case(b".png") { return None; }
         let st = sys::do_stat(path,false)?;
         if fs::kind(&st) != sys::S_IFREG { return None; }
@@ -138,6 +143,7 @@ impl Png {
                     len += size;
                     0
                 }
+                _ if loose && tag[0] & 32 != 0 && &tag != b"tRNS" => 0,
                 _ if len != 0 => return None,
                 b"PLTE" if kind == 3 && size > 0 && size <= 3 << bits && size % 3 == 0 => {
                     png.palette = d.as_chunks::<3>().0.iter().map(|p| rgb(p)).collect();

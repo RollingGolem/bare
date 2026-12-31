@@ -1,6 +1,6 @@
 // One-shot, read-only nvidia-smi reports on the board and driver checked below.
 use bare::{cli, fs, num::digits, prelude::*, rt, sys, time};
-mod rm;
+pub mod rm;
 
 type Arg = &'static [u8];
 const DRIVER: Arg = b"620.85.02";

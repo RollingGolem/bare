@@ -1,7 +1,7 @@
 // NVIDIA open-gpu-kernel-modules 620.85.02, Linux x86-64. nv-ioctl-numbers.h,
 // nv_escape.h and nvos.h. Only the four query handles below live on this fd.
 use super::{Arg, Field};
-use bare::{fs::{self, Fd}, rt, sys};
+use bare::{fs::{self, Fd}, prelude::*, rt, sys};
 use core::arch::x86_64::_mm_lfence;
 
 fn node(path: &[u8], minor: u64) -> Option<Fd> {
@@ -109,6 +109,78 @@ pub(super) struct Readings {
     pub power: [u32; 4], pub temperature: u32, pub state: u32,
 }
 
+/// The only GPU, opened for queries.
+pub struct Board { ctl: Fd, client: u32, gpu: u32, _node: Fd, newest: u64 }
+impl Board {
+    /// `pinned` insists on the driver whose telemetry page is described above. The other queries check their sizes.
+    fn open(pinned: bool, query: bool) -> Option<Option<Self>> {
+        let ctl = node(b"/dev/nvidiactl", 255)?;
+        // Check again with the open control fd pinning the kernel module.
+        if pinned && sys::read_file(b"/sys/module/nvidia/version").ok()?.trim_ascii() != super::DRIVER { return None; }
+        let _node = node(b"/dev/nvidia0", 0)?;
+        if !query { return Some(None); }
+
+        let mut root = 0u32;
+        let client = handle(&ctl, 0, 0, 0x41, &mut root)?; // NV01_ROOT_CLIENT
+        if root != client { return None; }
+        let mut ids = [u32::MAX; 32];
+        get(&ctl, client, client, 0x201, &mut ids)?; // GPU_GET_ATTACHED_IDS
+        if ids[0] == u32::MAX || ids[1] != u32::MAX { return None; }
+        let mut info = [0u32; 8];
+        info[0] = ids[0];
+        get(&ctl, client, client, 0x205, &mut info)?; // GPU_GET_ID_INFO_V2
+        let [_, flags, device, mut subdevice, _, _, index, _] = info;
+        if device | subdevice | index != 0 || flags & 3 != 1 { return None; } // In use, no SLI.
+        // NV0080_ALLOC_PARAMETERS. MULTIPLE_VASPACES forbids implicit GPU address spaces.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Device { id: u32, share: u32, target_client: u32, target_device: u32, flags: u32, pad: u32, va: [u64; 3], va_mode: u32, tail: u32 }
+        let mut params = Device { id: device, va_mode: 2, ..Device::default() };
+        let dev = handle(&ctl, client, client, 0x80, &mut params)?;
+        let gpu = handle(&ctl, client, dev, 0x2080, &mut subdevice)?;
+        Some(Some(Self { ctl, client, gpu, _node, newest: 0 }))
+    }
+    pub fn new() -> Option<Self> { Self::open(false, true)? }
+    /// Used and usable memory in bytes.
+    pub fn memory(&self) -> Option<[u64; 2]> {
+        let [used, free, ..] = memory(&self.ctl, self.client, self.gpu)?;
+        Some([used, used + free].map(|n| (n as u64) << 20))
+    }
+    /// The memory of every process on the GPU, in bytes.
+    pub fn holders(&self) -> Option<Vec<(i32, u64)>> {
+        // ctrl2080gpu.h, GPU_GET_PIDS by class and GPU_GET_PID_INFO.
+        let mut pids = vec![0u32; 953];
+        let table: &mut [u32; 953] = pids.as_mut_slice().try_into().ok()?;
+        table[1] = 0x2080; // NV20_SUBDEVICE_0: everyone who opened the GPU
+        get(&self.ctl, self.client, self.gpu, 0x2080018d, table)?;
+        let n = (table[2] as usize).min(200);
+        let mut info = vec![0u64; 1 + 9 * 200];
+        info[0] = n as u64;
+        for (i, &pid) in table[3..3 + n].iter().enumerate() { info[1 + i * 9] = pid as u64; }
+        let list: &mut [u64; 1801] = info.as_mut_slice().try_into().ok()?;
+        get(&self.ctl, self.client, self.gpu, 0x2080018e, list)?;
+        Some(list[1..].as_chunks::<9>().0[..n].iter().filter(|p| p[1] as u32 == 0).map(|p| (p[0] as u32 as i32, p[2] + p[3])).collect())
+    }
+    /// How busy each process kept the GPU since the last call, in percent. A process can appear more than once.
+    pub fn busy(&mut self) -> Option<Vec<(i32, f32)>> {
+        // ctrl2080perf.h, PERF_GET_GPUMON_PERFMON_UTIL_SAMPLES_V2: 72 samples of a time and six engines.
+        const SAMPLE: usize = 97;
+        let mut data = vec![0u64; 2 + 72 * SAMPLE];
+        data[0] = 2 | ((72 * SAMPLE * 8) as u64) << 32;
+        let all: &mut [u64; 2 + 72 * SAMPLE] = data.as_mut_slice().try_into().ok()?;
+        get(&self.ctl, self.client, self.gpu, 0x20802096, all)?;
+        let samples = all[2..].as_chunks::<SAMPLE>().0;
+        let from = self.newest;
+        let mut times: Vec<u64> = samples.iter().map(|s| s[0]).filter(|&t| t > from).collect();
+        times.sort_unstable();
+        times.dedup();
+        self.newest = times.last().copied().unwrap_or(from);
+        let n = times.len().max(1) as f32 * 100.;
+        // Graphics is the second engine: its use, then its process.
+        Some(samples.iter().filter(|s| s[0] > from && s[18] as u32 != u32::MAX).map(|s| (s[18] as u32 as i32, s[17] as u32 as f32 / n)).collect())
+    }
+}
+
 pub(super) fn read(fields: &[(Arg, Field)]) -> Option<Readings> {
     let (mut fb, mut busy, mut state, mut power) = (false, false, false, [false; 4]);
     let mut mask = 0;
@@ -122,30 +194,7 @@ pub(super) fn read(fields: &[(Arg, Field)]) -> Option<Readings> {
         }
     }
     let mut out = Readings::default();
-    let ctl = node(b"/dev/nvidiactl", 255)?;
-    // Check again with the open control fd pinning the kernel module.
-    if sys::read_file(b"/sys/module/nvidia/version").ok()?.trim_ascii() != super::DRIVER { return None; }
-    let _board = node(b"/dev/nvidia0", 0)?;
-    if mask == 0 && !fb { return Some(out); }
-
-    let mut root = 0u32;
-    let client = handle(&ctl, 0, 0, 0x41, &mut root)?; // NV01_ROOT_CLIENT
-    if root != client { return None; }
-    let mut ids = [u32::MAX; 32];
-    get(&ctl, client, client, 0x201, &mut ids)?; // GPU_GET_ATTACHED_IDS
-    if ids[0] == u32::MAX || ids[1] != u32::MAX { return None; }
-    let mut info = [0u32; 8];
-    info[0] = ids[0];
-    get(&ctl, client, client, 0x205, &mut info)?; // GPU_GET_ID_INFO_V2
-    let [_, flags, device, mut subdevice, _, _, index, _] = info;
-    if device | subdevice | index != 0 || flags & 3 != 1 { return None; } // In use, no SLI.
-    // NV0080_ALLOC_PARAMETERS. MULTIPLE_VASPACES forbids implicit GPU address spaces.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Device { id: u32, share: u32, target_client: u32, target_device: u32, flags: u32, pad: u32, va: [u64; 3], va_mode: u32, tail: u32 }
-    let mut params = Device { id: device, va_mode: 2, ..Device::default() };
-    let dev = handle(&ctl, client, client, 0x80, &mut params)?;
-    let gpu = handle(&ctl, client, dev, 0x2080, &mut subdevice)?;
+    let Some(Board { ctl, client, gpu, _node: _board, .. }) = Board::open(true, mask != 0 || fb)? else { return Some(out); };
     if fb { out.memory = memory(&ctl, client, gpu)?; }
     if mask == 0 { return Some(out); }
 

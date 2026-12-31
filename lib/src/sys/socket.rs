@@ -55,3 +55,42 @@ pub fn interface(mut req: [u8; 40], by_index: bool) -> Io<[u8; 40]> {
     check(unsafe { call(16, fd.0 as usize, command, req.as_mut_ptr() as usize, 0, 0, 0) })?;
     Ok(req)
 }
+
+#[repr(C)]
+struct Message { name: usize, name_len: usize, parts: usize, count: usize, control: usize, control_len: usize, flags: usize }
+/// Send bytes on a Unix socket, with at most one descriptor.
+pub fn send_with(fd: i32, data: &[u8], pass: Option<i32>) -> Io<usize> {
+    let part = [data.as_ptr() as usize, data.len()];
+    let control = [20usize, 1 | 1 << 32, pass.unwrap_or(0) as usize]; // SOL_SOCKET, SCM_RIGHTS
+    let m = Message { name: 0, name_len: 0, parts: part.as_ptr() as usize, count: 1,
+        control: control.as_ptr() as usize, control_len: if pass.is_some() { 24 } else { 0 }, flags: 0 };
+    check(unsafe { call(46, fd as usize, &m as *const _ as usize, 0x4000, 0, 0, 0) }) // MSG_NOSIGNAL
+}
+/// Read without waiting. Descriptors that came along are added to `fds`.
+pub fn receive_with(fd: i32, buf: &mut [u8], fds: &mut alloc::vec::Vec<Fd>) -> Io<usize> {
+    let part = [buf.as_mut_ptr() as usize, buf.len()];
+    let mut control = [0usize; 32];
+    let mut m = Message { name: 0, name_len: 0, parts: part.as_ptr() as usize, count: 1,
+        control: control.as_mut_ptr() as usize, control_len: size_of_val(&control), flags: 0 };
+    let n = check(unsafe { call(47, fd as usize, &mut m as *mut _ as usize, 0x40000040, 0, 0, 0) })?; // MSG_DONTWAIT, CMSG_CLOEXEC
+    let mut at = 0;
+    while at * 8 + 16 <= m.control_len {
+        let len = control[at];
+        if len < 16 || at * 8 + len > m.control_len { break; }
+        if control[at + 1] == 1 | 1 << 32 {
+            fds.extend((0..(len - 16) / 4).map(|i| Fd((control[at + 2 + i / 2] >> (i % 2 * 32)) as u32 as i32)));
+        }
+        at += len.div_ceil(8);
+    }
+    Ok(n)
+}
+/// Memory shared with whoever holds the descriptor.
+pub struct Shared(*mut u32, usize);
+impl Shared {
+    pub fn map(fd: i32, words: usize) -> Io<Self> {
+        check(unsafe { call(9, 0, words * 4, 3, 1, fd as usize, 0) }).map(|p| Self(p as *mut u32, words))
+    }
+    /// The other side only reads, so at worst it sees a half-drawn picture.
+    pub fn words(&mut self) -> &mut [u32] { unsafe { core::slice::from_raw_parts_mut(self.0, self.1) } }
+}
+impl Drop for Shared { fn drop(&mut self) { unsafe { call(11, self.0 as usize, self.1 * 4, 0, 0, 0, 0); } } }

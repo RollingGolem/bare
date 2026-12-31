@@ -13,7 +13,7 @@ publish() {
   if [ "${2-}" = separate ]; then printf '\0bare/%s\0' "$1" >>"bin/.$1.$$"; fi
   if cmp -s "bin/.$1.$$" "bin/$1"; then rm "bin/.$1.$$"; else mv -f "bin/.$1.$$" "bin/$1"; fi
 }
-for t in agentsh bare; do
+for t in agentsh bare tasks; do
   # A new file each time, so a running tool keeps its old one.
   [ -f $out/$t ] || continue
   cmp -s $out/$t bin/$t || publish "$t"

@@ -46,7 +46,7 @@ fn static_pie_protects_relocations_before_dispatch() {
     let separate = Command::new(bin.join("bare")).args(["--list", "separate"]).output().unwrap();
     assert!(separate.status.success());
     for tool in std::str::from_utf8(&separate.stdout).unwrap().lines() { image(&bin.join(tool)); }
-    if bin.join("agentsh").exists() { image(&bin.join("agentsh")); }
+    for tool in ["agentsh", "tasks"] { if bin.join(tool).exists() { image(&bin.join(tool)); } }
     let (at, len) = image(&bin.join("bare"));
     let expected = bin.join("bare").metadata().unwrap();
     let mut child = Command::new(bin.join("cat")).env("BARE_ONLY", "1")

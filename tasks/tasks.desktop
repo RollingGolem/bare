@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tasks
+GenericName=Task Manager
+Comment=See what is using the PC, by app
+Exec=@BIN@
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+Keywords=task;manager;process;memory;cpu;disk;kill;
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
