@@ -85,8 +85,7 @@ impl Input {
                 Sm3 => sha::sm3(&mut h, data),
                 Blake => {
                     let offset = if end { len } else { len - buf.len() as u64 };
-                    if self.avx512vl { unsafe { blake::simd(&mut wide, data, offset, end) } }
-                    else { blake::blocks(&mut wide, data, offset, end); }
+                    blake::blocks(&mut wide, data, offset, end);
                 }
                 Crc => sum = self.crc.update::<false>(sum, data),
                 Crc32b => sum = self.crc.update::<true>(sum, data),
