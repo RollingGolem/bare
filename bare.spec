@@ -4,7 +4,7 @@ Version: %{version}
 Release: %{release}
 Summary: Small static Linux command-line tools in Rust
 License: MIT and GPL-3.0-or-later and GFDL-1.3-or-later
-URL: https://github.com/Skyway1111/bare
+URL: https://github.com/RollingGolem/bare
 ExclusiveArch: x86_64
 # The versions it is compatible with. Obsoleting every version keeps updates from bringing the originals back.
 Provides: grep = 3.12-100, grep(x86-64) = 3.12-100, sed = 4.10-100, sed(x86-64) = 4.10-100, findutils = 1:4.11.0-100, findutils(x86-64) = 1:4.11.0-100, ripgrep = 15.2.0-100, ripgrep(x86-64) = 15.2.0-100
