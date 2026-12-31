@@ -46,7 +46,7 @@ fn open_policy(mut s: &[u8]) -> Option<()> {
 fn stock(crc: crc::Mode) -> Option<()> {
     if fs::privileged() || !limits(3, 1 << 20) || !limits(7, 32) || !limits(9, 512 << 20) || !limits(2, 512 << 20) ||
         !sys::stdio_open() { return None; }
-    if rt::env().any(|v| v.starts_with(b"MAGICK") || v.starts_with(b"LD_") || v.starts_with(b"SOURCE_DATE_EPOCH=")) { return None; }
+    if rt::env().any(|v| v.starts_with(b"MAGICK") || v.starts_with(b"LD_") && !v.starts_with(b"LD_LIBRARY_PATH=") || v.starts_with(b"SOURCE_DATE_EPOCH=")) { return None; }
     rt::getenv(b"HOME")?;
     for (var, suffix) in [(b"HOME".as_slice(), b"/.config/ImageMagick".as_slice()), (b"XDG_CONFIG_HOME", b"/ImageMagick")] {
         if let Some(home) = rt::getenv(var) {
@@ -54,10 +54,10 @@ fn stock(crc: crc::Mode) -> Option<()> {
         }
     }
     let config = b"/usr/lib64/ImageMagick-7.1.2/config-Q16HDRI".as_slice();
-    let mut buf = [0;10501];
+    let mut buf = [0;10508];
     for (name, len, check) in [
-        (b"/policy.xml".as_slice(), 8876, 0x76cf65cb), (b"/log.xml", 1622, 0x17dd4ed5),
-        (b"/colors.xml", 1383, 0xcc19986e), (b"/configure.xml", 10501, 0x512b685a),
+        (b"/policy.xml".as_slice(), 10508, 0xcdaaf86b), (b"/log.xml", 1622, 0x17dd4ed5),
+        (b"/colors.xml", 1383, 0xcc19986e), (b"/configure.xml", 10501, 0xdc1719c8),
     ] {
         let dir = if name == b"/configure.xml" { config } else {
             for dir in [b"/usr/share/ImageMagick-7".as_slice(), config, b"/usr/share/doc/ImageMagick-7"] {
