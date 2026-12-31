@@ -54,20 +54,15 @@ The [benchmark](lib/tests/bench.rs) uses generated inputs, checks the results be
 
 On Fedora 45 the five executables total 6.24 MB. Distribution programs total 45.71 MB excluding Python, shared libraries and aliases. Retaining the originals increases the installed size.
 
-The [261 native workloads](lib/tests/commands.txt) ran in 61 alternating pairs each on a Ryzen 7 7800X3D. Elapsed times include startup. The timing columns show the median of the per-workload changes. The first comparison holds the code constant except for the linker settings and static entry point. The second compares the complete build with [`8ae1610`](https://github.com/Skyway1111/bare/commit/8ae1610279fd7e412edaf2c45c8eabd8bd470d27).
+The [261 native workloads](lib/tests/commands.txt) ran in 61 alternating pairs each on a Ryzen 9 9950X3D with DDR5-4600. Elapsed times include startup.
 
-| Change | Best elapsed | Median elapsed | Median for workloads ≥1 ms | Binary size |
-|---|---:|---:|---:|---:|
-| Static PIE, full RELRO and page protections | +21.6 µs (+6.3%) | +21.0 µs (+5.9%) | +1.0% | +8,752 B |
-| All changes | +25.2 µs (+7.1%) | +24.5 µs (+7.4%) | +1.9% | +247,264 B |
-
-For the 105 workloads that took under 200 µs without hardening, the median cost was 20.3 µs (+21.1%).
+Static PIE, full RELRO and the page protections cost about 21 µs per start, measured on a Ryzen 7 7800X3D: 21% for workloads under 200 µs and 1% for those of 1 ms or more.
 
 ### Fedora comparison
 
-Bare was faster on 256 of 261 workloads by both best and median elapsed time. Across all workloads the median speedup was 2.29× using best times and 2.20× using medians. The median reduction in peak RSS was 1,680 KiB.
+Bare was faster on 258 of 261 workloads by both best and median elapsed time. Across all workloads the median speedup was 2.45× using best times and 2.26× using medians. The median reduction in peak RSS was 1,704 KiB.
 
-Fedora had faster medians for MD5, SHA-384, SHA-512 and Zstandard compression. SHA-1 had a faster best time on Fedora. In 131 pairs pinned to one CPU, bare's median was 2.2% slower for SHA-384, 2.4% slower for SHA-512 and 4.9% slower for Zstandard compression. MD5 and SHA-1 had slightly faster medians in that run.
+Fedora was faster for SHA-384 (3.6%), SHA-512 (2.8%) and `wc -mL` on dense non-ASCII text (7%). In 131 pairs pinned to one CPU the same three were slower, by 3.8%, 3.8% and 6.3%, and Zstandard compression was even.
 
 For `tar -xOzf`, more than 8 MiB of selected data can require a second decompression pass to validate the archive before writing.
 
@@ -75,16 +70,16 @@ Selected median elapsed times in milliseconds and median peak RSS in MiB.
 
 | Workload | bare ms | Fedora ms | bare MiB | Fedora MiB |
 |---|---:|---:|---:|---:|
-| wc -l, 8 KiB | 0.127 | 0.288 | 1.1 | 2.8 |
-| grep -Ec, 16 MiB | 1.30 | 8.93 | 3.1 | 3.1 |
-| rg -c, 16 MiB | 1.40 | 10.93 | 2.0 | 21.8 |
-| awk, 32,768 lines | 1.35 | 6.24 | 1.6 | 4.8 |
-| jq, 32,768 records | 9.26 | 25.66 | 1.3 | 4.1 |
-| tar -xOzf, 2.18 MB output | 1.67 | 2.38 | 3.3 | 3.5 |
-| pdftotext -layout, 50 pages | 2.14 | 19.84 | 2.2 | 20.1 |
-| sha512sum, 16 MiB | 15.91 | 15.62 | 1.1 | 3.8 |
-| zstd -qc, 2.18 MB input | 3.24 | 3.21 | 3.8 | 5.6 |
-| zstd -dc, 2.18 MB output | 1.42 | 1.70 | 3.2 | 4.8 |
+| wc -l, 8 KiB | 0.098 | 0.241 | 1.0 | 2.7 |
+| grep -Ec, 16 MiB | 0.87 | 7.53 | 1.5 | 2.9 |
+| rg -c, 16 MiB | 0.81 | 4.42 | 1.5 | 21.7 |
+| awk, 32,768 lines | 0.85 | 4.11 | 1.5 | 4.8 |
+| jq, 32,768 records | 7.51 | 23.91 | 1.5 | 4.0 |
+| tar -xOzf, 2.18 MB output | 1.34 | 2.02 | 3.3 | 3.2 |
+| pdftotext -layout, 50 pages | 1.56 | 15.07 | 2.0 | 20.1 |
+| sha512sum, 16 MiB | 11.85 | 11.51 | 1.0 | 3.7 |
+| zstd -qc, 2.18 MB input | 2.29 | 2.30 | 3.5 | 5.4 |
+| zstd -dc, 2.18 MB output | 1.02 | 1.33 | 3.0 | 4.6 |
 
 See the [Python benchmarks](py#times), [Git history workloads](git#history) and [large-file benchmark](tests/bench.py) for other inputs.
 

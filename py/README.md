@@ -26,34 +26,32 @@ After building, `cargo test --offline -p py --test handoff` checks file metadata
 
 ## Times
 
-On a Ryzen 7 7800X3D, 27 native scripts ran on one CPU with the order rotated across builds. Each had 13 runs per build, or 79 for the empty script, file edit and short JSON report. With handoffs disabled, bare beat CPython 3.15.3 on all 27 scripts. The median speedup was 4.58× using median elapsed times and 4.48× using best times.
-
-Static PIE and full RELRO added 1.1% to median elapsed time. All changes together added 4.9% against the [prior build](../README.md#speed-and-memory). Individual changes ranged from 43% faster for sorting by key to 32% slower for longest common subsequence.
+On a Ryzen 9 9950X3D, 27 native scripts ran on one CPU, alternating with CPython. Each had 13 runs, or 79 for the empty script, file edit and short JSON report. With handoffs disabled, bare beat CPython 3.15.3 on all 27 scripts. The median speedup was 3.84× using median elapsed times and 3.86× using best times.
 
 Selected median CPU times in milliseconds and median peak RSS in MiB.
 
 | Script | bare ms | CPython ms | bare MiB | CPython MiB |
 |---|---:|---:|---:|---:|
-| Empty script | 0.116 | 5.97 | 1.6 | 10.3 |
-| Edit a 70 kB file | 0.325 | 7.73 | 2.1 | 11.4 |
-| Count 4.8 million words | 208.89 | 525.12 | 32.8 | 345.5 |
-| JSON log and regex | 311.12 | 385.42 | 3.1 | 12.5 |
-| Read and split lines | 264.58 | 334.56 | 2.1 | 10.7 |
-| Floating-point loop | 25.76 | 459.87 | 2.0 | 10.6 |
-| Collatz loop | 24.13 | 1981.33 | 1.9 | 10.4 |
-| Sieve | 11.06 | 443.33 | 6.6 | 48.4 |
-| Recursion | 20.09 | 175.00 | 2.0 | 10.3 |
-| Matrix | 18.89 | 222.69 | 3.1 | 14.2 |
-| Flood fill | 61.71 | 530.43 | 82.5 | 125.7 |
-| Small objects | 44.95 | 210.36 | 2.0 | 10.4 |
-| Closures | 41.89 | 150.63 | 2.1 | 10.4 |
-| Generators | 68.45 | 143.60 | 2.0 | 10.3 |
-| Sort by key | 114.24 | 364.57 | 72.4 | 144.3 |
-| Powers and logarithms | 27.60 | 122.43 | 2.0 | 10.7 |
-| Large integers | 28.30 | 43.32 | 2.3 | 10.8 |
-| Caught exceptions | 102.01 | 133.55 | 2.1 | 10.4 |
-| Longest common subsequence | 22.95 | 67.20 | 2.0 | 10.3 |
-| Group by integer key | 23.45 | 119.20 | 12.6 | 32.2 |
+| Empty script | 0.123 | 5.45 | 1.5 | 9.6 |
+| Edit a 70 kB file | 0.295 | 7.03 | 2.0 | 10.8 |
+| Count 4.8 million words | 167.04 | 383.76 | 32.5 | 316.8 |
+| JSON log and regex | 243.30 | 295.86 | 3.0 | 13.2 |
+| Read and split lines | 210.76 | 261.39 | 2.0 | 11.1 |
+| Floating-point loop | 19.74 | 146.52 | 1.8 | 10.8 |
+| Collatz loop | 22.44 | 1267.41 | 1.8 | 10.2 |
+| Sieve | 7.04 | 315.50 | 6.5 | 48.6 |
+| Recursion | 13.78 | 94.26 | 2.0 | 10.3 |
+| Matrix | 12.26 | 84.61 | 3.0 | 14.3 |
+| Flood fill | 41.75 | 271.81 | 82.5 | 125.6 |
+| Small objects | 29.75 | 117.66 | 1.8 | 10.8 |
+| Closures | 28.46 | 100.78 | 2.0 | 10.6 |
+| Generators | 47.92 | 81.75 | 2.0 | 10.3 |
+| Sort by key | 81.81 | 294.83 | 72.3 | 144.8 |
+| Powers and logarithms | 21.99 | 84.74 | 1.8 | 10.9 |
+| Large integers | 22.34 | 31.60 | 2.3 | 11.1 |
+| Caught exceptions | 74.79 | 113.31 | 2.0 | 10.9 |
+| Longest common subsequence | 16.82 | 33.71 | 2.0 | 10.6 |
+| Group by integer key | 16.63 | 86.58 | 12.5 | 32.4 |
 
 ## Compatibility
 

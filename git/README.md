@@ -10,7 +10,7 @@ Git 2.98's reading commands, on `lib` and `zip` alone: `status`, `diff`, `log`, 
 
 Counts and deep first-parent lookups can follow a checksummed commit-graph, including split chains. Ranges keep Git's date-ordered walk when clocks overlap. Long walks unpack nearby commits on up to four CPUs. The parents and dates still determine the output order.
 
-On 80,000 generated commits in one pack, `rev-list --count HEAD` took 3.9 ms with a graph and 56 ms without one. Git 2.98 took 11 and 200 ms. `log --oneline` took 61–62 ms against Git's 245–251 ms. These are medians of 18 alternating pairs on a Ryzen 7 7800X3D.
+On 80,000 generated commits in one pack, `rev-list --count HEAD` took 3.0 ms with a graph and 36 ms without one. Git 2.98 took 8.6 and 121 ms. `log --oneline` took 38 ms against Git's 155–160 ms. These are medians of 18 alternating pairs on a Ryzen 9 9950X3D.
 
 ## Limits
 
