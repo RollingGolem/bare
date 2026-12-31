@@ -217,7 +217,8 @@ impl Counts {
                     | range(0xf0, 5) & three & (next >> 2) & !(eq(0xf0) & !a9 | eq(0xf4) & a9)) & mask;
                 self.chars += ((valid | !high) & mask).count_ones() as u64;
                 // Only four leading bytes can introduce a Unicode space.
-                let mut scan = if width { valid } else { valid & (eq(0xc2) | range(0xe1, 3)) };
+                let spaces = valid & (eq(0xc2) | range(0xe1, 3));
+                let mut scan = if width { valid } else { spaces };
                 while scan != 0 {
                     let k = scan.trailing_zeros() as usize;
                     let p = &block[k..];
@@ -225,7 +226,7 @@ impl Counts {
                     let mut ch = ((p[0] & (0x7f >> len)) as u32) << 6 | (p[1] & 63) as u32;
                     if len > 2 { ch = ch << 6 | (p[2] & 63) as u32; }
                     if len > 3 { ch = ch << 6 | (p[3] & 63) as u32; }
-                    if unicode_space(ch, posix) { space |= ((1u64 << len) - 1) << k; }
+                    if spaces >> k & 1 != 0 && unicode_space(ch, posix) { space |= ((1u64 << len) - 1) << k; }
                     if width {
                         let w = locale::width(ch);
                         wide |= ((w > 0) as u64) << k;
