@@ -27,6 +27,6 @@ tasks                                  # the window; --list prints the same tabl
 
 **Not shown:** UDP by app, which includes HTTP/3 video (the Network tile has all traffic), other GPUs, and the disk use of system services (`?`), unless systemd has `DefaultIOAccounting=yes`. GPU time counts graphics and compute, not video decoding.
 
-One look takes about 8 ms, a redraw at 1.5 scale about 4 ms. Open, it uses about 2% of one core and 14 MB, 5 MB of that shared with the compositor.
+One look takes about 8 ms, a redraw at 1.5 scale about 4 ms. Open, it uses about 2% of one core and 14 to 24 MB, depending on the size of the window.
 
 `tests/window.py ../bin/tasks` plays compositor for the real window. `tasks --picture [KEY | X,Y]...` prints it as a PPM image.
