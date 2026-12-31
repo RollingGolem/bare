@@ -42,11 +42,11 @@ fn window() -> i32 {
         if now >= next { next = now + 1_000_000_000; m.update(&w.windows()); ui.tick(&m); dirty = true; }
         if w.read().is_none() { return fail("the desktop closed the connection"); }
         while let Some(e) = w.events.pop_front() {
-            dirty |= !matches!(e, Event::Frame);
+            dirty |= !matches!(e, Event::Frame | Event::Move(..));
             match e {
                 Event::Size(x, y) => { ui.size = [x as f32, y as f32]; ready = true; }
                 Event::Scale(n) => pens.rescale(n as f32 / 120.),
-                Event::Move(x, y) => { let shape = ui.point(x, y); w.cursor(shape); }
+                Event::Move(x, y) => { let (shape, new) = ui.point(x, y); w.cursor(shape); dirty |= new; }
                 Event::Leave => ui.leave(),
                 Event::Button(0x110, true) => ui.click(&m),
                 Event::Button(0x110, false) => ui.release(),

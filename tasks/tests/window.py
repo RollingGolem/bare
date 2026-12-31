@@ -71,6 +71,9 @@ try:
     path = d + "/state/tasks"
     check("dragging a column edge resizes it and is remembered", os.path.exists(path) and open(path).read().split()[1] == "126")
     n = frames; pump(1.2); check("it redraws on its own", frames > n)
+    move(300, 200); n = frames
+    for x in range(301, 361, 3): move(x, 200)
+    check(f"moving within a row redraws nothing ({frames - n} frames)", frames - n <= 2)
     for ch in "zqdummy": key(codes[ch])
     if len(sys.argv) > 2:
         import cv2, numpy as np

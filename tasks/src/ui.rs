@@ -305,12 +305,14 @@ impl Ui {
     }
 
     fn spot(&self) -> Option<&Act> { let p = self.pointer?; self.spots.iter().rev().find(|(r, _)| r.has(p)).map(|s| &s.1) }
-    /// Moves the pointer and says which cursor it should have.
-    pub fn point(&mut self, x: f32, y: f32) -> u32 {
+    /// Moves the pointer. Says which cursor it should have, and whether anything looks different now.
+    pub fn point(&mut self, x: f32, y: f32) -> (u32, bool) {
+        let under = |p: Option<[f32; 2]>| p.and_then(|p| self.spots.iter().rposition(|(r, _)| r.has(p)));
+        let new = under(self.pointer) != under(Some([x, y]));
         let old = self.pointer.replace([x, y]);
         self.moved = monotonic_ns();
-        if let (Some(k), Some(old)) = (self.drag, old) { self.widths[k] = (self.widths[k] + old[0] - x).clamp(44., 400.); return 30; }
-        match self.spot() { Some(Act::Resize(_)) => 30, Some(Act::End | Act::Sort(_) | Act::Drive(_)) => 4, _ => 1 }
+        if let (Some(k), Some(old)) = (self.drag, old) { self.widths[k] = (self.widths[k] + old[0] - x).clamp(44., 400.); return (30, true); }
+        (match self.spot() { Some(Act::Resize(_)) => 30, Some(Act::End | Act::Sort(_) | Act::Drive(_)) => 4, _ => 1 }, new)
     }
     pub fn leave(&mut self) { self.pointer = None; }
     pub fn wheel(&mut self, by: f32) { self.scroll += by * 4.; self.settle(); }
